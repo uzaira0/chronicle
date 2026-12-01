@@ -9,6 +9,7 @@ import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.SecurePreferencesUnavailableException
 import com.openlattice.chronicle.services.notifications.REMINDER_SCHEDULE_LOCK
 import com.openlattice.chronicle.services.notifications.cancelReminderByRequestCode
+import com.openlattice.chronicle.services.upload.SERVER_DISCARDED_CAPTURE
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
@@ -29,7 +30,7 @@ import com.openlattice.chronicle.storage.UploadQueueTable
 internal object CollectionHardStop {
     /**
      * Every upload stream and the diagnostics queue, plus the queues [UploadQueueTable] does not list: user labels,
-     * sensor dead letters, row evidence. The local quarantine never uploads and stays for support.
+     * sensor dead letters, row evidence. Research holds are cleared separately for the stopped enrollment.
      */
     internal val QUEUES = UploadQueueTable.entries.filter { it != UploadQueueTable.QUARANTINE }.map { it.tableName } +
         listOf("userQueue", "sensor_sample_dead_letters", "upload_queue_evidence")
@@ -73,5 +74,9 @@ internal object CollectionHardStop {
     internal fun clearQueues(db: ChronicleDb, queues: List<String> = QUEUES) = db.runInTransaction {
         val sql = db.openHelper.writableDatabase
         queues.forEach { sql.execSQL("DELETE FROM `$it`") }
+        db.uploadServerDao().getConfiguredServer()?.let { owner ->
+            db.localDataQuarantineDao().eraseCaptureHolds(owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
+                listOf(SERVER_DISCARDED_CAPTURE))
+        }
     }
 }

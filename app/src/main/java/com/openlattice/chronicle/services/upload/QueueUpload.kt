@@ -10,6 +10,7 @@ import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.UploadSizeRejection
@@ -50,10 +51,11 @@ internal interface QueueStream<T : Any, D : Any> {
 
 internal const val UNPROCESSABLE_PAYLOAD_STATUS = 422
 internal const val UPLOAD_REJECTED_REASON = "UPLOAD_REJECTED"
+internal const val SERVER_DISCARDED_CAPTURE = "SERVER_DISCARDED_CAPTURE"
 
 /**
  * The upload loop for one local queue. Select a bounded batch of rows captured under one settings revision and one
- * decision sequence, POST it with both, then in one local transaction delete what the server accepted or discarded.
+ * decision sequence, POST it with both, then in one transaction remove accepted rows and quarantine discarded rows.
  * Repeat until the queue is empty, the worker stops, or the next rows wait for a decision the server has not received.
  * A lost response deletes nothing: the next attempt sends the same row identities and the server stores each once.
  */
@@ -94,11 +96,18 @@ internal class QueueUpload<T : Any, D : Any>(
             if (stopped()) return
             val selected = stream.next(stream.batchRows)
             if (selected.isEmpty()) return
-            val (rows, capture) = sameCapture(selected) ?: return
-            val version = capture.settingsVersion
+            val evidence = selected.map(stream::rowId).distinct().chunked(MAX_SQL_BIND_PARAMETERS)
+                .flatMap { db.uploadQueueEvidenceDao().get(table.name, it) }.associateBy { it.rowId }
+            val (rows, capture) = sameCapture(selected, evidence) ?: return
             val outcome = Outcome()
             try {
+                // A prior build could requeue a terminal receipt. Its original stays in the archive.
+                val previousDiscards = previousDiscards(rows)
                 val mapped = rows.mapNotNull { row ->
+                    if (previousDiscards.isNotEmpty() && refusalArchiveId(row) in previousDiscards) {
+                        outcome.done += row
+                        return@mapNotNull null
+                    }
                     // A row the current app cannot map is kept in quarantine rather than sent or dropped.
                     @Suppress("TooGenericExceptionCaught")
                     try { row to stream.toWire(row) } catch (error: Exception) {
@@ -109,24 +118,35 @@ internal class QueueUpload<T : Any, D : Any>(
                 }
                 if (mapped.isNotEmpty()) send(mapped, capture, outcome)
             } finally {
-                acknowledge(outcome, version)
+                acknowledge(outcome, capture, evidence)
             }
             if (outcome.accepted.isNotEmpty()) Log.i(TAG, "Uploaded ${outcome.accepted.size} ${table.name}")
         }
     }
 
+    private fun refusalArchiveId(row: T) =
+        "${table.tableName}:${server.id}:${server.createdAt}:${stream.quarantineId(row)}"
+
+    private fun previousDiscards(rows: List<T>): Set<String> =
+        if (table !in RECEIPT_TABLES) emptySet()
+        else rows.map(::refusalArchiveId).chunked(MAX_SQL_BIND_PARAMETERS).flatMap { ids ->
+            db.localDataQuarantineDao().matchingIds(ids, SERVER_DISCARDED_CAPTURE, server.studyId, server.participantId,
+                server.sourceRandomDeviceId)
+        }.toHashSet()
+
     /**
      * The rows captured under the first row's revision and decision sequence, or null while that row waits for a
      * decision this phone has not delivered (B7): the server must judge it with the decision that covers it.
      */
-    private fun sameCapture(rows: List<T>): Pair<List<T>, Capture>? {
-        val evidence = rows.map(stream::rowId).distinct().chunked(MAX_SQL_BIND_PARAMETERS)
-            .flatMap { db.uploadQueueEvidenceDao().get(table.name, it) }
-            .associate { it.rowId to Capture(it.settingsVersion, it.decisionSeq) }
-        val capture = evidence[stream.rowId(rows.first())] ?: Capture(null, null)
+    private fun sameCapture(rows: List<T>, evidence: Map<String, UploadQueueEvidence>): Pair<List<T>, Capture>? {
+        fun forRow(row: T): Capture {
+            val original = evidence[stream.rowId(row)]
+            return Capture(original?.settingsVersion, original?.decisionSeq)
+        }
+        val capture = forRow(rows.first())
         val floor = CollectionAckRetryQueue.pendingDecisionFloor(db)
         if (capture.decisionSeq != null && floor != null && capture.decisionSeq >= floor) return null
-        return rows.filter { (evidence[stream.rowId(it)] ?: Capture(null, null)) == capture } to capture
+        return rows.filter { forRow(it) == capture } to capture
     }
 
     private fun send(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome) {
@@ -148,7 +168,9 @@ internal class QueueUpload<T : Any, D : Any>(
         val byId = rows.associateBy { stream.wireId(it.second) }
         // A short or malformed receipt throws here, before any row is removed.
         receipt.validateSubmitted(byId.keys)
-        outcome.done += (receipt.acceptedIds + receipt.discardedIds).map { byId.getValue(it).first }
+        // A receipt gives no reason for a discard. Hold its original bytes for recovery without retrying it.
+        outcome.quarantined += receipt.discardedIds.map { Quarantined(byId.getValue(it).first, SERVER_DISCARDED_CAPTURE, null) }
+        outcome.done += receipt.acceptedIds.map { byId.getValue(it).first }
         outcome.accepted += receipt.acceptedIds.map { byId.getValue(it).first }
     }
 
@@ -180,12 +202,18 @@ internal class QueueUpload<T : Any, D : Any>(
         rows.chunked((rows.size + 1) / 2).forEach { send(it, capture, outcome) }
     }
 
-    private fun acknowledge(outcome: Outcome, version: Int?) {
+    private fun acknowledge(outcome: Outcome, capture: Capture, evidence: Map<String, UploadQueueEvidence>) {
         if (outcome.done.isEmpty() && outcome.quarantined.isEmpty()) return
         db.runInTransaction {
             outcome.quarantined.forEach { (row, reason, httpStatus) ->
+                val captureHold = reason == SERVER_DISCARDED_CAPTURE
                 quarantineMalformedSample(db, server, table.tableName, stream.quarantineId(row), stream.raw(row), family,
-                    reason = reason, httpStatus = httpStatus, settingsVersion = version)
+                    reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
+                    onInserted = { archiveId ->
+                        if (captureHold) db.uploadQueueEvidenceDao().put(listOf(
+                            UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq,
+                                evidence[stream.rowId(row)]?.queuedByServerMillis)))
+                    })
             }
             stream.remove(outcome.done + outcome.quarantined.map { it.row })
             if (outcome.accepted.isNotEmpty()) stream.delivered(outcome.accepted)
@@ -198,6 +226,7 @@ internal class QueueUpload<T : Any, D : Any>(
     }
 
     companion object {
+        private val RECEIPT_TABLES = setOf(UploadQueueTable.USAGE, UploadQueueTable.BATTERY, UploadQueueTable.SENSOR)
         private const val TAG = "QueueUpload"
         const val DEFAULT_BATCH_ROWS = 5000
     }

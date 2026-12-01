@@ -24,6 +24,10 @@ import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.usage.buildUsageQueueEntries
+import com.openlattice.chronicle.storage.BatterySampleEntry
+import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.UploadQueueEvidence
+import com.openlattice.chronicle.storage.serializeMalformedRow
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
@@ -163,6 +167,119 @@ abstract class UsageUploadFixture {
 }
 
 class UploadExecutorRegressionTest : UsageUploadFixture() {
+    @Test fun anUpgradeDrainsOtherRowsWithoutPostingAnEarlierRestoredDiscard() {
+        applyUsagePolicy(7)
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(com.openlattice.chronicle.storage.DECISION_SEQ_KEY, "12", 0))
+        val rejected = validEntry(1)
+        val sample = (JsonSerializer.deserializeQueueEntry(rejected.data).single() as ExtractedUsageEvent)
+            .copy(clientEventId = UUID.randomUUID())
+        val raw = JsonSerializer.serializeQueueEntry(listOf(sample))
+        quarantineMalformedSample(db, server, UploadQueueTable.USAGE.tableName,
+            "${rejected.writeTimestamp}:${rejected.id}:${sample.clientEventId}", raw,
+            LocalUploadModuleFamily.USAGE_LIFECYCLE, reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7)
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        db.queueEntryData().insertEntries(listOf(QueueEntry(rejected.writeTimestamp, rejected.id, raw), validEntry(2)))
+
+        assertEquals(0, executor().run())
+
+        assertEquals(1, posts.flatten().size)
+        Assert.assertFalse(sample.clientEventId in ids(posts.flatten()))
+        assertEquals(0, queued().size)
+        Assert.assertArrayEquals(raw, db.localDataQuarantineDao().byId(held.id)!!.rawData)
+    }
+
+    @Test fun refusedCaptureWithoutAnOriginalDecisionStaysHeldAfterNewConsent() {
+        applyUsagePolicy(7)
+        db.queueEntryData().insertEntry(validEntry(1))
+        val refused = executor { rows -> UploadReceipt(emptySet(), ids(rows), 7) }
+        assertEquals(0, refused.run())
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        assertEquals(7, held.settingsVersion)
+        assertEquals(null, db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)).single().decisionSeq)
+
+        overrideCaptureVersion(8)
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(com.openlattice.chronicle.storage.DECISION_SEQ_KEY, "12", 0))
+        assertEquals(0, executor().run())
+        assertEquals(1, posts.size)
+        assertEquals(emptyList<ExtractedUsageEvent>(), queued())
+        Assert.assertArrayEquals(held.rawData, db.localDataQuarantineDao().byId(held.id)!!.rawData)
+    }
+
+    @Test fun version86ReceiptArchiveStillHoldsItsExactRecordWithoutDecisionEvidence() {
+        applyUsagePolicy(7)
+        val original = JsonSerializer.deserializeQueueEntry(validEntry(1).data).single() as ExtractedUsageEvent
+        val sample = original.copy(clientEventId = UUID.randomUUID())
+        val raw = JsonSerializer.serializeQueueEntry(listOf(sample))
+        // Version 86 archived this row key, event ID and revision, then deleted the originating queue evidence.
+        quarantineMalformedSample(db, server, UploadQueueTable.USAGE.tableName, "1001:1:${sample.clientEventId}", raw,
+            LocalUploadModuleFamily.USAGE_LIFECYCLE, reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7)
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        overrideCaptureVersion(8)
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(com.openlattice.chronicle.storage.DECISION_SEQ_KEY, "12", 0))
+        assertEquals(0, executor().run())
+        assertEquals(emptyList<List<ChronicleUsageEvent>>(), posts)
+        assertEquals(emptyList<ExtractedUsageEvent>(), queued())
+        Assert.assertArrayEquals(raw, db.localDataQuarantineDao().byId(held.id)!!.rawData)
+    }
+
+    @Test fun refusedCaptureRetainsOriginalAuthorizationAndIdentityAfterNewSettings() {
+        applyUsagePolicy(7)
+        db.lifecycleStateDao().upsert(com.openlattice.chronicle.storage.LifecycleStateEntity(
+            com.openlattice.chronicle.storage.DECISION_SEQ_KEY, "12", 0))
+        db.queueEntryData().insertEntry(validEntry(1))
+        val refused = executor { rows -> UploadReceipt(emptySet(), ids(rows), 7) }
+        assertEquals(0, refused.run())
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        val evidence = db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)).single()
+        assertEquals(7, evidence.settingsVersion)
+        assertEquals(12L, evidence.decisionSeq)
+        val raw = JsonSerializer.deserializeQueueEntry(held.rawData).single() as ExtractedUsageEvent
+        overrideCaptureVersion(8)
+        assertEquals(0, executor().run())
+        assertEquals(listOf(7), usageVersions)
+        assertEquals(raw.clientEventId, posts.flatten().single().clientEventId)
+        assertEquals(0, queued().size)
+        Assert.assertArrayEquals(held.rawData, db.localDataQuarantineDao().byId(held.id)!!.rawData)
+        assertEquals(listOf(evidence), db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)))
+    }
+
+    @Test fun typedRefusalsRetainExactPayloadAndEvidenceOutsideTheQueue() {
+        val raw = "2026-09-24T10:00:00.000Z"
+        val captured = OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+        val sensor = SensorSampleEntry(UUID.randomUUID().toString(), "light", raw, "America/Santiago", 1f, 2f, 3f, null, 0)
+        val battery = BatterySampleEntry(UUID.randomUUID().toString(), raw, "America/Santiago", 37, "DISCHARGING",
+            "UNPLUGGED", 291, 3812, "GOOD")
+        fun hold(type: UploadQueueTable, id: String, bytes: ByteArray) {
+            quarantineMalformedSample(db, server, type.tableName, id, bytes, uploadFamily(type),
+                reason = SERVER_DISCARDED_CAPTURE, onInserted = { archive ->
+                    db.uploadQueueEvidenceDao().put(listOf(UploadQueueEvidence("QUARANTINE", archive, 7, 12, captured - 1_000)))
+                })
+        }
+        hold(UploadQueueTable.SENSOR, "bad-sensor", "{".toByteArray())
+        hold(UploadQueueTable.SENSOR, sensor.id, serializeMalformedRow(sensor))
+        hold(UploadQueueTable.BATTERY, battery.id, serializeMalformedRow(battery))
+        assertEquals(emptyList<SensorSampleEntry>(), db.sensorSampleDao().getByIds(listOf(sensor.id)))
+        assertEquals(emptyList<BatterySampleEntry>(), db.batterySampleDao().getByIds(listOf(battery.id)))
+        val archive = db.localDataQuarantineDao()
+        val heldSensor = archive.forSource(UploadQueueTable.SENSOR.tableName).single { it.sourceId.endsWith(sensor.id) }
+        val heldBattery = archive.forSource(UploadQueueTable.BATTERY.tableName).single()
+        Assert.assertArrayEquals(serializeMalformedRow(sensor), heldSensor.rawData)
+        Assert.assertArrayEquals(serializeMalformedRow(battery), heldBattery.rawData)
+        val evidence = db.uploadQueueEvidenceDao().get("QUARANTINE", listOf(heldSensor.id, heldBattery.id))
+        assertEquals(listOf(12L, 12L), evidence.map { it.decisionSeq })
+        assertEquals(listOf(captured - 1_000, captured - 1_000), evidence.map { it.queuedByServerMillis })
+    }
+
+    @Test fun aHardStopErasesAnEarlierDiscardAndItsCaptureEvidence() {
+        db.queueEntryData().insertEntry(validEntry(1))
+        assertEquals(0, executor { rows -> UploadReceipt(emptySet(), ids(rows), 0) }.run())
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        com.openlattice.chronicle.collection.state.CollectionHardStop.clearQueues(db)
+        assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
+        assertEquals(emptyList<UploadQueueEvidence>(), db.uploadQueueEvidenceDao().get("QUARANTINE", listOf(held.id)))
+        assertEquals(0, queued().size)
+    }
+
     @Test fun interleavedCaptureVersionsUploadEveryRowUnderItsOwnVersion() {
         val queue = db.queueEntryData()
         applyUsagePolicy(1)
@@ -179,7 +296,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         assertEquals(0, queue.getSize())
     }
 
-    @Test fun acceptedAndDiscardedEventsLeaveTheQueueInOneRun() {
+    @Test fun captureCutoffReceiptKeepsRefusedEventAndReportsItOnce() {
         applyUsagePolicy(1)
         val cutoff = OffsetDateTime.parse("2026-09-24T10:01:00Z")
         val before = JsonSerializer.deserializeQueueEntry(validEntry(1).data).filterIsInstance<ExtractedUsageEvent>().single()
@@ -201,6 +318,11 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         assertEquals(0, queue.getSize())
         uploader.run()
         assertEquals("No discarded capture is retried after the queue drains", 1, discarded)
+        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
+        val event = JsonSerializer.deserializeQueueEntry(held.rawData).single() as ExtractedUsageEvent
+        assertEquals(cutoff.plusSeconds(1).toInstant(), event.timestamp.toInstant())
+        assertEquals("SERVER_DISCARDED_CAPTURE", held.reason)
+        assertEquals(1, count("SELECT count(*) FROM upload_diagnostics WHERE issueCode = 'SAMPLE_QUARANTINED'"))
         // K2: the phone's delivered count is what the server stored, never the discarded capture.
         assertEquals(stored.size, db.uploadServerDao().getById(server.id)!!.usageUploadSuccessCount)
         assertEquals(stored.size, count("SELECT sum(usageEventsUploaded) FROM upload_stats"))

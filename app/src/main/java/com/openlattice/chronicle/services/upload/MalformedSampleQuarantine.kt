@@ -21,6 +21,7 @@ internal fun quarantineMalformedSample(
     reason: String = LocalOperationalIssue.SAMPLE_QUARANTINED.name,
     httpStatus: Int? = null,
     settingsVersion: Int? = null,
+    onInserted: (String) -> Unit = {},
     removeFromActiveQueue: () -> Unit = {},
 ) {
     val now = OffsetDateTime.now()
@@ -42,6 +43,8 @@ internal fun quarantineMalformedSample(
         ))
         removeFromActiveQueue()
         if (inserted != -1L) {
+            val archiveId = "$sourceTable:$scopedSourceId"
+            onInserted(archiveId)
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
                 id = UUID.randomUUID().toString(),
                 studyId = server.studyId,

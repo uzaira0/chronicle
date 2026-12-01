@@ -55,6 +55,8 @@ val UPLOAD_EVIDENCE_CALLBACK = object : RoomDatabase.Callback() {
 }
 
 private fun installUploadEvidenceTriggers(db: SupportSQLiteDatabase) {
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_quarantine_evidence AFTER DELETE ON local_data_quarantine BEGIN
+        DELETE FROM upload_queue_evidence WHERE payloadType='QUARANTINE' AND rowId=OLD.id; END""")
     UploadQueueTable.entries.filter { it.uploaded }.forEach { type ->
         val table = type.tableName
         val key = if (type == UploadQueueTable.USAGE) "NEW.writeTimestamp || ':' || NEW.id" else "NEW.id"

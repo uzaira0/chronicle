@@ -8,6 +8,9 @@ import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.services.enrollment.EnrollmentMonitoringWorker
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
+import com.openlattice.chronicle.services.upload.UPLOAD_REJECTED_REASON
+import com.openlattice.chronicle.services.upload.quarantineMalformedSample
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalWorker
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
@@ -53,11 +56,20 @@ class ResearchWithdrawalErasureTest : ResearchErasureTestFixture() {
         assertEquals(WithdrawalState.COMPLETE, WithdrawalStateStore(context).state())
     }
 
-    @Test fun researcherErasureWipesQueuesAndCredentials() {
+    @Test fun pauseKeepsSupportArchivesAndResearcherErasureWipesThemWithCredentials() {
         val expected = owner.copy(apiKey = "erased-device-key")
         db.uploadServerDao().update(expected)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         db.queueEntryData().insertEntry(row())
+        quarantineMalformedSample(db, expected, "app_network_usage_samples", "synthetic-refusal", byteArrayOf(7),
+            LocalUploadModuleFamily.APP_NETWORK, reason = UPLOAD_REJECTED_REASON, httpStatus = 400)
+        withStudyApi { method ->
+            if (method == "getDeviceParticipationStatus") polled(ParticipationStatus.PAUSED) else error(method)
+        }.use {
+            val monitor = EnrollmentMonitoringWorker(context, auditWorkerParameters())
+            assertEquals(ListenableWorker.Result.success(), onPersistenceWorker { monitor.doWork() })
+        }
+        assertEquals(1, db.localDataQuarantineDao().count("app_network_usage_samples"))
         withStudyApi { method ->
             if (method == "getDeviceParticipationStatus") polled(ParticipationStatus.ERASED) else error(method)
         }.use {
@@ -65,6 +77,7 @@ class ResearchWithdrawalErasureTest : ResearchErasureTestFixture() {
             assertEquals(ListenableWorker.Result.success(), onPersistenceWorker { monitor.doWork() })
         }
         assertEquals(0, db.queueEntryData().getSize())
+        assertEquals(0, db.localDataQuarantineDao().count("app_network_usage_samples"))
         assertNull(db.uploadServerDao().getConfiguredServer())
         assertFalse(prefs.contains(PARTICIPANT_ID))
         assertEquals(WithdrawalState.COMPLETE, WithdrawalStateStore(context).state())

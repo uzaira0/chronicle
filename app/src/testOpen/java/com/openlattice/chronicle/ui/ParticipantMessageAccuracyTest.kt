@@ -13,6 +13,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
+import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.SettingsApplicationOutcome
@@ -21,6 +22,7 @@ import com.openlattice.chronicle.collection.state.CollectionOrientationActivity
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.serialization.JsonSerializer
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import com.openlattice.chronicle.EnrollmentTestStores
@@ -34,7 +36,10 @@ import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
+import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.utils.Utils
+import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -273,6 +278,37 @@ class ParticipantMessageAccuracyTest {
 
     @Test fun uploadQueuedAppearsOnlyAfterTheWorkManagerTransactionCompletes() = uploadEnqueue(fail = false)
     @Test fun uploadEnqueueFailureExplainsThatWorkWasNotQueued() = uploadEnqueue(fail = true)
+
+    @Test fun uploadNowQueuesOrdinarySyncWithoutReplayingADiscardReceipt() {
+        install(enrolled = true)
+        val db = ChronicleDb.getInstance(context)
+        val archive = onPersistenceWorker {
+            workManagerRule.install(Configuration.Builder().setExecutor(Executor { })
+                .setTaskExecutor(Executor { it.run() }).build())
+            val server = db.uploadServerDao().getConfiguredServer()!!
+            val sample = LifecycleEventMapper.buildEvent("android.intent.action.ACTION_POWER_CONNECTED", "Battery Charging",
+                System.currentTimeMillis()).copy(clientEventId = UUID.randomUUID())
+            val source = "${server.id}:${server.createdAt}:1001:1:${sample.clientEventId}"
+            LocalDataQuarantineEntity("dataQueue:$source", "dataQueue", source, server.studyId, server.participantId,
+                server.sourceRandomDeviceId, JsonSerializer.serializeQueueEntry(listOf(sample)), "SERVER_DISCARDED_CAPTURE",
+                "2026-09-01T00:00:00Z").also {
+                db.localDataQuarantineDao().insert(it)
+                db.uploadQueueEvidenceDao().put(listOf(UploadQueueEvidence("QUARANTINE", it.id, 1, 1)))
+            }
+        }
+        val controller = Robolectric.buildActivity(Host::class.java).create()
+        val fragment = UploadsFragment()
+        controller.get().supportFragmentManager.beginTransaction().replace(android.R.id.content, fragment).commitNow()
+        controller.start()
+        try {
+            fragment.requireView().findViewById<View>(R.id.uploadNowButton).performClick()
+            awaitToast(R.string.upload_queued)
+            onPersistenceWorker {
+                assertEquals(0, db.queueEntryData().getSize())
+                org.junit.Assert.assertArrayEquals(archive.rawData, db.localDataQuarantineDao().byId(archive.id)!!.rawData)
+            }
+        } finally { controller.destroy() }
+    }
 
     private fun uploadEnqueue(fail: Boolean) {
         install(enrolled = true)

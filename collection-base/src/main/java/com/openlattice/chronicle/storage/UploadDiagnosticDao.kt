@@ -72,6 +72,17 @@ private fun UploadDiagnosticEntity.stored() =
 
 @Dao
 interface LocalDataQuarantineDao {
+    @Query("SELECT id FROM local_data_quarantine WHERE reason=:reason AND id IN (:ids) " +
+        "AND studyId=:study AND participantId=:participant AND randomDeviceId=:device")
+    fun matchingIds(ids: List<String>, reason: String, study: String, participant: String, device: String): List<String>
+
+    @Query("SELECT * FROM local_data_quarantine WHERE id=:id")
+    fun byId(id: String): LocalDataQuarantineEntity?
+
+    @Query("DELETE FROM local_data_quarantine WHERE studyId=:study AND participantId=:participant " +
+        "AND randomDeviceId=:device AND reason IN (:reasons)")
+    fun eraseCaptureHolds(study: String, participant: String, device: String, reasons: List<String>): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     fun insert(row: LocalDataQuarantineEntity): Long
 
