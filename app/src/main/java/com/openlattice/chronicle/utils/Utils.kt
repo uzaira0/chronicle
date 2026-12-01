@@ -24,6 +24,7 @@ import com.openlattice.chronicle.services.notifications.NotificationDetails
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.services.upload.LAST_UPDATED_SETTING
+import com.openlattice.chronicle.services.upload.withUploadTls
 import com.openlattice.chronicle.services.upload.UploadTransport
 import com.openlattice.chronicle.services.upload.LATEST_TIMESTAMP_UPLOADED_SETTING
 import okhttp3.OkHttpClient
@@ -249,10 +250,11 @@ object Utils {
             // Application interceptors see the body after OkHttp's transparent gzip expansion.
             .addInterceptor(ResponseSizeLimitInterceptor())
             .addNetworkInterceptor(ResponseSizeLimitInterceptor())
-        val httpClient = httpClientBuilder.build()
         val transport = if (InvitedServerCa.acceptsOrigin(trustedBaseUrl)) {
-            InvitedServerCa.Transport(trustedBaseUrl, httpClient)
-        } else UploadTransport(httpClient)
+            InvitedServerCa.Transport(trustedBaseUrl, httpClientBuilder.build())
+        } else {
+            UploadTransport(httpClientBuilder.withUploadTls(InvitedServerCa.systemTrustManager).build())
+        }
         return Retrofit.Builder()
             .baseUrl("$trustedBaseUrl/")
             .callFactory(transport)

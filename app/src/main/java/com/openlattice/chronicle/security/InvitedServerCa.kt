@@ -14,6 +14,7 @@ import okhttp3.EventListener
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import com.openlattice.chronicle.services.upload.withUploadTls
 import com.openlattice.chronicle.services.upload.UploadTransport
 import java.io.IOException
 import java.net.InetAddress
@@ -27,7 +28,6 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.Locale
 import java.util.WeakHashMap
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.TrustManagerFactory
@@ -176,7 +176,6 @@ object InvitedServerCa {
                     chain.proceed(chain.request())
                 }
                 val trust = InvitedCaTrustManager(systemTrustManager) { root }
-                val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
                 val pool = ConnectionPool()
                 val retirement = object : EventListener() {
                     override fun callEnd(call: Call) = evictRetired()
@@ -186,7 +185,7 @@ object InvitedServerCa {
                         if (revision != generation) pool.evictAll()
                     }
                 }
-                val client = base.newBuilder().sslSocketFactory(tls.socketFactory, trust)
+                val client = base.newBuilder().withUploadTls(trust)
                     .connectionPool(pool).eventListener(retirement)
                     .addInterceptor(guard).addNetworkInterceptor(guard).build()
                 clients[client] = Unit

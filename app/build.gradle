@@ -463,6 +463,7 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.14.0'
     implementation 'com.mikepenz:aboutlibraries-core:14.2.1'
+    implementation 'org.conscrypt:conscrypt-android:2.10.0'
     implementation 'com.squareup.retrofit2:retrofit:3.0.0'
     implementation 'com.squareup.retrofit2:converter-moshi:3.0.0'
     implementation 'com.squareup.moshi:moshi-kotlin:1.15.2'
@@ -580,6 +581,13 @@ tasks.register('verifyNoGoogleSdkRuntime') {
 }
 
 def releaseRuntimeClasspaths = ['amazonReleaseRuntimeClasspath', 'researchReleaseRuntimeClasspath', 'openReleaseRuntimeClasspath']
+
+// Host JVM tests need the matching desktop JNI binary instead of the Android AAR.
+configurations.matching { it.name.endsWith('UnitTestRuntimeClasspath') }.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute module('org.conscrypt:conscrypt-android') using module('org.conscrypt:conscrypt-openjdk-uber:2.10.0')
+    }
+}
 
 // What ships is pinned in app/gradle.lockfile: a release classpath that resolves to anything else
 // fails the build, and osv-scanner reads the lockfile. After a dependency change:
