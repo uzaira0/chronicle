@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.IBinder
+import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
 import androidx.annotation.CheckResult
@@ -30,6 +31,8 @@ import com.openlattice.chronicle.collection.sensors.SensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.SensorSettingsRuntimeSettings
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
+import com.openlattice.chronicle.storage.CaptureClockEvidence
+import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
@@ -565,6 +568,7 @@ private fun sensorStartupExecutor(): ScheduledThreadPoolExecutor = ScheduledThre
  */
 private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolean, reportLoss: (String, Int) -> Unit): SensorRuntimeController {
     val db = ChronicleDb.getInstance(appContext)
+    val clock = ServerClock.of(appContext)
     lateinit var built: SensorRuntimeController
     val gateway = AndroidSensorGateway(
         appContext,
@@ -588,8 +592,8 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
 
             override fun onCapturedSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int?,
                 timestamp: OffsetDateTime,
-                origin: CollectionPersistenceGuard) {
-                built.recordSample(sensorType, values, accuracy, timestamp, origin)
+                origin: CollectionPersistenceGuard, elapsedNanos: Long) {
+                built.recordSample(sensorType, values, accuracy, timestamp, origin, clock.sensorCaptureEvidence(elapsedNanos))
             }
 
             override fun onPersistentRegistrationLost(sensorType: AndroidSensorType) {
@@ -620,4 +624,11 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
         reportLoss = reportLoss,
     )
     return built
+}
+
+internal fun ServerClock.sensorCaptureEvidence(elapsedNanos: Long): CaptureClockEvidence? {
+    if (elapsedNanos !in 0..SystemClock.elapsedRealtimeNanos()) return null
+    val millis = TimeUnit.NANOSECONDS.toMillis(elapsedNanos)
+    // A native capture can be later than the beginning of its sampled millisecond.
+    return captureTimeEvidenceAt(millis)?.let { it.copy(serverTimes = it.serverTimes.first..(it.serverTimes.last + 1)) }
 }

@@ -24,6 +24,24 @@ class ChronicleDbMigrationTest {
     @get:Rule val migrations = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), ChronicleDb::class.java)
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
+    @Test fun aPendingVersion4RowRetainsItsBytesAndHasNoInventedServerTime() {
+        val name = "queued-clock-upgrade"
+        migrations.createDatabase(name, 4).use { db ->
+            db.execSQL("INSERT INTO dataQueue (writeTimestamp, id, data) VALUES (123, 9, X'0102')")
+            db.execSQL("INSERT OR REPLACE INTO upload_queue_evidence (payloadType,rowId,settingsVersion,decisionSeq) " +
+                "VALUES ('USAGE','123:9',5,4)")
+        }
+        val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        try {
+            CompletableFuture.runAsync {
+                val row = room.queueEntryData().getByKeys(listOf("123:9")).single()
+                assertTrue(row.data.contentEquals(byteArrayOf(1, 2)))
+                assertEquals(UploadQueueEvidence("USAGE", "123:9", 5, 4, null),
+                    room.uploadQueueEvidenceDao().get("USAGE", listOf("123:9")).single())
+            }.get()
+        } finally { room.close() }
+    }
+
     /** Every exported version from the reset release on upgrades to the current schema and keeps queued rows. */
     @Test fun everyReleasedVersionUpgradesInPlaceAndKeepsQueuedRows() {
         for (version in 1..ChronicleDb.VERSION) {
@@ -66,6 +84,28 @@ class ChronicleDbMigrationTest {
                 .associateBy { it.id }
             assertEquals(null, saved.getValue("legacy").producerVersion)
             assertEquals(row, saved.getValue("new"))
+        } finally { reopened.close() }
+    }
+
+    @Test fun sensorClockEvidenceSurvivesReopenAndLegacyRowsStayUnobserved() {
+        val name = "sensor-clock-evidence"
+        val timestamp = "2026-10-01T12:00:00.000Z"
+        migrations.createDatabase(name, 5).use { db ->
+            db.execSQL("INSERT INTO sensor_samples (id, sensorType, timestamp, timezone) VALUES ('legacy', 'light', ?, 'UTC')",
+                arrayOf(timestamp))
+        }
+        val observed = SensorSampleEntry("observed", "light", timestamp, "UTC", 2f, null, null, null, 1,
+            serverCaptureStartMillis = 100, serverCaptureEndMillis = 101, captureClockEpoch = "observed-clock")
+        val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        try {
+            CompletableFuture.runAsync { room.sensorSampleDao().insertAll(listOf(observed)) }.get()
+        } finally { room.close() }
+        val reopened = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        try {
+            val rows = CompletableFuture.supplyAsync { reopened.sensorSampleDao().getOldest(10) }.get().associateBy { it.id }
+            assertEquals(observed, rows.getValue("observed"))
+            assertEquals(SensorSampleEntry("legacy", "light", timestamp, "UTC", null, null, null, null, null),
+                rows.getValue("legacy"))
         } finally { reopened.close() }
     }
 
@@ -229,6 +269,8 @@ class ChronicleDbMigrationTest {
         val PUBLISHED_IDENTITY = mapOf(
             1 to "9849a9acec16ee94bc14c7aa7141a56f", // Play build 79
             3 to "661aab10ad3e82bc5f0ce552e7f5b599", // Play build 80
+            5 to "d201f470a08b888d2f696735b34ff87f", // Play build 88
+            6 to "fb9bf469f8c23186930adb556425f1c4", // Play build 90
         )
     }
 }

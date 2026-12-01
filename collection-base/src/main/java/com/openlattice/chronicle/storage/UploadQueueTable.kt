@@ -3,7 +3,7 @@ package com.openlattice.chronicle.storage
 /** Physical upload queues and the local archives. [uploaded] queues each feed one upload stream. */
 enum class UploadQueueTable(val tableName: String, val growableColumns: List<String>, val uploaded: Boolean = true) {
     USAGE("dataQueue", listOf("data")),
-    SENSOR("sensor_samples", listOf("id", "sensorType", "timestamp", "timezone", "valuesJson")),
+    SENSOR("sensor_samples", listOf("id", "sensorType", "timestamp", "timezone", "valuesJson", "captureClockEpoch")),
     BATTERY("battery_samples", listOf("id", "timestamp", "timezone", "chargingState", "plugType", "health", "producerVersion")),
     INTERACTION("interaction_samples", listOf("id", "timestamp", "timezone", "eventType",
         "elementRole", "foregroundPackage", "positionSource", "episodeId")),

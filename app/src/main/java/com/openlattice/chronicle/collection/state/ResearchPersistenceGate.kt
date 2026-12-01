@@ -38,6 +38,7 @@ import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.time.ServerClock
 import java.io.IOException
 import java.util.Collections
 import java.util.UUID
@@ -526,7 +527,13 @@ object ResearchPersistenceGate {
             val previous = dao.get(key)
             dao.upsert(LifecycleStateEntity(key,
                 (version ?: CollectionUploadEvidence.UNKNOWN_SETTINGS_VERSION).toString(), 0))
-            try { persist() }
+            val evidence = db.uploadQueueEvidenceDao()
+            val lastRow = evidence.lastRowNumber()
+            try {
+                persist()
+                val queuedBy = ServerClock.of(context).serverUpperBoundNow()
+                queuedBy?.let { evidence.markNewRowsQueuedBy(lastRow, it) }
+            }
             finally {
                 if (previous == null) dao.delete(key)
                 else dao.upsert(previous)

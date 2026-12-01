@@ -6,7 +6,7 @@ import okio.utf8Size
 private fun encodedBytes(vararg values: String?): Long = values.sumOf { it?.utf8Size() ?: 0L }
 
 internal fun SensorSampleEntry.persistedPayloadBytes(): Long =
-    encodedBytes(id, sensorType, timestamp, timezone, valuesJson)
+    encodedBytes(id, sensorType, timestamp, timezone, valuesJson, captureClockEpoch)
 
 internal fun BatterySampleEntry.persistedPayloadBytes(): Long =
     encodedBytes(id, timestamp, timezone, chargingState, plugType, health, producerVersion)

@@ -7,6 +7,7 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
 import com.openlattice.chronicle.sensors.SensorTypeMapping
+import com.openlattice.chronicle.storage.CaptureClockEvidence
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -541,6 +542,7 @@ public class SensorRuntimeController(
         accuracy: Int?,
         timestamp: OffsetDateTime = OffsetDateTime.now(),
         origin: CollectionPersistenceGuard = observationAdmission(sensorType),
+        captureClockEvidence: CaptureClockEvidence? = null,
     ) {
         if (stopping || !collectionGate(sensorType) || !origin.isCurrent()) return
         val generation = synchronized(bufferLock) { discardGenerations[sensorType.name] ?: 0L }
@@ -551,10 +553,8 @@ public class SensorRuntimeController(
         }
         val offered = synchronized(bufferLock) {
             if (stopping || (discardGenerations[sensorType.name] ?: 0L) != generation) return
-            val entry = toEntry(sensorType, values, accuracy, timestamp)
-            (buffer.size + inFlightIds.size < MAX_BUFFERED_SAMPLES && buffer.offer(entry))
-                .also { if (it) { queuedIds.add(entry.id); origins[entry.id] = origin } }
-
+            val entry = toEntry(sensorType, values, accuracy, timestamp, captureClockEvidence)
+            bufferObservedSample(entry, origin)
         }
         if (!offered) {
             val dropped = samplesDropped.incrementAndGet()
@@ -566,6 +566,13 @@ public class SensorRuntimeController(
         }
         val depth = buffer.size
         if (depth >= FLUSH_THRESHOLD) scheduleFlush()
+    }
+
+    private fun bufferObservedSample(entry: SensorSampleEntry, origin: CollectionPersistenceGuard): Boolean {
+        if (buffer.size + inFlightIds.size >= MAX_BUFFERED_SAMPLES || !buffer.offer(entry)) return false
+        queuedIds.add(entry.id)
+        origins[entry.id] = origin
+        return true
     }
 
     /**
@@ -627,6 +634,7 @@ public class SensorRuntimeController(
         values: FloatArray,
         accuracy: Int?,
         timestamp: OffsetDateTime,
+        captureClockEvidence: CaptureClockEvidence?,
     ): SensorSampleEntry {
         val valueCount = SensorTypeMapping.valueCount(sensorType)
         val rawValues = values.toList()
@@ -642,6 +650,9 @@ public class SensorRuntimeController(
             w = axisValues.getOrNull(3),
             accuracy = accuracy,
             valuesJson = rawValues.joinToString(prefix = "[", postfix = "]"),
+            serverCaptureStartMillis = captureClockEvidence?.serverTimes?.first,
+            serverCaptureEndMillis = captureClockEvidence?.serverTimes?.last,
+            captureClockEpoch = captureClockEvidence?.clockEpoch,
         )
     }
 

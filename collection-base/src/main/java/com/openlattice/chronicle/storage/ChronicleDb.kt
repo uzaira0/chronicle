@@ -64,9 +64,10 @@ abstract class ChronicleDb : RoomDatabase() {
 
     companion object {
         /** The reset release is version 1; a pre-reset database is refused and kept for recovery. */
-        const val VERSION = 4
+        const val VERSION = 6
         /** Every upgrade from version 1, in order; the builder and the migration test both read this list. */
-        val ALL_MIGRATIONS: List<Migration> = listOf(DECISION_SEQ_MIGRATION, STORED_INSTANT_MIGRATION, BATTERY_PROVENANCE_MIGRATION)
+        val ALL_MIGRATIONS: List<Migration> = listOf(DECISION_SEQ_MIGRATION, STORED_INSTANT_MIGRATION,
+            BATTERY_PROVENANCE_MIGRATION, QUEUED_TIME_MIGRATION, SENSOR_CAPTURE_TIME_MIGRATION)
 
         @Volatile
         private var INSTANCE: ChronicleDb? = null

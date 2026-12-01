@@ -29,13 +29,15 @@ class OnChangeReplayTimestampTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val captured = mutableListOf<OffsetDateTime>()
+    private val elapsed = mutableListOf<Long>()
 
     private val gateway = AndroidSensorGateway(context, object : SensorGateway.SampleListener {
         override fun onSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int, timestamp: OffsetDateTime) = Unit
         override fun onTrigger(sensorType: AndroidSensorType, values: FloatArray, timestamp: OffsetDateTime) = Unit
         override fun onCapturedSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int?,
-                                      timestamp: OffsetDateTime, origin: CollectionPersistenceGuard) {
+                                      timestamp: OffsetDateTime, origin: CollectionPersistenceGuard, elapsedNanos: Long) {
             captured += timestamp
+            elapsed += elapsedNanos
         }
         override fun onPersistentRegistrationLost(sensorType: AndroidSensorType) = Unit
     })
@@ -58,11 +60,13 @@ class OnChangeReplayTimestampTest {
             deliver(registeredNanos - TimeUnit.HOURS.toNanos(20))
 
             assertEquals(1, captured.size)
+            assertTrue(elapsed.single() in registeredNanos..(registeredNanos + TimeUnit.SECONDS.toNanos(1)))
             assertTrue("replay ${captured[0]} was not stamped at registration $registeredAt",
                 Duration.between(registeredAt, captured[0]).abs() < Duration.ofSeconds(1))
 
             // Only the replay is clamped; a later event keeps its own (earlier) time.
             deliver(registeredNanos - TimeUnit.HOURS.toNanos(1))
+            assertEquals(registeredNanos - TimeUnit.HOURS.toNanos(1), elapsed[1])
             assertTrue("later event ${captured[1]} was clamped to registration",
                 Duration.between(captured[1], registeredAt) > Duration.ofMinutes(59))
         } finally {

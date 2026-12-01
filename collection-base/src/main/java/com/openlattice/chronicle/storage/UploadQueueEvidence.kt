@@ -15,10 +15,20 @@ import com.openlattice.chronicle.collection.CollectionUploadEvidence
  * authorizes the row by both, never by its capture time.
  */
 @Entity(tableName = "upload_queue_evidence", primaryKeys = ["payloadType", "rowId"])
-data class UploadQueueEvidence(val payloadType: String, val rowId: String, val settingsVersion: Int?, val decisionSeq: Long? = null)
+data class UploadQueueEvidence(val payloadType: String, val rowId: String, val settingsVersion: Int?, val decisionSeq: Long? = null,
+    val queuedByServerMillis: Long? = null)
 
 @Dao
 interface UploadQueueEvidenceDao {
+    @Query("SELECT COALESCE(MAX(rowid), 0) FROM upload_queue_evidence")
+    fun lastRowNumber(): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM upload_queue_evidence WHERE rowid > :after AND payloadType = 'SENSOR')")
+    fun hasNewSensorCaptures(after: Long): Boolean
+
+    @Query("UPDATE upload_queue_evidence SET queuedByServerMillis=:upper WHERE rowid > :after AND queuedByServerMillis IS NULL")
+    fun markNewRowsQueuedBy(after: Long, upper: Long)
+
     @Query("SELECT * FROM upload_queue_evidence WHERE payloadType = :type AND rowId IN (:ids)")
     fun get(type: String, ids: List<String>): List<UploadQueueEvidence>
 
@@ -83,5 +93,12 @@ internal val DECISION_SEQ_MIGRATION = object : Migration(1, 2) {
         db.execSQL("INSERT INTO `${table}_new` ($kept) SELECT $kept FROM `$table`")
         db.execSQL("DROP TABLE `$table`")
         db.execSQL("ALTER TABLE `${table}_new` RENAME TO `$table`")
+    }
+}
+
+/** Existing rows have no clock evidence. The captured timestamp and authorization stay as recorded. */
+internal val QUEUED_TIME_MIGRATION = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE upload_queue_evidence ADD COLUMN queuedByServerMillis INTEGER")
     }
 }

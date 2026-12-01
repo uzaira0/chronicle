@@ -69,6 +69,11 @@ public interface SensorGateway {
             else onSample(sensorType, values, accuracy, timestamp)
         }
 
+        public fun onCapturedSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int?,
+                                    timestamp: OffsetDateTime, origin: CollectionPersistenceGuard, elapsedNanos: Long) {
+            onCapturedSample(sensorType, values, accuracy, timestamp, origin)
+        }
+
         /**
          * Reports that a persistent one-shot registration could not be restored after its
          * callback. The controller uses this to relinquish stale ownership and retry.
@@ -182,6 +187,7 @@ public class AndroidSensorGateway(
                 event.accuracy,
                 wallClockTimestamp(timestamp),
                 origin,
+                timestamp,
             )
         }
 
@@ -304,7 +310,7 @@ public class AndroidSensorGateway(
                 if (!owned) return
                 try {
                     if (origin.isCurrent()) listener.onCapturedSample(sensorType, event.values.copyOf(), null,
-                        wallClockTimestamp(event.timestamp), origin)
+                        wallClockTimestamp(event.timestamp), origin, event.timestamp)
                 } finally {
                     listener.onPersistentRegistrationLost(sensorType)
                 }
