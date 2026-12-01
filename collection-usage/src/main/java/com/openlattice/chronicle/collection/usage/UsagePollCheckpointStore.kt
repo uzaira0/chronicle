@@ -1,14 +1,24 @@
 package com.openlattice.chronicle.collection.usage
 
+import com.openlattice.chronicle.sensors.USAGE_EVENTS_POLL_INTERVAL
 import com.openlattice.chronicle.sensors.USAGE_EVENTS_SENSOR_CHECKPOINT
 import com.openlattice.chronicle.storage.UsagePollCheckpointDao
 import com.openlattice.chronicle.storage.UsagePollCheckpointEntity
+
+// AOSP UsageStats rebases when wall and elapsed time differ by more than two seconds.
+private const val USAGE_CLOCK_STEP_MILLIS = 2_000L
 
 /** Usage cursor commits share the transaction that persists the polled queue rows. */
 public interface UsagePollCheckpointStore {
 
     /** The persisted previous-poll cursor, or `null` if no checkpoint has been committed yet. */
     public fun readPreviousPollTimestamp(): Long?
+
+    /** Earliest admitted time to query, or null while the clock evidence cannot identify a safe window. */
+    public fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long? = if (future) floor else previous
+
+    /** Whether wall time advanced beyond the elapsed interval from this boot's checkpoint. */
+    public fun clockAdvanced(previous: Long, now: Long): Boolean = false
 
     /**
      * Upserts the usage-events checkpoint to [currentPollTimestamp].
@@ -23,6 +33,9 @@ public class DaoUsagePollCheckpointStore(
     private val dao: UsagePollCheckpointDao,
     private val scope: String,
     private val acceptanceFloor: Long = 0,
+    private val elapsedAtPollStart: Long = -1,
+    private val boot: Int = -1,
+    private val serverTimeBoundsAtPoll: LongRange? = null,
 ) : UsagePollCheckpointStore {
 
     private fun key(): String = "$USAGE_EVENTS_SENSOR_CHECKPOINT:$scope"
@@ -37,7 +50,57 @@ public class DaoUsagePollCheckpointStore(
         dao.upsert(UsagePollCheckpointEntity(key(), it.coerceAtLeast(acceptanceFloor)))
     }
 
+    override fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long? {
+        if (previous > now && !future) return previous
+        val elapsed = elapsedSinceCheckpoint()
+        val start = if (elapsed != null) {
+            earlierStart(previous, now - elapsed)
+        } else {
+            val prior = previousServerBounds()?.takeIf { dao.getLastPollTimestamp(key()) == previous }
+            val oldWallDisplaced = prior != null &&
+                (previous < prior.first - USAGE_CLOCK_STEP_MILLIS || previous > prior.last + USAGE_CLOCK_STEP_MILLIS)
+            val current = serverTimeBoundsAtPoll?.takeIf {
+                !it.isEmpty() && it.first >= now - USAGE_CLOCK_STEP_MILLIS && it.last <= now + USAGE_CLOCK_STEP_MILLIS
+            }
+            // An ordinary offline reboot may continue from the wall cursor. Recover a suspect interval only with
+            // current clock evidence, and use the widest defensible interval without assuming that Android reindexed.
+            when {
+                current == null && (future || oldWallDisplaced) -> return null
+                current != null && prior != null && (future || oldWallDisplaced) ->
+                    earlierStart(previous, now - (current.last - prior.first))
+                !future -> previous
+                floor > 0 -> floor
+                else -> now - USAGE_EVENTS_POLL_INTERVAL
+            }
+        }
+        return maxOf(floor, start)
+    }
+
+    private fun earlierStart(previous: Long, mapped: Long): Long =
+        if (mapped < previous - USAGE_CLOCK_STEP_MILLIS) mapped else previous
+
+    private fun previousServerBounds(): LongRange? {
+        val lower = dao.getLastPollTimestamp("${key()}:server-lower") ?: return null
+        val upper = dao.getLastPollTimestamp("${key()}:server-upper") ?: return null
+        return (lower..upper).takeIf { lower != Long.MIN_VALUE && !it.isEmpty() }
+    }
+
+    override fun clockAdvanced(previous: Long, now: Long): Boolean {
+        val elapsed = elapsedSinceCheckpoint() ?: return false
+        return now - elapsed - previous > USAGE_CLOCK_STEP_MILLIS
+    }
+
+    private fun elapsedSinceCheckpoint(): Long? {
+        if (boot < 0 || dao.getLastPollTimestamp("${key()}:boot") != boot.toLong()) return null
+        val elapsed = dao.getLastPollTimestamp("${key()}:elapsed") ?: return null
+        return if (elapsed in 0..elapsedAtPollStart) elapsedAtPollStart - elapsed else null
+    }
+
     override fun commitPollTimestamp(currentPollTimestamp: Long) {
         dao.upsert(UsagePollCheckpointEntity(key(), currentPollTimestamp))
+        dao.upsert(UsagePollCheckpointEntity("${key()}:elapsed", elapsedAtPollStart))
+        dao.upsert(UsagePollCheckpointEntity("${key()}:boot", boot.toLong()))
+        dao.upsert(UsagePollCheckpointEntity("${key()}:server-lower", serverTimeBoundsAtPoll?.first ?: Long.MIN_VALUE))
+        dao.upsert(UsagePollCheckpointEntity("${key()}:server-upper", serverTimeBoundsAtPoll?.last ?: Long.MIN_VALUE))
     }
 }

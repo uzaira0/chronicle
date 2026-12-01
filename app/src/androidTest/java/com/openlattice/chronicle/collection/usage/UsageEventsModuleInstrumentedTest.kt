@@ -3,6 +3,7 @@ package com.openlattice.chronicle.collection.usage
 
 import com.openlattice.chronicle.android.fromInteractionType
 
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.openlattice.chronicle.IsolatedChronicleTestDb
 import com.openlattice.chronicle.android.ChronicleData
@@ -75,6 +76,29 @@ class UsageEventsModuleInstrumentedTest {
         applicationLabel = "Example",
         activityClass = activityClass,
     )
+
+    /** The device clock probe launches Settings across a real clock correction and supplies the prior cursor. */
+    @Test fun deviceClockCorrectionReadsTheSettingsEventFromUsageStats() {
+        val args = InstrumentationRegistry.getArguments()
+        val prior = args.getString("priorWallMillis")?.toLong()
+        org.junit.Assume.assumeTrue("dedicated emulator clock probe", prior != null)
+        val floor = requireNotNull(args.getString("captureFloorMillis")).toLong()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = System.currentTimeMillis()
+        assertTrue(requireNotNull(prior) > now)
+        checkpoints.commitPollTimestamp(prior)
+        // The host sets the guest's corrected clock before this controlled run.
+        val confirmed = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), "instrumented-enrollment:1",
+            serverTimeBoundsAtPoll = now..now)
+        val module = UsageEventsCollectionModule(SystemUsageEventPoller(context), confirmed, { floor })
+        val outcome = requireNotNull(module.pollWindow(TreeMap(), CollectionWindow(floor, now)))
+        val settings = outcome.events.filterIsInstance<ExtractedUsageEvent>().filter {
+            it.appPackageName == "com.android.settings" && it.timestamp.toInstant().toEpochMilli() in floor until now
+        }
+        assertTrue("the corrected clock's Settings event is recovered", settings.isNotEmpty())
+        db.runInTransaction { module.commitCheckpoint(outcome) }
+        assertEquals(now, checkpoints.readPreviousPollTimestamp())
+    }
 
     @Test
     fun moduleManagerPathWritesUsageRowAndCheckpointThroughRealRoom() {

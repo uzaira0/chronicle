@@ -23,8 +23,7 @@ private const val TAG = "UsageModulePersistence"
  *    so the transaction rolls back — the checkpoint does **not** advance, and the next
  *    worker run re-polls the same `[previous, current)` window (crash-recovery parity,
  *    refactor plan §7.2 step 17);
- *  - an empty entry list is still a valid pass: nothing is written but the checkpoint
- *    is committed, so the poll window advances (empty-result behaviour preserved).
+ *  - an empty entry list still invokes the checkpoint callback without writing rows.
  *
  */
 public object UsageModulePersistence {

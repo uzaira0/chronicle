@@ -3,11 +3,14 @@ package com.openlattice.chronicle.services.usage
 import com.openlattice.chronicle.storage.QueueEntry
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import com.google.common.base.Stopwatch
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.core.CollectionWindow
+import com.openlattice.chronicle.collection.core.ObservationScope
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -29,6 +32,7 @@ import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
 import com.openlattice.chronicle.telemetry.LocalTelemetry
+import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.storage.labelTimeline
 import java.util.TreeMap
 import java.util.concurrent.TimeUnit
@@ -74,12 +78,14 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         return collectWindow()
     }
 
-    /** Opens the usage module inside admission's read lease; false when the participant has no observation scope. */
-    private fun openUsageModule(): Boolean = ResearchPersistenceGate.withReadLease {
+    /** Opens the usage module inside admission's read lease; returns the authorized capture scope. */
+    private fun openUsageModule(elapsedAtPoll: Long): ObservationScope? = ResearchPersistenceGate.withReadLease {
         val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)
-            ?: return@withReadLease false
+            ?: return@withReadLease null
         usageEventSink = revisionedUsageSink()
-        val checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis)
+        val checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis,
+            elapsedAtPoll, Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+            ServerClock.of(context).serverTimeBoundsAt(elapsedAtPoll))
         val initialStart = checkpoints.readOrRememberStart {
             maxOf(scope.floorMillis, UsageEventsChronicleSensor(context).previousPollTimestamp())
         }
@@ -88,13 +94,14 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
             checkpointStore = checkpoints,
             previousPollTimestampFallback = { initialStart },
         )
-        true
+        scope
     }
 
     private fun collectWindow(): Boolean {
         val w = Stopwatch.createStarted()
-        if (!openUsageModule()) return true
+        val elapsedAtPoll = SystemClock.elapsedRealtime()
         val currentPollTimestamp = System.currentTimeMillis()
+        val scope = openUsageModule(elapsedAtPoll)?.takeIf { currentPollTimestamp > it.floorMillis } ?: return true
         // Participant labels are an optional field authorized by USER_IDENTIFICATION, not an
         // implicit part of usage_events: the sink keeps a label only on events captured while that
         // module collected. The participant's local switch still withholds every label.
@@ -104,14 +111,14 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         // The module resolves the previous poll timestamp from the checkpoint cursor.
         val outcome = usageModule.pollWindow(
             users,
-            CollectionWindow(startEpochMs = 0L, endEpochMs = currentPollTimestamp),
+            CollectionWindow(startEpochMs = scope.floorMillis, endEpochMs = currentPollTimestamp),
         ) ?: return true
         // The sink projects the optional fields by the decision that held at each event's capture
         // time. Keep the upstream combined UsageStats event sequence intact. Supplemental device-state
         // broadcasts have their own persistence path and are not synthesized into each poll.
         val events = outcome.events
         if (events.isEmpty()) Log.i(TAG, "No sensors reported any data since last poll.")
-        // An empty poll still commits its checkpoint, so the next poll starts at this one's end.
+        // Let the module decide whether an empty poll can advance the checkpoint.
         val queueEntries = if (events.isEmpty()) emptyList()
         else buildUsageQueueEntries(events, chronicleDb.nextQueueWriteTimestamp()) { rand.nextLong() }
         if (!persistUsageQueueAndCheckpoint(queueEntries, outcome) || events.isEmpty()) return true
