@@ -13,13 +13,16 @@ import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
 import com.openlattice.chronicle.services.upload.decodedUploadBody
+import com.openlattice.chronicle.services.upload.mapUsageSamplesForUpload
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.core.ModuleResult
+import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
 import com.openlattice.chronicle.collection.sensors.SensorGateway
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.usage.DaoUsagePollCheckpointStore
+import com.openlattice.chronicle.collection.usage.SystemUsageEventPoller
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -273,6 +276,27 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
             db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(heldUsage.id)))
         assertEquals(listOf(sensorCapture.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = heldSensor.id)),
             db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(heldSensor.id)))
+    }
+
+    // Platform history carries the device zone at read time, as upstream Chronicle always recorded it: preprocessing
+    // reads a blank zone as UTC. Only a zone change between an event and its read stamps the newer zone.
+    @Test fun platformHistoryTakesTheDeviceZoneAtReadTimeAndLiveEventsKeepTheirMeasuredZone() {
+        val at = Instant.parse("2026-11-29T14:18:40.335Z").toEpochMilli()
+        val oldZone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Santiago"))
+            val live = LifecycleEventMapper.buildEvent("synthetic", "Battery Charging", at)
+            val os = shadowOf(context.getSystemService(UsageStatsManager::class.java))
+            os.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent().setPackage("example.app").setClass("Travel")
+                .setTimeStamp(at).setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Pacific/Auckland"))
+            val history = requireNotNull(SystemUsageEventPoller(context)
+                .poll(at - 1, at + 1, java.util.TreeMap())).filterIsInstance<ExtractedUsageEvent>().single()
+            val rows = mapUsageSamplesForUpload(listOf(history, live),
+                java.util.UUID(0, 1), "synthetic").filterIsInstance<ChronicleUsageEvent>()
+            assertEquals(listOf(at, at), rows.map { it.timestamp.toInstant().toEpochMilli() })
+            assertEquals(listOf("Pacific/Auckland", "America/Santiago"), rows.map { it.timezone })
+        } finally { java.util.TimeZone.setDefault(oldZone) }
     }
 
     /** Generated timelines: skews of seconds, minutes and hours either way, closed and open windows, rows anywhere. */
