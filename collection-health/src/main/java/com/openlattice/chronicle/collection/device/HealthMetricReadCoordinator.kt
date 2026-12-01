@@ -8,6 +8,7 @@ public const val MAX_HEALTH_READ_WINDOW_MILLIS = 2 * DEFAULT_HEALTH_BACKFILL_MIL
 /** Durable timestamp used to resume Health Connect reads without skipping failed windows. */
 public interface HealthMetricCheckpoint {
     public fun read(): Long?
+    public fun inCurrentClockFrame(previous: Long): Long = previous
     public fun write(endMillis: Long)
 }
 
@@ -31,7 +32,11 @@ public class HealthMetricReadCoordinator(
     private var readVersion = 0L
     private var reading = false
 
-    public fun <T> read(nowMillis: Long, readWindow: (startMillis: Long, endMillis: Long) -> List<T>): List<T> {
+    public fun <T> read(
+        nowMillis: Long,
+        wallConfirmed: Boolean = false,
+        readWindow: (startMillis: Long, endMillis: Long) -> List<T>,
+    ): List<T> {
         val version = synchronized(this) {
             check(pendingEndMillis == null && !reading) { "Previous Health Connect read has not been acknowledged" }
             reading = true
@@ -40,9 +45,10 @@ public class HealthMetricReadCoordinator(
         try {
             val scope = consentScope()
             val previous = checkpoint.read()
-            if (previous != null && previous >= nowMillis) return emptyList()
+            val cursor = previous?.let(checkpoint::inCurrentClockFrame)
+            if (cursor != null && (cursor == nowMillis || (cursor > nowMillis && !wallConfirmed))) return emptyList()
             val startMillis = maxOf(scope?.floorMillis ?: Long.MIN_VALUE,
-                previous?.minus(overlapMillis) ?: (nowMillis - defaultBackfillMillis))
+                cursor?.takeIf { it < nowMillis }?.minus(overlapMillis) ?: (nowMillis - defaultBackfillMillis))
             if (startMillis >= nowMillis) return emptyList()
             val endMillis = if (startMillis > Long.MAX_VALUE - maximumWindowMillis) nowMillis
                 else minOf(nowMillis, startMillis + maximumWindowMillis)

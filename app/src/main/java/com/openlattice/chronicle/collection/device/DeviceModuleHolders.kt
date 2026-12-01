@@ -12,6 +12,7 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.time.ServerClock
 
 /**
  * App-scoped holders for the three minimal platform-API pull modules
@@ -85,13 +86,16 @@ public object AppNetworkUsageModuleHolder {
 
     private fun build(appContext: Context): AppNetworkUsageCollectionModule {
         val db = ChronicleDb.getInstance(appContext)
+        val clock = ServerClock.of(appContext)
         return AppNetworkUsageCollectionModule(
             // No gate-drop count: a refused window is re-read on the next run (rejectRead), not lost.
             sink = AppNetworkUsageSampleSink(
                 db.appNetworkUsageSampleDao(),
                 persistenceGuard = ResearchPersistenceGate.guard(appContext, CollectionModuleId.APP_NETWORK_USAGE),
             ),
-            source = AndroidAppNetworkUsageSource(appContext) {
+            source = AndroidAppNetworkUsageSource(appContext, wallAgreesWithServer = { wall, elapsed ->
+                clock.wallAgreesWithServer(wall, elapsed)
+            }) {
                 ResearchPersistenceGate.observationScope(appContext, CollectionModuleId.APP_NETWORK_USAGE)
             },
             enrolled = enrolledAndConsented(appContext, CollectionModuleId.APP_NETWORK_USAGE),

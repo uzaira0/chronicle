@@ -83,6 +83,47 @@ class HealthCheckpointAuditTest {
     private var readFailure: Exception? = null
     private var refusedType: KClass<*>? = null
 
+    @Test fun offlineRewindStillReadsHealthWhenTheOldCursorIsBehindNow() {
+        val day = TimeUnit.DAYS.toMillis(1)
+        var wall = System.currentTimeMillis()
+        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 5)
+        HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))
+        context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE).edit().clear().commit()
+        source { wall }.also { it.read(); it.acknowledgeRead() }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofDays(3))
+        wall += day
+        readRanges.clear()
+
+        source { wall }.read()
+        assertTrue(readRanges.first().startTime!!.toEpochMilli() <= wall - 3 * day)
+    }
+
+    @Test fun coldBootKeepsTheHealthCheckpointAndQueriesCurrentRecordsWhenTheClockRecovers() {
+        val type = HealthConnectRecordType.STEPS
+        HealthConnectScopeStore.of(context).replace(setOf(type))
+        val scope = requireNotNull(ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT))
+        val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
+        var wall = System.currentTimeMillis()
+        val cursor = wall + TimeUnit.DAYS.toMillis(20)
+        prefs.edit().clear().putLong(healthCheckpointEndKey(type), cursor)
+            .putString(healthCheckpointScopeKey(type), scope.key).putInt("boot:${type.id}", 4).commit()
+        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 5)
+        val reader = source { wall }
+
+        val unconfirmed = reader.read()
+        reader.acknowledgeRead()
+        assertEquals(cursor, prefs.getLong(healthCheckpointEndKey(type), -1))
+        assertTrue(unconfirmed.isEmpty())
+        assertTrue(readRanges.isEmpty())
+
+        wall = cursor + 60_000
+        val recovered = reader.read().single()
+        reader.acknowledgeRead()
+        assertTrue(recovered.startMillis > cursor)
+        assertEquals(wall, prefs.getLong(healthCheckpointEndKey(type), -1))
+        assertEquals(wall, readRanges.single().endTime!!.toEpochMilli())
+    }
+
     @Test fun grantedTypesAdvanceIndependentlyWhileEveryWindowStaysBounded() {
         val steps = HealthConnectRecordType.STEPS
         val heart = HealthConnectRecordType.HEART_RATE

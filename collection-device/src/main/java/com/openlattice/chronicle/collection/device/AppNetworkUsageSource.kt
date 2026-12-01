@@ -8,16 +8,27 @@ import com.openlattice.chronicle.utils.UsageAccess
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.os.SystemClock
+import android.provider.Settings
 import com.openlattice.chronicle.collection.NetworkUsageType
 import com.openlattice.chronicle.storage.ChronicleDb
 import java.time.OffsetDateTime
 
 private const val PREFS = "chronicle_app_network_usage"
 private const val KEY_LAST_END = "last_end_millis"
+private const val KEY_LAST_ELAPSED = "last_elapsed_millis"
+private const val KEY_LAST_BOOT = "last_boot"
+private const val KEY_PENDING_START = "pending_start_millis"
+private const val KEY_PENDING_ELAPSED = "pending_elapsed_millis"
+private const val KEY_PENDING_BOOT = "pending_boot"
 private const val KEY_PENDING_END = "pending_end_millis"
 private const val KEY_ENROLLMENT = "enrollment_epoch"
 private const val KEY_RESET_AT = "reset_at_millis"
+
+private fun SharedPreferences.Editor.clearPendingWindow(): SharedPreferences.Editor =
+    remove(KEY_PENDING_END).remove(KEY_PENDING_START).remove(KEY_PENDING_BOOT).remove(KEY_PENDING_ELAPSED)
 
 /**
  * One per-app, per-network usage bucket produced by an [AppNetworkUsageSource]. Carries no id or
@@ -52,6 +63,8 @@ public fun interface AppNetworkUsageSource {
  */
 public class AndroidAppNetworkUsageSource(
     context: Context,
+    private val wallAgreesWithServer: (wall: Long, elapsed: Long) -> Boolean = { _, _ -> false },
+    private val wallMillis: () -> Long = System::currentTimeMillis,
     private val consentEpoch: () -> ObservationScope? = { null },
 ) : AppNetworkUsageSource {
 
@@ -94,43 +107,59 @@ public class AndroidAppNetworkUsageSource(
     @Suppress("DEPRECATION") // ConnectivityManager.TYPE_* are the args NetworkStatsManager.querySummary takes.
     @Synchronized
     override fun read(): List<AppNetworkUsageReading> {
+        pendingEndMillis = null
+        pendingEnrollment = null
         if (!UsageAccess.isGranted(appContext)) {
             // Without Usage Access the summary holds only this app's own traffic. Acknowledging it
             // would move the checkpoint past other apps' usage that Android still holds.
-            pendingEndMillis = null
-            pendingEnrollment = null
             return emptyList()
         }
         val enrollment = enrollment()
         val (scope, enrollmentStart) = enrollment
         if (prefs.getString(KEY_ENROLLMENT, null) != scope) {
-            checkLocalStoreWrite(prefs.edit().remove(KEY_LAST_END).remove(KEY_PENDING_END).putString(KEY_ENROLLMENT, scope).commit()) {
+            checkLocalStoreWrite(prefs.edit().remove(KEY_LAST_END).remove(KEY_LAST_ELAPSED).remove(KEY_LAST_BOOT)
+                .clearPendingWindow().putString(KEY_ENROLLMENT, scope).commit()) {
                 "app network enrollment checkpoint commit failed"
             }
-            pendingEndMillis = null
-            pendingEnrollment = null
         }
         val resetAt = prefs.getLong(KEY_RESET_AT, -1L)
         if (consentEpoch() == null && resetAt >= enrollmentStart && !prefs.contains(KEY_LAST_END)) {
-            val baseline = maxOf(System.currentTimeMillis(), enrollmentStart)
-            checkLocalStoreWrite(prefs.edit().putLong(KEY_LAST_END, baseline).remove(KEY_PENDING_END).commit())
-            pendingEndMillis = null
-            pendingEnrollment = null
+            val baseline = maxOf(wallMillis(), enrollmentStart)
+            checkLocalStoreWrite(prefs.edit().putLong(KEY_LAST_END, baseline).clearPendingWindow().commit())
             return emptyList()
         }
         val floor = maxOf(enrollmentStart, resetAt)
+        val previous = prefs.getLong(KEY_LAST_END, enrollmentStart)
+        val pending = prefs.getLong(KEY_PENDING_END, -1L)
+        val elapsed = SystemClock.elapsedRealtime()
+        val wall = wallMillis()
+        val boot = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val lastElapsed = prefs.getLong(KEY_LAST_ELAPSED, -1)
+        val sameBoot = boot >= 0 && boot == prefs.getInt(KEY_LAST_BOOT, -1) && lastElapsed in 0..elapsed
+        // A cold boot can reset the wall while the committed network window is still correct.
+        if (wall <= floor || (previous > wall && !sameBoot && !wallAgreesWithServer(wall, elapsed))) return emptyList()
+
+        val now = if (pending >= 0L) pending else wall
+        val start = when {
+            pending >= 0L -> maxOf(floor, prefs.getLong(KEY_PENDING_START, if (previous > pending) floor else previous))
+            sameBoot -> maxOf(floor, minOf(previous, now - (elapsed - lastElapsed)))
+            previous <= now -> maxOf(previous, floor)
+            else -> floor
+        }
+        if (start >= now) {
+            if (pending >= 0L) checkLocalStoreWrite(prefs.edit().clearPendingWindow().commit()) {
+                "app network empty pending-window cleanup failed"
+            }
+            return emptyList()
+        }
         val nsm = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
             ?: error("NetworkStatsManager unavailable")
-
-        val persistedPendingEnd = prefs.getLong(KEY_PENDING_END, -1L).takeIf { it >= 0L }
-        val now = pendingEndMillis ?: persistedPendingEnd ?: maxOf(System.currentTimeMillis(), floor).also { candidate ->
-            checkLocalStoreWrite(prefs.edit().putLong(KEY_PENDING_END, candidate).commit()) { "app network pending-window commit failed" }
-            pendingEndMillis = candidate
+        if (pending < 0L) {
+            checkLocalStoreWrite(prefs.edit().putLong(KEY_PENDING_END, now).putLong(KEY_PENDING_START, start)
+                .putLong(KEY_PENDING_ELAPSED, elapsed).putInt(KEY_PENDING_BOOT, boot).commit()) {
+                "app network pending-window commit failed"
+            }
         }
-        pendingEndMillis = now
-        pendingEnrollment = scope
-        val start = maxOf(floor, prefs.getLong(KEY_LAST_END, enrollmentStart))
-        if (start >= now) return emptyList()
 
         val out = mutableListOf<AppNetworkUsageReading>()
         // Traffic inside a collection pause is not queried; the checkpoint still advances past it. Window edges
@@ -141,26 +170,26 @@ public class AndroidAppNetworkUsageSource(
             out += querySummary(nsm, ConnectivityManager.TYPE_MOBILE, NetworkUsageType.CELLULAR, from, to)
         }
 
-        if (!UsageAccess.isGranted(appContext)) {
-            pendingEndMillis = null
-            pendingEnrollment = null
-            return emptyList()
-        }
+        if (!UsageAccess.isGranted(appContext)) return emptyList()
 
         // The module advances this only after every returned row is durably queued.
         pendingEndMillis = now
+        pendingEnrollment = scope
         return out
     }
 
     @Synchronized
     override fun acknowledgeRead() {
         val end = pendingEndMillis ?: return
-        if (pendingEnrollment != prefs.getString(KEY_ENROLLMENT, null) || pendingEnrollment != enrollment().key) {
+        if (pendingEnrollment != prefs.getString(KEY_ENROLLMENT, null) || pendingEnrollment != enrollment().key ||
+            prefs.getLong(KEY_PENDING_END, -1) != end) {
             pendingEndMillis = null
             pendingEnrollment = null
             return
         }
-        checkLocalStoreWrite(prefs.edit().putLong(KEY_LAST_END, maxOf(end, prefs.getLong(KEY_LAST_END, end))).remove(KEY_PENDING_END).commit()) {
+        checkLocalStoreWrite(prefs.edit().putLong(KEY_LAST_END, end)
+            .putLong(KEY_LAST_ELAPSED, prefs.getLong(KEY_PENDING_ELAPSED, -1)).putInt(KEY_LAST_BOOT, prefs.getInt(KEY_PENDING_BOOT, -1))
+            .clearPendingWindow().commit()) {
             "app network checkpoint commit failed" }
         pendingEndMillis = null
         pendingEnrollment = null

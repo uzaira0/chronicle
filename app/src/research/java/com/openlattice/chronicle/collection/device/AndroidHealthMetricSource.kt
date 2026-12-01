@@ -2,6 +2,8 @@ package com.openlattice.chronicle.collection.device
 
 import com.openlattice.chronicle.collection.core.ObservationScope
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
@@ -30,6 +32,7 @@ import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
+import com.openlattice.chronicle.time.ServerClock
 import java.time.Instant
 import java.util.WeakHashMap
 import kotlin.reflect.KClass
@@ -70,10 +73,13 @@ public class AndroidHealthMetricSource(context: Context,
     }
 
     private val appContext = context.applicationContext
+    private val serverClock = ServerClock.of(appContext)
     private fun scope(): ObservationScope? = ResearchPersistenceGate
         .observationScope(appContext, CollectionModuleId.HEALTH_CONNECT)
     @Volatile private var readScope: ObservationScope? = null
     private var incompletePermissions = false
+    private var wallMinusElapsedAtRead = 0L
+    private var bootAtRead = -1
     private val pendingSeen = mutableMapOf<HealthConnectRecordType, Set<String>>()
     private val completedTypes = mutableSetOf<HealthConnectRecordType>()
     private val checkpointPrefs = appContext.getSharedPreferences(HEALTH_CONNECT_PREFS, Context.MODE_PRIVATE)
@@ -86,8 +92,14 @@ public class AndroidHealthMetricSource(context: Context,
                         checkpointPrefs.getString(healthCheckpointScopeKey(type), null) == current.key
                 }
             }
+            override fun inCurrentClockFrame(previous: Long): Long {
+                if (bootAtRead < 0 || checkpointPrefs.getInt("boot:${type.id}", -1) != bootAtRead) return previous
+                val oldFrame = checkpointPrefs.getLong("clock_frame:${type.id}", wallMinusElapsedAtRead)
+                return previous + minOf(0L, wallMinusElapsedAtRead - oldFrame)
+            }
             override fun write(endMillis: Long) {
                 checkLocalStoreWrite(checkpointPrefs.edit().putLong(healthCheckpointEndKey(type), endMillis)
+                    .putLong("clock_frame:${type.id}", wallMinusElapsedAtRead).putInt("boot:${type.id}", bootAtRead)
                     .putString(healthCheckpointScopeKey(type), readScope?.key)
                     .putStringSet(healthCheckpointSeenKey(type), pendingSeen[type].orEmpty()).commit()) {
                     "Unable to persist Health Connect read checkpoint"
@@ -118,14 +130,18 @@ public class AndroidHealthMetricSource(context: Context,
             .getOrDefault(emptySet())
         val client = configuredRecordTypes.takeIf { it.isNotEmpty() }?.let { clientProvider(appContext) } ?: return emptyList()
 
+        val elapsed = SystemClock.elapsedRealtime()
         val now = nowMillis()
+        val wallConfirmed = serverClock.wallAgreesWithServer(now, elapsed)
+        wallMinusElapsedAtRead = now - elapsed
+        bootAtRead = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val granted = readableGrants(client) ?: return emptyList()
 
         readScope = scope() ?: return emptyList()
         return configuredRecordTypes.flatMap { type ->
             incompletePermissions = false
             val coordinator = readCoordinators.getValue(type)
-            val records = coordinator.read(now) { start, end ->
+            val records = coordinator.read(now, wallConfirmed) { start, end ->
                 val range = TimeRangeFilter.between(Instant.ofEpochMilli(start), Instant.ofEpochMilli(end))
                 val out = when (type) {
                     HealthConnectRecordType.STEPS -> readSteps(client, granted, range)

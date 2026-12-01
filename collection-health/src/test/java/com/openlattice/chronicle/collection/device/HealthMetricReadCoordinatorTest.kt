@@ -75,20 +75,47 @@ class HealthMetricReadCoordinatorTest {
     }
 
     @Test
-    fun futureCheckpointSkipsReadAndDoesNotRewriteCheckpoint() {
-        val checkpoint = FakeCheckpoint(6_000)
-        val coordinator = HealthMetricReadCoordinator(checkpoint)
-        var reads = 0
+    fun confirmedClockRewindReadsAvailableRecordsAndCommitsTheNewCursorOnlyAfterPersistence() {
+        val checkpoint = FakeCheckpoint(80_000)
+        val scope = ObservationScope("enrollment-A", 4_250)
+        val coordinator = HealthMetricReadCoordinator(checkpoint, consentScope = { scope })
 
-        val records = coordinator.read(nowMillis = 5_000) { _, _ ->
-            reads += 1
-            listOf("unexpected")
+        fun read() = coordinator.read(nowMillis = 5_000, wallConfirmed = true) { start, end ->
+            listOf(4_100L, 4_500L).filter { it in start until end }
         }
 
-        assertEquals(emptyList<String>(), records)
-        assertEquals(0, reads)
-        assertEquals(6_000L, checkpoint.value)
+        assertEquals(listOf(4_500L), read())
+        coordinator.reject()
+        assertEquals(80_000L, checkpoint.value)
+        assertEquals(listOf(4_500L), read())
+        coordinator.acknowledge()
+        assertEquals(5_000L, checkpoint.value)
+    }
+
+    @Test
+    fun unconfirmedColdBootKeepsHealthCursorAndReadsCurrentRecordsOnceWallRecovers() {
+        val day = 86_400_000L
+        val lastGood = 300 * day
+        val currentRecord = lastGood + 1_000
+        val checkpoint = FakeCheckpoint(lastGood)
+        val coordinator = HealthMetricReadCoordinator(checkpoint)
+        val requested = mutableListOf<Pair<Long, Long>>()
+        fun read(now: Long) = coordinator.read(now) { start, end ->
+            requested += start to end
+            listOf(currentRecord).filter { it in start until end }
+        }
+
+        assertTrue(read(day).isEmpty())
+        coordinator.acknowledge()
+        assertEquals(lastGood, checkpoint.value)
         assertEquals(0, checkpoint.writes)
+        assertTrue(requested.isEmpty())
+
+        val recovered = lastGood + 2_000
+        assertEquals(listOf(currentRecord), read(recovered))
+        coordinator.acknowledge()
+        assertEquals(recovered, checkpoint.value)
+        assertEquals(listOf(lastGood - day to recovered), requested)
     }
 
     @Test
