@@ -1,6 +1,7 @@
 package com.openlattice.chronicle
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.impl.WorkManagerImpl
@@ -25,6 +26,8 @@ class WorkManagerRule : TestRule {
     override fun apply(base: Statement, description: Description): Statement = object : Statement() {
         override fun evaluate() {
             WorkSchedulingStatus.reset()
+            // Bind native SQLite on Robolectric's SDK thread before WorkManager opens it on a worker.
+            SQLiteDatabase.create(null).close()
             install()
             try { base.evaluate() } finally {
                 WorkSchedulingStatus.reset()
