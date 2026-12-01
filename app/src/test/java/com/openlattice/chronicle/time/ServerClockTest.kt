@@ -49,6 +49,39 @@ class ServerClockTest {
         clock(world).measure(serverTime, sent, world.elapsed())
     }
 
+    @Test fun queuedTimeUpperBoundCoversAsymmetricLatencyAndRequiresAFreshMeasurementAfterReboot() {
+        val world = World(Instant.parse("2026-10-28T12:00:00Z").toEpochMilli(), 86_400_000L)
+        assertEquals(null, clock(world).serverUpperBoundNow())
+        for ((up, down) in listOf(1L to 599L, 599L to 1L)) {
+            poll(world, up, down)
+            world.now += 1_000L
+            world.skew -= 3_600_000L
+            val upper = checkNotNull(clock(world).serverUpperBoundNow())
+            org.junit.Assert.assertTrue(upper >= world.now)
+        }
+        world.reboot()
+        assertEquals(null, clock(world).serverUpperBoundNow())
+    }
+
+    @Test fun aMeasuredWallIsCorroboratedOnlyInItsOwnBootAndBoundsTheSampledInstant() {
+        val world = World(Instant.parse("2026-10-28T12:00:00Z").toEpochMilli(), 0)
+        val clock = clock(world)
+        assertEquals(false, clock.wallAgreesWithServer())
+        poll(world, upMillis = 1, downMillis = 599)
+        val observed = world.now
+        val sampledElapsed = world.elapsed()
+        assertTrue(clock.wallAgreesWithServer())
+
+        world.now += 60_000
+        assertTrue(observed in checkNotNull(clock.serverTimeBoundsAt(sampledElapsed)))
+        world.skew += 5_000
+        assertEquals(false, clock.wallAgreesWithServer())
+        world.reboot()
+        world.now += sampledElapsed
+        assertEquals(null, clock.serverTimeBoundsAt(world.elapsed()))
+        assertEquals(false, clock.wallAgreesWithServer())
+    }
+
     @Test fun everySkewMapsAServerInstantToThePhoneTimeOfTheSameMoment() {
         for (skew in listOf(1_000L, 60_000L, 3_600_000L).flatMap { listOf(it, -it) }) {
             clear()

@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+data class CaptureClockEvidence(val serverTimes: LongRange, val clockEpoch: String)
+
 @Entity(
     tableName = "sensor_samples",
     indices = [Index(value = ["timestamp", "id"], name = "index_sensor_samples_timestamp_id")],
