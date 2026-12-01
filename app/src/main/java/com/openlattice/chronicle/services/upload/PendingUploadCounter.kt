@@ -2,7 +2,9 @@ package com.openlattice.chronicle.services.upload
 
 import android.content.Context
 import com.openlattice.chronicle.BuildConfig
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
+import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.time.LocalDate
@@ -79,7 +81,14 @@ object PendingUploadCounter {
 
     fun dashboardSnapshot(context: Context, date: LocalDate = LocalDate.now()): UploadDashboardSnapshot =
         ChronicleDb.getInstance(context.applicationContext).let { db ->
-            dashboardSnapshot(db, exactActiveEnrollmentServer(context, db), date)
+            val server = exactActiveEnrollmentServer(context, db)
+            val held = server?.let {
+                ResearchPersistenceGate.runIfEnrolled(context) {
+                    if (ResearchPersistenceGate.isSameEnrolledOwner(context, server)) heldCaptureCounts(db, server)
+                    else emptyMap()
+                }
+            }.orEmpty()
+            dashboardSnapshot(db, server, date).copy(heldCaptures = held)
         }
 
     private fun dashboardSnapshot(db: ChronicleDb, server: UploadServerEntity?, date: LocalDate): UploadDashboardSnapshot {
@@ -107,4 +116,5 @@ data class UploadDashboardSnapshot(
     val pending: PendingUploadCounts,
     val succeededToday: UploadSuccessCounts,
     val failedToday: UploadFailureCounts,
+    val heldCaptures: Map<AndroidCaptureHoldReason, Int> = emptyMap(),
 )

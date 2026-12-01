@@ -5,8 +5,11 @@ import android.util.Log
 import com.openlattice.chronicle.api.CollectedUploadHeaders
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.time.ServerClock
+import java.time.OffsetDateTime
 import java.util.UUID
 
 private const val UPLOAD_DIAGNOSTICS_TAG = "UploadDiagnosticsUploader"
@@ -18,6 +21,14 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
     private fun executeActive(): Int {
         val server = exactActiveEnrollmentServer(context, db) ?: return 0
         val store = LocalUploadDiagnosticsStore.of(context)
+        val clock = ServerClock.of(context)
+        val observedAt = OffsetDateTime.now().let { now ->
+            if (clock.serverUpperBoundNow() == null) now
+            else clock.toServer(now.toInstant().toEpochMilli()).atOffset(now.offset)
+        }
+        if (ResearchErasureFence(context).canReportPreviouslyHeldCaptures) {
+            importHeldCaptureDiagnostics(db, server, observedAt)
+        }
         val pending = store.pending()
         return if (pending.isEmpty()) 0 else uploadBatch(server, store, pending)
     }

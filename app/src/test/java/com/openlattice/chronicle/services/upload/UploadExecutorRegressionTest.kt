@@ -322,7 +322,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val event = JsonSerializer.deserializeQueueEntry(held.rawData).single() as ExtractedUsageEvent
         assertEquals(cutoff.plusSeconds(1).toInstant(), event.timestamp.toInstant())
         assertEquals("SERVER_DISCARDED_CAPTURE", held.reason)
-        assertEquals(1, count("SELECT count(*) FROM upload_diagnostics WHERE issueCode = 'SAMPLE_QUARANTINED'"))
+        assertEquals(1, count("SELECT count(*) FROM upload_diagnostics WHERE issueCode = 'ORIGINAL_AUTHORIZATION_MISSING'"))
         // K2: the phone's delivered count is what the server stored, never the discarded capture.
         assertEquals(stored.size, db.uploadServerDao().getById(server.id)!!.usageUploadSuccessCount)
         assertEquals(stored.size, count("SELECT sum(usageEventsUploaded) FROM upload_stats"))

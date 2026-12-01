@@ -310,6 +310,7 @@
     <string name="uploads_counts_research">uso/ciclo de vida %1$d, sensores %2$d, batería %3$d</string>
     <string name="uploads_counts">uso/ciclo de vida %1$d, batería %2$d</string>
     <string name="uploads_remaining">%1$d\npendientes de envío</string>
+    <string name="uploads_held_captures">Registros retenidos en este dispositivo\nFalta el permiso original %1$d\nHora de captura incierta %2$d\nEnvío rechazado por el servidor %3$d\n\nEnviar ahora envía los registros pendientes. El equipo del estudio puede revisar estos recuentos. La revisión requiere el permiso original para compartir y evidencia fiable de que la captura ocurrió dentro del período permitido por el estudio.</string>
     <string name="uploads_breakdown">Pendientes por origen\nUso/ciclo de vida %1$d\n%2$sBatería %3$d\n%4$sEstado de conectividad %5$d\n%6$sConfiguración del dispositivo %7$d\n\nEtiquetas locales de participantes %8$d (solo contexto; no corresponde a una cola de envío)</string>
     <string name="uploads_today">Hoy\nCorrectos: %1$s\nIntentos fallidos: %2$s</string>
     <string name="uploads_history_no_recent">No hay envíos recientes</string>
@@ -342,7 +343,7 @@
     <string name="uploads_issue_app_crash">cierre inesperado de la aplicación</string>
     <string name="uploads_issue_app_crash_native">cierre inesperado nativo de la aplicación</string>
     <string name="uploads_issue_app_anr">la aplicación no responde</string>
-    <string name="uploads_issue_sample_quarantined">muestra en cuarentena</string>
+    <string name="uploads_issue_sample_quarantined">muestra retenida en este teléfono</string>
     <string name="uploads_issue_local_buffer_overflow">búfer local lleno</string>
     <string name="uploads_issue_local_requeue_overflow">búfer local de reintentos lleno</string>
     <string name="uploads_issue_local_write_failed">falló la escritura local</string>

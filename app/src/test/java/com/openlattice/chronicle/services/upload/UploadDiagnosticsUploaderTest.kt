@@ -8,9 +8,12 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.CollectedUploadHeaders
 import com.openlattice.chronicle.audit.studyApi
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
 import com.openlattice.chronicle.storage.UploadDiagnosticEntity
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.net.HttpURLConnection
@@ -86,6 +89,62 @@ class UploadDiagnosticsUploaderTest {
         }).use { assertEquals(1, UploadDiagnosticsUploader(context, db).execute()) }
         EnrollmentTestStores.assertApiRequests(EnrollmentTestStores.ApiRequest(server.url), 1)
         assertTrue(rows.all { db.uploadDiagnosticDao().get(it.id)!!.deliveryState == DiagnosticDeliveryState.PENDING })
+    }
+
+    @Test fun existingHoldsReportOnlyScopedCountsOnceAndNeverSendPayloadOrRecordIdentity() = onPersistenceWorker {
+        val secret = "held-content-sentinel"
+        val rawId = UUID.randomUUID().toString()
+        fun archive(reason: String, epoch: String, suffix: String) {
+            val source = "$epoch:$rawId:$suffix"
+            db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
+                "dataQueue:$source", "dataQueue", source, server.studyId, server.participantId, server.sourceRandomDeviceId,
+                secret.toByteArray(), reason, "2000-01-01T00:00:00Z",
+            ))
+        }
+        val scope = "${server.id}:${server.createdAt}"
+        archive(SERVER_DISCARDED_CAPTURE, scope, "v86-1")
+        archive(SERVER_DISCARDED_CAPTURE, scope, "v86-2")
+        archive("AMBIGUOUS_CAPTURE_CLOCK", scope, "disputed")
+        archive(SERVER_DISCARDED_CAPTURE, "${server.id}:other-enrollment", "private-other")
+        val expected = mapOf(AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING to 2,
+            AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED to 1)
+        assertEquals(expected, PendingUploadCounter.dashboardSnapshot(context).heldCaptures)
+        val submissions = mutableListOf<List<AndroidUploadDiagnosticEvent>>()
+        var attempts = 0
+        EnrollmentTestStores.installApi(studyApi { method, args ->
+            assertEquals("uploadAndroidUploadDiagnostics", method)
+            val body = args!![3] as CollectedUploadBody<*>
+            assertTrue(secret !in body.json() && rawId !in body.json())
+            val wire = decodedUploadBody<List<AndroidUploadDiagnosticEvent>>(body)
+            submissions += wire
+            if (++attempts == 1) throw java.io.IOException("synthetic response loss")
+            UploadReceipt(wire.mapTo(linkedSetOf()) { UUID.fromString(it.id) }, emptySet(), 0)
+        }).use {
+            val uploader = UploadDiagnosticsUploader(context, db)
+            assertEquals(1, uploader.execute())
+            assertEquals(0, uploader.execute())
+            assertEquals(0, uploader.execute())
+        }
+        assertEquals(2, attempts)
+        assertEquals(submissions.first(), submissions.last())
+        assertEquals(expected, submissions.first().associate { it.captureHoldReason to it.count })
+        assertTrue(submissions.first().all { it.issueCode == "SAMPLE_QUARANTINED" && it.firstOccurredAt.year > 2000 })
+        assertEquals(4, db.localDataQuarantineDao().count("dataQueue"))
+    }
+
+    @Test fun olderHoldsStayLocalAfterARequiredConsentHaltEvenAfterResuming() = onPersistenceWorker {
+        val source = "${server.id}:${server.createdAt}:synthetic-v86"
+        val archive = LocalDataQuarantineEntity("dataQueue:$source", "dataQueue", source, server.studyId,
+            server.participantId, server.sourceRandomDeviceId, byteArrayOf(7), SERVER_DISCARDED_CAPTURE, "2000-01-01T00:00:00Z")
+        db.localDataQuarantineDao().insert(archive)
+        val fence = ResearchErasureFence(context)
+        fence.reconcileHaltSuspension(true, now = 1_000L, elapsed = 1_000L)
+        fence.reconcileHaltSuspension(false, now = 2_000L, elapsed = 2_000L)
+        EnrollmentTestStores.installApi(studyApi { _, _ -> error("A pre-stop hold was disclosed") }).use {
+            assertEquals(0, UploadDiagnosticsUploader(context, db).execute())
+        }
+        assertTrue(EnrollmentTestStores.apiRequests.isEmpty())
+        assertEquals(1, db.localDataQuarantineDao().count("dataQueue"))
     }
 
     /** At most 500 closed-code rows form one request well under the body budget, so a refusal keeps them all. */

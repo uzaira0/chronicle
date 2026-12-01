@@ -11,6 +11,7 @@ import com.openlattice.chronicle.api.CollectedUploadHeaders
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.state.AMBIGUOUS_CAPTURE_CLOCK
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
+import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -236,7 +237,8 @@ internal class QueueUpload<T : Any, D : Any>(
                 val captureHold = reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
                 quarantineMalformedSample(db, server, table.tableName, stream.quarantineId(row), stream.raw(row), family,
                     reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
-                    onInserted = { archiveId ->
+                    reportOlderHolds = captureHold &&
+                        ResearchErasureFence(context).canReportPreviouslyHeldCaptures, onInserted = { archiveId ->
                         if (captureHold) db.uploadQueueEvidenceDao().put(listOf(
                             UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq,
                                 evidence[stream.rowId(row)]?.queuedByServerMillis)))

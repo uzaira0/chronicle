@@ -21,12 +21,14 @@ internal fun quarantineMalformedSample(
     reason: String = LocalOperationalIssue.SAMPLE_QUARANTINED.name,
     httpStatus: Int? = null,
     settingsVersion: Int? = null,
+    reportOlderHolds: Boolean = true,
     onInserted: (String) -> Unit = {},
     removeFromActiveQueue: () -> Unit = {},
 ) {
     val now = OffsetDateTime.now()
     val scopedSourceId = "${server.id}:${server.createdAt}:$sourceId"
     db.runInTransaction {
+        if (reportOlderHolds && captureHoldReason(reason, false) != null) importHeldCaptureDiagnostics(db, server, now)
         val inserted = db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
             id = "$sourceTable:$scopedSourceId",
             sourceTable = sourceTable,
@@ -45,6 +47,8 @@ internal fun quarantineMalformedSample(
         if (inserted != -1L) {
             val archiveId = "$sourceTable:$scopedSourceId"
             onInserted(archiveId)
+            val holdReason = captureHoldReason(reason, reason == SERVER_DISCARDED_CAPTURE &&
+                hasOriginalHeldAuthorization(db, archiveId))
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
                 id = UUID.randomUUID().toString(),
                 studyId = server.studyId,
@@ -53,7 +57,7 @@ internal fun quarantineMalformedSample(
                 enrollmentEpoch = "${server.id}:${server.createdAt}",
                 day = LocalDate.now().toString(),
                 moduleFamily = family.name,
-                issueCode = LocalOperationalIssue.SAMPLE_QUARANTINED.name,
+                issueCode = holdReason?.name ?: LocalOperationalIssue.SAMPLE_QUARANTINED.name,
                 count = count,
                 firstOccurredAt = now.toString(),
                 lastOccurredAt = now.toString(),

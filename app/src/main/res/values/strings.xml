@@ -337,6 +337,7 @@
     <string name="uploads_counts_research">usage/lifecycle %1$d, sensors %2$d, battery %3$d</string>
     <string name="uploads_counts">usage/lifecycle %1$d, battery %2$d</string>
     <string name="uploads_remaining">%1$d\nremaining to upload</string>
+    <string name="uploads_held_captures">Held on this device\nOriginal sharing permission unavailable %1$d\nCapture time uncertain %2$d\nServer refused upload %3$d\n\nUpload Now sends pending records. The study team can review these counts. Review requires the original sharing permission and reliable evidence that capture was within the study window.</string>
     <string name="uploads_breakdown">Pending by source\nUsage/lifecycle %1$d\n%2$sBattery %3$d\n%4$sConnectivity state %5$d\n%6$sDevice settings %7$d\n\nLocal participant labels %8$d (context only; not an upload queue)</string>
     <string name="uploads_today">Today\nSucceeded: %1$s\nFailed attempts: %2$s</string>
     <string name="uploads_history_no_recent">No recent uploads</string>
@@ -369,7 +370,7 @@
     <string name="uploads_issue_app_crash">app crash</string>
     <string name="uploads_issue_app_crash_native">native app crash</string>
     <string name="uploads_issue_app_anr">app not responding</string>
-    <string name="uploads_issue_sample_quarantined">sample quarantined</string>
+    <string name="uploads_issue_sample_quarantined">sample held on this phone</string>
     <string name="uploads_issue_local_buffer_overflow">local buffer full</string>
     <string name="uploads_issue_local_requeue_overflow">local retry buffer full</string>
     <string name="uploads_issue_local_write_failed">local write failed</string>

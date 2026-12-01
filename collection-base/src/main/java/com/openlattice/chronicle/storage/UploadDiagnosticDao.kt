@@ -72,6 +72,18 @@ private fun UploadDiagnosticEntity.stored() =
 
 @Dao
 interface LocalDataQuarantineDao {
+    @Query("""
+        SELECT q.reason, (e.settingsVersion IS NOT NULL AND e.decisionSeq IS NOT NULL) AS hasOriginalAuthorization,
+               COUNT(*) AS count
+        FROM local_data_quarantine q LEFT JOIN upload_queue_evidence e
+          ON e.payloadType = 'QUARANTINE' AND e.rowId = q.id
+        WHERE q.studyId = :study AND q.participantId = :participant AND q.randomDeviceId = :device
+          AND substr(q.sourceId, 1, length(:prefix)) = :prefix AND q.reason IN (:reasons)
+        GROUP BY q.reason, hasOriginalAuthorization
+    """)
+    fun captureHoldCounts(study: String, participant: String, device: String, prefix: String,
+                          reasons: List<String>): List<LocalCaptureHoldCount>
+
     @Query("SELECT id FROM local_data_quarantine WHERE reason=:reason AND id IN (:ids) " +
         "AND studyId=:study AND participantId=:participant AND randomDeviceId=:device")
     fun matchingIds(ids: List<String>, reason: String, study: String, participant: String, device: String): List<String>
@@ -123,3 +135,5 @@ interface LocalDataQuarantineDao {
     @Query("DELETE FROM local_data_quarantine")
     fun eraseAll(): Int
 }
+
+data class LocalCaptureHoldCount(val reason: String, val hasOriginalAuthorization: Boolean, val count: Int)

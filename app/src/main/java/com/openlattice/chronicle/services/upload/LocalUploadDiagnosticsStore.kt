@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
@@ -243,13 +244,15 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
     fun toWireEvents(buckets: List<LocalUploadIssueBucket>): List<AndroidUploadDiagnosticEvent> =
         buckets.mapNotNull { bucket ->
             runCatching {
+                val holdReason = AndroidCaptureHoldReason.entries.firstOrNull { it.name == bucket.issue }
                 AndroidUploadDiagnosticEvent(
                     id = bucket.id, day = LocalDate.parse(bucket.day),
-                    moduleFamily = bucket.moduleFamily, issueCode = bucket.issue,
+                    moduleFamily = bucket.moduleFamily, issueCode = if (holdReason == null) bucket.issue
+                        else LocalOperationalIssue.SAMPLE_QUARANTINED.name,
                     count = bucket.count,
                     firstOccurredAt = OffsetDateTime.parse(bucket.firstOccurredAt),
                     lastOccurredAt = OffsetDateTime.parse(bucket.lastOccurredAt),
-                    httpStatus = bucket.httpStatus, errorType = bucket.errorType,
+                    httpStatus = bucket.httpStatus, errorType = bucket.errorType, captureHoldReason = holdReason,
                 )
             }.onFailure { Log.w(DIAGNOSTICS_TAG, "Malformed upload diagnostic remains in local history ${bucket.id}", it) }.getOrNull()
         }

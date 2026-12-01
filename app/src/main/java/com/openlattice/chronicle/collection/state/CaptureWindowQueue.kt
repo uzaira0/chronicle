@@ -30,6 +30,7 @@ internal class QueueCaptureWindows(
     private val hardStop: Long,
     private val currentOffset: Long,
     private val previous: List<HistoricalClockFrame>,
+    val canReportPreviouslyHeldCaptures: Boolean = true,
     private val captureClockEpoch: String? = null,
 ) {
     val empty get() = windows.isEmpty() && hardStop == Long.MIN_VALUE
@@ -88,11 +89,11 @@ internal fun settleNewSensorCaptures(db: ChronicleDb, windows: QueueCaptureWindo
 /** An unmeasured live write cannot be dated against published windows. Archive only its own new rows. */
 internal fun settleUnmeasuredLiveCaptures(db: ChronicleDb, type: UploadQueueTable, windows: QueueCaptureWindows, afterRow: Long) {
     if (windows.empty) return
-    if (type == UploadQueueTable.USAGE) holdNewLifecycleEntries(db, afterRow)
+    if (type == UploadQueueTable.USAGE) holdNewLifecycleEntries(db, afterRow, windows.canReportPreviouslyHeldCaptures)
     else dropSamplesInside(db, type, windows, afterRow, clockKnown = false)
 }
 
-private fun holdNewLifecycleEntries(db: ChronicleDb, afterRow: Long) {
+private fun holdNewLifecycleEntries(db: ChronicleDb, afterRow: Long, reportOlderHolds: Boolean) {
     val type = UploadQueueTable.USAGE
     val query = """SELECT q.writeTimestamp, q.id, q.data FROM dataQueue q JOIN upload_queue_evidence e
         ON e.payloadType = ? AND e.rowId = q.writeTimestamp || ':' || q.id WHERE e.rowid > ?"""
@@ -103,15 +104,16 @@ private fun holdNewLifecycleEntries(db: ChronicleDb, afterRow: Long) {
     val queue = db.queueEntryData()
     entries.forEach { row ->
         val capture = evidence.get(type.name, listOf(row.queueKey)).single()
-        hold(db, type, row.queueKey, row.data, capture)
+        hold(db, type, row.queueKey, row.data, capture, reportOlderHolds)
         queue.deleteEntry(row)
     }
 }
 
-private fun hold(db: ChronicleDb, type: UploadQueueTable, id: String, bytes: ByteArray, capture: UploadQueueEvidence?) {
+private fun hold(db: ChronicleDb, type: UploadQueueTable, id: String, bytes: ByteArray, capture: UploadQueueEvidence?,
+                 reportOlderHolds: Boolean) {
     val owner = checkNotNull(db.uploadServerDao().getConfiguredServer())
     quarantineMalformedSample(db, owner, type.tableName, "clock:$id:${UUID.randomUUID()}", bytes, uploadFamily(type),
-        reason = AMBIGUOUS_CAPTURE_CLOCK, settingsVersion = capture?.settingsVersion,
+        reason = AMBIGUOUS_CAPTURE_CLOCK, settingsVersion = capture?.settingsVersion, reportOlderHolds = reportOlderHolds,
         onInserted = { archiveId ->
             if (capture != null) db.uploadQueueEvidenceDao().put(listOf(
                 capture.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = archiveId)))
@@ -174,7 +176,7 @@ private fun settleSample(db: ChronicleDb, type: UploadQueueTable, windows: Queue
             it.originalSample()
         }
         val capture = db.uploadQueueEvidenceDao().get(type.name, listOf(id)).singleOrNull()
-        hold(db, type, id, bytes, capture)
+        hold(db, type, id, bytes, capture, windows.canReportPreviouslyHeldCaptures)
     }
     return decision != WindowDecision.KEEP
 }
@@ -206,7 +208,7 @@ private fun dropUsageInside(db: ChronicleDb, windows: QueueCaptureWindows) {
                     WindowDecision.ERASE -> false
                     WindowDecision.HOLD -> {
                         hold(db, UploadQueueTable.USAGE, "${row.queueKey}:${sample.clientEventId ?: "legacy"}",
-                            JsonSerializer.serializeQueueEntry(listOf(sample)), capture)
+                            JsonSerializer.serializeQueueEntry(listOf(sample)), capture, windows.canReportPreviouslyHeldCaptures)
                         false
                     }
                 }

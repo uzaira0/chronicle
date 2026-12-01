@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.descendants
 import com.google.android.material.button.MaterialButton
@@ -279,6 +280,15 @@ class ParticipantMessageAccuracyTest {
     @Test fun uploadQueuedAppearsOnlyAfterTheWorkManagerTransactionCompletes() = uploadEnqueue(fail = false)
     @Test fun uploadEnqueueFailureExplainsThatWorkWasNotQueued() = uploadEnqueue(fail = true)
 
+    @Test fun uploadDetailsShowsCurrentHeldCountsInEnglish() =
+        heldUploadDetails("Original sharing permission unavailable 2", "Capture time uncertain 1", "Server refused upload 1")
+
+    @Test
+    @Config(qualifiers = "es")
+    fun uploadDetailsShowsCurrentHeldCountsInSpanish() =
+        heldUploadDetails("Falta el permiso original 2", "Hora de captura incierta 1",
+            "Envío rechazado por el servidor 1")
+
     @Test fun uploadNowQueuesOrdinarySyncWithoutReplayingADiscardReceipt() {
         install(enrolled = true)
         val db = ChronicleDb.getInstance(context)
@@ -308,6 +318,42 @@ class ParticipantMessageAccuracyTest {
                 org.junit.Assert.assertArrayEquals(archive.rawData, db.localDataQuarantineDao().byId(archive.id)!!.rawData)
             }
         } finally { controller.destroy() }
+    }
+
+    private fun heldUploadDetails(vararg expected: String) {
+        install(enrolled = true)
+        onPersistenceWorker {
+            val db = ChronicleDb.getInstance(context)
+            val server = db.uploadServerDao().getConfiguredServer()!!
+            fun hold(id: String, reason: String): String {
+                val source = "${server.id}:${server.createdAt}:$id"
+                val archive = "dataQueue:$source"
+                db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
+                    archive, "dataQueue", source, server.studyId, server.participantId, server.sourceRandomDeviceId,
+                    "exact archive bytes".toByteArray(), reason, "2026-09-01T00:00:00Z",
+                ))
+                return archive
+            }
+            hold("v86-a", "SERVER_DISCARDED_CAPTURE")
+            hold("v86-b", "SERVER_DISCARDED_CAPTURE")
+            hold("clock", "AMBIGUOUS_CAPTURE_CLOCK")
+            val refused = hold("refused", "SERVER_DISCARDED_CAPTURE")
+            db.uploadQueueEvidenceDao().put(listOf(UploadQueueEvidence("QUARANTINE", refused, 1, 1)))
+        }
+        val controller = Robolectric.buildActivity(Host::class.java).create()
+        val fragment = UploadsFragment()
+        controller.get().supportFragmentManager.beginTransaction().replace(android.R.id.content, fragment).commitNow()
+        controller.start().resume().visible()
+        try {
+            val view = fragment.requireView()
+            view.findViewById<View>(R.id.uploadsDetailsButton).performClick()
+            val history = view.findViewById<TextView>(R.id.uploadsHistory)
+            awaitDashboardUi { history.isShown && expected.all { it in history.text } }
+            assertTrue(expected.all { it in history.text })
+            assertFalse("exact archive bytes" in history.text)
+            assertEquals(view.context.getString(R.string.uploads_remaining, 0),
+                view.findViewById<TextView>(R.id.uploadsRemaining).text)
+        } finally { controller.pause().stop().destroy() }
     }
 
     private fun uploadEnqueue(fail: Boolean) {

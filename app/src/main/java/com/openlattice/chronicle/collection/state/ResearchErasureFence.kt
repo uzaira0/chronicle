@@ -173,9 +173,13 @@ class ResearchErasureFence(private val context: Context) {
         }
         val publishedEpoch = prefs.getString(CAPTURE_WINDOWS_EPOCH, null)
         return QueueCaptureWindows(windows, prefs.getLong(HARD_STOP_AT, Long.MIN_VALUE),
-            clock.toServer(0).toEpochMilli(), clock.previousFrames(),
+            clock.toServer(0).toEpochMilli(), clock.previousFrames(), canReportPreviouslyHeldCaptures,
             clock.captureClockEpochNow()?.takeIf { it == publishedEpoch })
     }
+
+    // An older archive's phone timestamp cannot prove it belongs to the period after a hard stop.
+    internal val canReportPreviouslyHeldCaptures: Boolean
+        get() = !prefs.contains(HARD_STOP_AT) && !prefs.contains(SUSPENDED_AT) && !prefs.contains(SUSPENSIONS)
 
     private fun closedIntervals(key: String): List<LongRange> = prefs.getStringSet(key, emptySet()).orEmpty().map {
         val (start, end) = it.split(':').map(String::toLong)

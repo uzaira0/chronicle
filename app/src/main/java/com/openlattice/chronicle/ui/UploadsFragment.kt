@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
+import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
@@ -93,8 +94,15 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
         val localIssues = if (snapshot.localUploadDiagnosticsAvailable) {
             renderLocalUploadIssues(snapshot.localUploadIssues, requireContext().copyResolver())
         } else getString(R.string.upload_diagnostics_unavailable)
+        val holds = snapshot.uploads.heldCaptures
+        val held = if (holds.isEmpty()) "" else getString(
+            R.string.uploads_held_captures,
+            holds[AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING] ?: 0,
+            holds[AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED] ?: 0,
+            holds[AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE] ?: 0,
+        )
         val scheduling = if (snapshot.workSchedulingAvailable) "" else getString(R.string.work_scheduling_unavailable)
-        view.findViewById<TextView>(R.id.uploadsHistory).text = listOf(scheduling, serverHistory, localIssues)
+        view.findViewById<TextView>(R.id.uploadsHistory).text = listOf(scheduling, held, serverHistory, localIssues)
             .filter(String::isNotBlank)
             .joinToString("\n\n")
             .ifBlank { getString(R.string.uploads_none_configured) }
@@ -205,6 +213,7 @@ private sealed interface LocalUploadIssueLabel {
 private val LOCAL_UPLOAD_ISSUES_BY_NAME = buildMap<String, LocalUploadIssueLabel> {
     UploadDestinationIssue.entries.forEach { put(it.name, LocalUploadIssueLabel.Destination(it)) }
     LocalOperationalIssue.entries.forEach { put(it.name, LocalUploadIssueLabel.Operational(it)) }
+    AndroidCaptureHoldReason.entries.forEach { put(it.name, LocalUploadIssueLabel.Operational(LocalOperationalIssue.SAMPLE_QUARANTINED)) }
     UploadFailureIssue.entries.forEach { put(it.name, LocalUploadIssueLabel.Failure(it)) }
 }
 
