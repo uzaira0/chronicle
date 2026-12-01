@@ -31,6 +31,7 @@ import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
+import com.openlattice.chronicle.time.HistoricalClockFrame
 import com.openlattice.chronicle.time.ServerClock
 import android.os.SystemClock
 import java.time.Instant
@@ -42,8 +43,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.SensorBuilder
 import org.robolectric.shadows.SensorEventBuilder
-import org.robolectric.shadows.ShadowSensor
 import org.robolectric.shadows.ShadowUsageStatsManager
 
 /**
@@ -103,7 +104,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val raw = System.currentTimeMillis()
         val stop = raw - minute
         db.sensorSampleDao().insertAll(listOf(sensor("disputed-stop", raw)))
-        val old = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..raw, -2 * minute)
+        val old = HistoricalClockFrame(Long.MIN_VALUE..raw, -2 * minute)
 
         dropQueuedCapturesInside(db, QueueCaptureWindows(emptyList(), stop, 0, listOf(old)))
 
@@ -130,7 +131,6 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         assertEquals(sample.id, org.json.JSONObject(String(held.rawData)).getString("id"))
     }
 
-    @Suppress("DEPRECATION")
     @Test fun nativeCaptureBoundsSurviveBufferingAndProveASensorSampleWasAfterTheHardStop() {
         android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 8)
         measure(0)
@@ -139,7 +139,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val elapsedNanos = SystemClock.elapsedRealtimeNanos()
         val observed = checkNotNull(clock.sensorCaptureEvidence(elapsedNanos))
         val manager = context.getSystemService(SensorManager::class.java)
-        val accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        val accelerometer = SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build()
         shadowOf(manager).addSensor(accelerometer)
         val gateway = AndroidSensorGateway(context, object : SensorGateway.SampleListener {
             override fun onSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int, timestamp: OffsetDateTime) =
@@ -169,7 +169,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         assertEquals(observed.serverTimes.last, stored.serverCaptureEndMillis)
         assertEquals(observed.clockEpoch, stored.captureClockEpoch)
         val raw = OffsetDateTime.parse(stored.timestamp).toInstant().toEpochMilli()
-        val old = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..raw, -5 * minute)
+        val old = HistoricalClockFrame(Long.MIN_VALUE..raw, -5 * minute)
         val window = QueueCaptureWindows(emptyList(), observed.serverTimes.first - minute, 0, listOf(old),
             captureClockEpoch = clock.captureClockEpochNow())
 
@@ -226,7 +226,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
             // A real withdrawal/re-enrollment retires all older captures even where the phone already held them before it.
             onPersistenceWorker {
                 ResearchPersistenceGate.applyCaptureWindows(context, owner, fence.settingsGeneration(), emptyList(),
-                    com.openlattice.chronicle.data.HardStop(1, utc(pause)))
+                    HardStop(1, utc(pause)))
             }
             assertEquals(emptySet<String>(), queuedSensors())
             assertEquals(emptySet<String>(), queuedUsage())
@@ -238,7 +238,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val first = usage("first", at).copy(clientEventId = null)
         val second = usage("second", at + 5 * minute).copy(clientEventId = null)
         db.queueEntryData().insertEntry(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(first, second))))
-        val frame = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
+        val frame = HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
         for (stamp in listOf(at, at + 5 * minute)) {
             dropQueuedCapturesInside(db, QueueCaptureWindows(listOf(stamp..stamp), Long.MIN_VALUE, 0, listOf(frame)))
         }
@@ -259,7 +259,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val usageCapture = UploadQueueEvidence(UploadQueueTable.USAGE.name, "1:1", 7, 12, at + minute)
         val sensorCapture = UploadQueueEvidence(UploadQueueTable.SENSOR.name, sensor.id, 8, 13, at + minute)
         db.uploadQueueEvidenceDao().put(listOf(usageCapture, sensorCapture))
-        val frame = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
+        val frame = HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
         dropQueuedCapturesInside(db, QueueCaptureWindows(listOf(at..at), Long.MIN_VALUE, 0, listOf(frame)))
 
         assertEquals(emptySet<String>(), queuedUsage())

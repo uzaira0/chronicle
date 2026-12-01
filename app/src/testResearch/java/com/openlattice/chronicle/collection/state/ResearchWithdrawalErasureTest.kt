@@ -10,6 +10,7 @@ import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.services.enrollment.EnrollmentMonitoringWorker
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.UPLOAD_REJECTED_REASON
+import com.openlattice.chronicle.services.upload.MalformedSample
 import com.openlattice.chronicle.services.upload.quarantineMalformedSample
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalWorker
@@ -61,8 +62,8 @@ class ResearchWithdrawalErasureTest : ResearchErasureTestFixture() {
         db.uploadServerDao().update(expected)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         db.queueEntryData().insertEntry(row())
-        quarantineMalformedSample(db, expected, "app_network_usage_samples", "synthetic-refusal", byteArrayOf(7),
-            LocalUploadModuleFamily.APP_NETWORK, reason = UPLOAD_REJECTED_REASON, httpStatus = 400)
+        quarantineMalformedSample(db, expected, MalformedSample("app_network_usage_samples", "synthetic-refusal", byteArrayOf(7),
+            LocalUploadModuleFamily.APP_NETWORK, reason = UPLOAD_REJECTED_REASON, httpStatus = 400))
         withStudyApi { method ->
             if (method == "getDeviceParticipationStatus") polled(ParticipationStatus.PAUSED) else error(method)
         }.use {

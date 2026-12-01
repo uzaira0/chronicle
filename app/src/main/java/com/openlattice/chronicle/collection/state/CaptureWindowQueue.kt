@@ -10,6 +10,7 @@ import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.capturedMillis
 import com.openlattice.chronicle.storage.updateUsageData
+import com.openlattice.chronicle.services.upload.MalformedSample
 import com.openlattice.chronicle.services.upload.quarantineMalformedSample
 import com.openlattice.chronicle.services.upload.uploadFamily
 import com.openlattice.chronicle.storage.queueKey
@@ -112,8 +113,8 @@ private fun holdNewLifecycleEntries(db: ChronicleDb, afterRow: Long, reportOlder
 private fun hold(db: ChronicleDb, type: UploadQueueTable, id: String, bytes: ByteArray, capture: UploadQueueEvidence?,
                  reportOlderHolds: Boolean) {
     val owner = checkNotNull(db.uploadServerDao().getConfiguredServer())
-    quarantineMalformedSample(db, owner, type.tableName, "clock:$id:${UUID.randomUUID()}", bytes, uploadFamily(type),
-        reason = AMBIGUOUS_CAPTURE_CLOCK, settingsVersion = capture?.settingsVersion, reportOlderHolds = reportOlderHolds,
+    quarantineMalformedSample(db, owner, MalformedSample(type.tableName, "clock:$id:${UUID.randomUUID()}", bytes, uploadFamily(type),
+        reason = AMBIGUOUS_CAPTURE_CLOCK, settingsVersion = capture?.settingsVersion), reportOlderHolds = reportOlderHolds,
         onInserted = { archiveId ->
             if (capture != null) db.uploadQueueEvidenceDao().put(listOf(
                 capture.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = archiveId)))

@@ -13,41 +13,32 @@ import java.util.UUID
 internal fun quarantineMalformedSample(
     db: ChronicleDb,
     server: UploadServerEntity,
-    sourceTable: String,
-    sourceId: String,
-    rawData: ByteArray,
-    family: LocalUploadModuleFamily,
-    count: Int = 1,
-    reason: String = LocalOperationalIssue.SAMPLE_QUARANTINED.name,
-    httpStatus: Int? = null,
-    settingsVersion: Int? = null,
+    sample: MalformedSample,
     reportOlderHolds: Boolean = true,
     onInserted: (String) -> Unit = {},
-    removeFromActiveQueue: () -> Unit = {},
 ) {
     val now = OffsetDateTime.now()
-    val scopedSourceId = "${server.id}:${server.createdAt}:$sourceId"
+    val scopedSourceId = "${server.id}:${server.createdAt}:${sample.sourceId}"
     db.runInTransaction {
-        if (reportOlderHolds && captureHoldReason(reason, false) != null) importHeldCaptureDiagnostics(db, server, now)
+        if (reportOlderHolds && captureHoldReason(sample.reason, false) != null) importHeldCaptureDiagnostics(db, server, now)
         val inserted = db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
-            id = "$sourceTable:$scopedSourceId",
-            sourceTable = sourceTable,
+            id = "${sample.sourceTable}:$scopedSourceId",
+            sourceTable = sample.sourceTable,
             sourceId = scopedSourceId,
             studyId = server.studyId,
             participantId = server.participantId,
             randomDeviceId = server.sourceRandomDeviceId,
-            rawData = rawData,
-            reason = reason,
+            rawData = sample.rawData,
+            reason = sample.reason,
             createdAt = now.toString(),
-            settingsVersion = settingsVersion,
-            httpStatus = httpStatus,
+            settingsVersion = sample.settingsVersion,
+            httpStatus = sample.httpStatus,
             appVersion = currentAppVersion(),
         ))
-        removeFromActiveQueue()
         if (inserted != -1L) {
-            val archiveId = "$sourceTable:$scopedSourceId"
+            val archiveId = "${sample.sourceTable}:$scopedSourceId"
             onInserted(archiveId)
-            val holdReason = captureHoldReason(reason, reason == SERVER_DISCARDED_CAPTURE &&
+            val holdReason = captureHoldReason(sample.reason, sample.reason == SERVER_DISCARDED_CAPTURE &&
                 hasOriginalHeldAuthorization(db, archiveId))
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
                 id = UUID.randomUUID().toString(),
@@ -56,14 +47,25 @@ internal fun quarantineMalformedSample(
                 randomDeviceId = server.sourceRandomDeviceId,
                 enrollmentEpoch = "${server.id}:${server.createdAt}",
                 day = LocalDate.now().toString(),
-                moduleFamily = family.name,
+                moduleFamily = sample.family.name,
                 issueCode = holdReason?.name ?: LocalOperationalIssue.SAMPLE_QUARANTINED.name,
-                count = count,
+                count = 1,
                 firstOccurredAt = now.toString(),
                 lastOccurredAt = now.toString(),
-                httpStatus = httpStatus,
+                httpStatus = sample.httpStatus,
                 errorType = null,
             ))
         }
     }
 }
+
+/** A queued record and why the device or the server refused it. */
+internal class MalformedSample(
+    val sourceTable: String,
+    val sourceId: String,
+    val rawData: ByteArray,
+    val family: LocalUploadModuleFamily,
+    val reason: String = LocalOperationalIssue.SAMPLE_QUARANTINED.name,
+    val httpStatus: Int? = null,
+    val settingsVersion: Int? = null,
+)
