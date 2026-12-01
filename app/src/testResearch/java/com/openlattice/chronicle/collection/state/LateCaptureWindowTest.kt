@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.collection.state
 
+import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
@@ -25,6 +27,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -41,6 +44,12 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
     private val after = now - HOUR / 2
     private var window = CaptureWindow(utc(t1), utc(t2))
     private val stop = HardStop(1, utc(t1))
+
+    @Before fun measureClockInTheCurrentBoot() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 4)
+        val elapsed = SystemClock.elapsedRealtime()
+        ServerClock.of(context).measure(Instant.ofEpochMilli(System.currentTimeMillis()), elapsed, elapsed)
+    }
 
     private fun apply(hardStop: HardStop?) = assertTrue(onPersistenceWorker {
         ResearchPersistenceGate.applyParticipationStatus(context, owner, fence.settingsGeneration(),
@@ -156,6 +165,8 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
         val template = db.batterySampleDao().getOldest(1).single()
         val times = listOf(t0, t1 - 1, t1, t2 - 1, t2)
         onPersistenceWorker {
+            // The synthetic rows exercise exact wall-clock endpoints without a moving measured offset.
+            assertTrue(context.getSharedPreferences("server_clock", Context.MODE_PRIVATE).edit().clear().commit())
             val sink = BatterySampleSink(db.batterySampleDao(),
                 ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY))
             assertEquals(ModuleResult.Ok(1), sink.write(times.map {

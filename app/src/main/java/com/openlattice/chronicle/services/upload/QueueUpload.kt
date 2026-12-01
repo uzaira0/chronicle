@@ -4,8 +4,12 @@ import com.openlattice.chronicle.services.enrollment.enqueueEnrollmentStatusRefr
 
 import android.content.Context
 import android.util.Log
+import com.openlattice.chronicle.android.AndroidSensorSample
+import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.CollectedUploadHeaders
+import com.openlattice.chronicle.collection.BatterySample
+import com.openlattice.chronicle.collection.state.AMBIGUOUS_CAPTURE_CLOCK
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.serialization.ChronicleCallException
@@ -16,6 +20,7 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.UploadSizeRejection
 import com.openlattice.chronicle.storage.insertOwnedDay
 import com.openlattice.chronicle.storage.serializeMalformedRow
+import com.openlattice.chronicle.time.ServerClock
 import java.lang.reflect.Type
 import java.net.HttpURLConnection
 import java.time.OffsetDateTime
@@ -103,6 +108,8 @@ internal class QueueUpload<T : Any, D : Any>(
             try {
                 // A prior build could requeue a terminal receipt. Its original stays in the archive.
                 val previousDiscards = previousDiscards(rows)
+                val clock = ServerClock.of(context)
+                val offset = clock.serverUpperBoundNow()?.let { clock.toServer(0).toEpochMilli() }
                 val mapped = rows.mapNotNull { row ->
                     if (previousDiscards.isNotEmpty() && refusalArchiveId(row) in previousDiscards) {
                         outcome.done += row
@@ -110,7 +117,15 @@ internal class QueueUpload<T : Any, D : Any>(
                     }
                     // A row the current app cannot map is kept in quarantine rather than sent or dropped.
                     @Suppress("TooGenericExceptionCaught")
-                    try { row to stream.toWire(row) } catch (error: Exception) {
+                    try {
+                        val wire = stream.toWire(row)
+                        if (queuedBeforeCapture(wire, offset, evidence[stream.rowId(row)]?.queuedByServerMillis)) {
+                            outcome.quarantined += Quarantined(row, AMBIGUOUS_CAPTURE_CLOCK, null)
+                            null
+                        } else {
+                            row to wire
+                        }
+                    } catch (error: Exception) {
                         Log.w(TAG, "Quarantined ${table.name} row after mapping failure", error)
                         outcome.quarantined += Quarantined(row, LocalOperationalIssue.SAMPLE_QUARANTINED.name, null)
                         null
@@ -122,6 +137,18 @@ internal class QueueUpload<T : Any, D : Any>(
             }
             if (outcome.accepted.isNotEmpty()) Log.i(TAG, "Uploaded ${outcome.accepted.size} ${table.name}")
         }
+    }
+
+    private fun queuedBeforeCapture(wire: D, offset: Long?, queuedBy: Long?): Boolean {
+        if (offset == null || queuedBy == null) return false
+        val raw = when (wire) {
+            is ChronicleUsageEvent -> wire.timestamp
+            is BatterySample -> wire.timestamp
+            is AndroidSensorSample -> wire.timestamp
+            else -> return false
+        }.toInstant().toEpochMilli()
+        // The queue-time upper bound includes request latency. Leave room for clock sampling noise.
+        return raw + offset > queuedBy + 1_000L
     }
 
     private fun refusalArchiveId(row: T) =
@@ -206,7 +233,7 @@ internal class QueueUpload<T : Any, D : Any>(
         if (outcome.done.isEmpty() && outcome.quarantined.isEmpty()) return
         db.runInTransaction {
             outcome.quarantined.forEach { (row, reason, httpStatus) ->
-                val captureHold = reason == SERVER_DISCARDED_CAPTURE
+                val captureHold = reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
                 quarantineMalformedSample(db, server, table.tableName, stream.quarantineId(row), stream.raw(row), family,
                     reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
                     onInserted = { archiveId ->

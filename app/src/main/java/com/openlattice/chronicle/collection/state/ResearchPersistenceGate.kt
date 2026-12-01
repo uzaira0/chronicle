@@ -9,6 +9,7 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate.OwnerA
 import android.content.Context
 import android.database.SQLException
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
@@ -32,11 +33,16 @@ import com.openlattice.chronicle.services.upload.isExpectedProvisionalEnrollment
 import com.openlattice.chronicle.services.upload.recordForExpectedOwner
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
+import com.openlattice.chronicle.storage.BatterySampleEntry
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
+import com.openlattice.chronicle.storage.DeviceSettingsSampleEntry
 import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
 import com.openlattice.chronicle.storage.QueueEntry
+import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.time.ServerClock
 import java.io.IOException
@@ -49,6 +55,23 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+private val CollectionModuleId.liveTimedQueue: UploadQueueTable?
+    get() = when (this) {
+        CollectionModuleId.BATTERY_TELEMETRY -> UploadQueueTable.BATTERY
+        CollectionModuleId.CONNECTIVITY_STATE -> UploadQueueTable.CONNECTIVITY_STATE
+        CollectionModuleId.DEVICE_SETTINGS -> UploadQueueTable.DEVICE_SETTINGS
+        CollectionModuleId.DEVICE_LIFECYCLE -> UploadQueueTable.USAGE
+        else -> null
+    }
+
+private fun UploadQueueTable?.matchesLiveRow(row: Any?): Boolean = when (this) {
+    UploadQueueTable.BATTERY -> row is BatterySampleEntry
+    UploadQueueTable.CONNECTIVITY_STATE -> row is ConnectivityStateSampleEntry
+    UploadQueueTable.DEVICE_SETTINGS -> row is DeviceSettingsSampleEntry
+    UploadQueueTable.USAGE -> row is ExtractedUsageEvent
+    else -> false
+}
 
 /**
  * Final persistence boundary shared by every research-data writer in the app process.
@@ -150,12 +173,17 @@ object ResearchPersistenceGate {
     /**
      * The one write-time capture-window check. Callers are inside a persist, so they hold the read lease, which
      * excludes the stop that records windows and drops what is queued inside them ([applyPublishedWindows]): a row
-     * captured before a window was applied and written after it never persists, one captured outside every window does.
+     * captured before a window was applied and written after it cannot leave the phone if it falls inside the window.
      */
     private fun <T> capturedOutsideWindows(context: Context, rows: List<T>, capturedAt: (T) -> Long?): List<T> {
         val windows = ResearchErasureFence(context).captureWindows()
         if (windows.isEmpty()) return rows
-        return rows.filterNot { row -> capturedAt(row)?.let { at -> windows.any { at in it } } == true }
+        // The write transaction settles sensors and preserves unmeasured live observations in a local hold.
+        val clockDisputedQueue = capturedObservation.get()?.clockDisputedQueue
+        return rows.filterNot { row ->
+            row !is SensorSampleEntry && !clockDisputedQueue.matchesLiveRow(row) &&
+                capturedAt(row)?.let { at -> windows.any { at in it } } == true
+        }
     }
 
     @Volatile private var authorization = AuthorizationSnapshot()
@@ -288,6 +316,14 @@ object ResearchPersistenceGate {
         val accepted: Boolean,
         val settingsVersion: Int?,
     ) : CollectionPersistenceGuard {
+        private val liveCaptureClock = module?.liveTimedQueue?.let { queue ->
+            val observedAt = SystemClock.elapsedRealtime()
+            // Look up the bound on the persistence worker. A new measurement after admission
+            // cannot establish a timestamp for a callback or snapshot already in flight.
+            lazy { queue.takeIf { ServerClock.of(context).serverTimeBoundsAt(observedAt) == null } }
+        }
+        val clockDisputedQueue: UploadQueueTable? get() = liveCaptureClock?.value
+
         override fun capture(): CollectionPersistenceGuard = this
         override fun isCurrent(): Boolean {
             val current = authorization
@@ -452,7 +488,7 @@ object ResearchPersistenceGate {
                                       hardStop: HardStop?) {
         val db = ChronicleDb.getInstance(context)
         fence.recordCaptureWindows(windows, hardStop) { CollectionHardStop.clearQueues(db, CollectionHardStop.UNTIMED_QUEUES) }
-        dropQueuedCapturesInside(db, fence.captureWindows())
+        dropQueuedCapturesInside(db, fence.queuedCaptureWindows())
     }
 
     /** Shared source scope; floors survive erasure even after a checkpoint is removed. */
@@ -533,6 +569,12 @@ object ResearchPersistenceGate {
                 persist()
                 val queuedBy = ServerClock.of(context).serverUpperBoundNow()
                 queuedBy?.let { evidence.markNewRowsQueuedBy(lastRow, it) }
+                if (evidence.hasNewSensorCaptures(lastRow)) {
+                    settleNewSensorCaptures(db, ResearchErasureFence(context).queuedCaptureWindows(), lastRow, queuedBy != null)
+                }
+                capturedObservation.get()?.clockDisputedQueue?.let { table ->
+                    settleUnmeasuredLiveCaptures(db, table, ResearchErasureFence(context).queuedCaptureWindows(), lastRow)
+                }
             }
             finally {
                 if (previous == null) dao.delete(key)

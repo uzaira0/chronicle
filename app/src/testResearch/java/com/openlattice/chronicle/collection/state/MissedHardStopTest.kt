@@ -17,6 +17,8 @@ import com.openlattice.chronicle.services.enrollment.EnrollmentMonitoringWorker
 import com.openlattice.chronicle.services.enrollment.StatusPoll
 import com.openlattice.chronicle.services.enrollment.pollParticipationStatus
 import com.openlattice.chronicle.storage.BatterySampleEntry
+import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
+import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadDiagnosticEntity
 import com.openlattice.chronicle.storage.UserQueueEntry
 import com.openlattice.chronicle.time.ServerClock
@@ -91,6 +93,27 @@ class MissedHardStopTest : ResearchErasureTestFixture() {
         queueUntimed(after)
         apply()
         assertEquals(0, count("upload_diagnostics"))
+    }
+
+    @Test fun aPausePreservesHoldsButAMissedHardStopErasesOnlyThatSubjectsCaptureHolds() {
+        polledBeforeTheStop()
+        fun hold(key: String, reason: String, participant: String = owner.participantId): LocalDataQuarantineEntity {
+            val source = "${owner.id}:${owner.createdAt}:$key"
+            return LocalDataQuarantineEntity("dataQueue:$source", "dataQueue", source, owner.studyId, participant,
+                owner.sourceRandomDeviceId, byteArrayOf(23), reason, utc(t0).toString()).also {
+                db.localDataQuarantineDao().insert(it)
+                db.uploadQueueEvidenceDao().put(listOf(UploadQueueEvidence("QUARANTINE", it.id, 3, 9, t0)))
+            }
+        }
+        val refusal = hold("receipt", "SERVER_DISCARDED_CAPTURE")
+        val clock = hold("clock", "AMBIGUOUS_CAPTURE_CLOCK")
+        val support = hold("malformed", "SAMPLE_QUARANTINED")
+        val other = hold("different-participant", "SERVER_DISCARDED_CAPTURE", "unrelated-participant")
+        apply(ParticipationStatus.PAUSED, listOf(window), hardStop = null)
+        assertEquals(4, db.localDataQuarantineDao().count("dataQueue"))
+        apply()
+        assertEquals(setOf(support.id, other.id), db.localDataQuarantineDao().forSource("dataQueue").map { it.id }.toSet())
+        assertTrue(db.uploadQueueEvidenceDao().get("QUARANTINE", listOf(refusal.id, clock.id)).isEmpty())
     }
 
     @Test fun labelsAfterReenrollmentSurviveAMissedStopWithClockSkew() {

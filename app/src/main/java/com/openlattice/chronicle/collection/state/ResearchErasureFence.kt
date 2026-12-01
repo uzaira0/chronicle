@@ -60,6 +60,7 @@ class ResearchErasureFence(private val context: Context) {
         if (installedEnrollment != null) {
             editor.putString("installed_enrollment", installedEnrollment)
                 .remove(SUSPENDED_AT).remove(SUSPENDED_ELAPSED).remove(SUSPENSIONS).remove(COLLECTING).remove(CAPTURE_WINDOWS)
+                .remove(CAPTURE_WINDOWS_EPOCH)
                 .remove(HARD_STOP_AT).putLong(HARD_STOP_SEEN, hardStopGeneration)
                 .remove(ENROLLMENT_STOP_OWNER).remove(ENROLLMENT_STOP_GENERATION)
             prefs.all.keys.filter { key -> listOf(STOPPED_AT, STOPPED_ELAPSED, STOPS).any(key::startsWith) }
@@ -111,8 +112,9 @@ class ResearchErasureFence(private val context: Context) {
         putStringSet(intervalsKey, prefs.getStringSet(intervalsKey, emptySet()).orEmpty() + closed)
     }
 
-    fun suspendedIntervals(): List<LongRange> = closedIntervals(SUSPENSIONS) + captureWindows() +
-        if (prefs.contains(SUSPENDED_AT)) listOf(prefs.getLong(SUSPENDED_AT, 0)..Long.MAX_VALUE) else emptyList()
+    val suspendedIntervals: List<LongRange>
+        get() = closedIntervals(SUSPENSIONS) + captureWindows() +
+            if (prefs.contains(SUSPENDED_AT)) listOf(prefs.getLong(SUSPENDED_AT, 0)..Long.MAX_VALUE) else emptyList()
 
     /**
      * The server's closed capture windows as its status poll published them, kept on the server's clock and
@@ -141,6 +143,7 @@ class ResearchErasureFence(private val context: Context) {
         }).commit()) { "Unable to commit capture windows" }
         if (published > 0 && (published > seen || beganAfterTheKeptStop)) clearUnseen()
         val consumed = prefs.edit().putLong(HARD_STOP_SEEN, published)
+            .putString(CAPTURE_WINDOWS_EPOCH, ServerClock.of(context).captureClockEpochNow())
         if (later) consumed.putLong(HARD_STOP_AT, checkNotNull(at))
         checkLocalStoreWrite(consumed.commit()) { "Unable to commit the hard stop" }
     }
@@ -160,6 +163,18 @@ class ResearchErasureFence(private val context: Context) {
             if (end.isEmpty()) phoneStart..Long.MAX_VALUE
             else phoneStart until clock.toPhone(Instant.ofEpochMilli(end.toLong()))
         } + if (hardStop == Long.MIN_VALUE) emptyList() else listOf(Long.MIN_VALUE until clock.toPhone(Instant.ofEpochMilli(hardStop)))
+    }
+
+    internal fun queuedCaptureWindows(): QueueCaptureWindows {
+        val clock = ServerClock.of(context)
+        val windows = prefs.getStringSet(CAPTURE_WINDOWS, emptySet()).orEmpty().map {
+            val (start, end) = it.split(':')
+            if (end.isEmpty()) start.toLong()..Long.MAX_VALUE else start.toLong() until end.toLong()
+        }
+        val publishedEpoch = prefs.getString(CAPTURE_WINDOWS_EPOCH, null)
+        return QueueCaptureWindows(windows, prefs.getLong(HARD_STOP_AT, Long.MIN_VALUE),
+            clock.toServer(0).toEpochMilli(), clock.previousFrames(),
+            clock.captureClockEpochNow()?.takeIf { it == publishedEpoch })
     }
 
     private fun closedIntervals(key: String): List<LongRange> = prefs.getStringSet(key, emptySet()).orEmpty().map {
@@ -187,11 +202,11 @@ class ResearchErasureFence(private val context: Context) {
 
     /** [suspendedIntervals] plus [module]'s own stopped intervals; a consent-gated module not collecting now is open-ended. */
     fun suspendedIntervals(module: CollectionModuleId): List<LongRange> {
-        if (module !in CollectionStateMachine.ACK_GATED_MODULES) return suspendedIntervals()
+        if (module !in CollectionStateMachine.ACK_GATED_MODULES) return suspendedIntervals
         val stops = closedIntervals(STOPS + module.id)
         val open = if (module.id in prefs.getStringSet(COLLECTING, emptySet()).orEmpty()) emptyList()
             else listOf(prefs.getLong(STOPPED_AT + module.id, Long.MIN_VALUE)..Long.MAX_VALUE)
-        return suspendedIntervals() + stops + open
+        return suspendedIntervals + stops + open
     }
 
     /**
@@ -245,6 +260,7 @@ class ResearchErasureFence(private val context: Context) {
         private const val SUSPENDED_ELAPSED = "suspended_elapsed"
         private const val SUSPENSIONS = "suspensions"
         private const val CAPTURE_WINDOWS = "capture_windows"
+        private const val CAPTURE_WINDOWS_EPOCH = "capture_windows_clock_epoch"
         private const val HARD_STOP_AT = "hard_stop_at"
         private const val HARD_STOP_SEEN = "hard_stop_seen"
         private const val UNSEEN_HARD_STOP = -1L

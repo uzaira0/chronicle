@@ -127,7 +127,7 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
         ShadowSystemClock.advanceBy(Duration.ofMinutes(15))
         val resumedAt = pausedAt - 5 * minute
         fence.reconcileHaltSuspension(halted = false, now = resumedAt)
-        val excluded = fence.suspendedIntervals()
+        val excluded = fence.suspendedIntervals
         fun dropped(at: Long) = excluded.any { at in it }
         assertTrue("captured before the correction", dropped(pausedAt + 2 * minute))
         assertTrue("captured after the correction", dropped(resumedAt - 5 * minute))

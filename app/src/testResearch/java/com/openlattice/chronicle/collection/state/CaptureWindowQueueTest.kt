@@ -2,6 +2,8 @@ package com.openlattice.chronicle.collection.state
 
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleData
@@ -12,14 +14,23 @@ import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
 import com.openlattice.chronicle.services.upload.decodedUploadBody
 import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.core.ModuleResult
+import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
+import com.openlattice.chronicle.collection.sensors.SensorGateway
+import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.usage.DaoUsagePollCheckpointStore
 import com.openlattice.chronicle.data.CaptureWindow
+import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.enrollment.EnrollmentMonitoringWorker
+import com.openlattice.chronicle.services.sensors.sensorCaptureEvidence
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.UploadQueueEvidence
+import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.time.ServerClock
 import android.os.SystemClock
 import java.time.Instant
@@ -28,8 +39,11 @@ import java.time.ZoneId
 import java.util.Random
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.SensorEventBuilder
+import org.robolectric.shadows.ShadowSensor
 import org.robolectric.shadows.ShadowUsageStatsManager
 
 /**
@@ -77,11 +91,196 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         assertEquals(setOf("before"), queuedUsage())
     }
 
+    @Test fun aValidQueuedRecordBeforeARealPauseSurvivesAClockCorrection() {
+        verifyCorrection(legacy = false)
+    }
+
+    @Test fun aLegacyRowWithTwoPossibleClockFramesIsHeldAndNeverSubmitted() {
+        verifyCorrection(legacy = true)
+    }
+
+    @Test fun aHardStopKeepsTheBytesOfASensorRowWithTwoPossibleCaptureTimes() {
+        val raw = System.currentTimeMillis()
+        val stop = raw - minute
+        db.sensorSampleDao().insertAll(listOf(sensor("disputed-stop", raw)))
+        val old = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..raw, -2 * minute)
+
+        dropQueuedCapturesInside(db, QueueCaptureWindows(emptyList(), stop, 0, listOf(old)))
+
+        assertEquals(emptySet<String>(), queuedSensors())
+        assertEquals(AMBIGUOUS_CAPTURE_CLOCK, db.localDataQuarantineDao().forSource(UploadQueueTable.SENSOR.tableName).single().reason)
+    }
+
+    @Test fun aSensorWriteAfterOfflineRestartRetainsClockDisputedBytesUnderTheRealSinkGate() {
+        val bootCount = android.provider.Settings.Global.BOOT_COUNT
+        android.provider.Settings.Global.putInt(context.contentResolver, bootCount, 4)
+        measure(0)
+        val stopped = System.currentTimeMillis() - 10 * minute
+        assertTrue(onPersistenceWorker {
+            ResearchPersistenceGate.applyCaptureWindows(context, owner, fence.settingsGeneration(), emptyList(), HardStop(1, utc(stopped)))
+        })
+        android.provider.Settings.Global.putInt(context.contentResolver, bootCount, 5)
+        val sample = sensor("after-offline-restart", stopped - minute)
+        val sink = SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context))
+        assertTrue(onPersistenceWorker { sink.write(listOf(sample)) } is ModuleResult.Ok)
+
+        assertEquals(emptySet<String>(), queuedSensors())
+        val held = db.localDataQuarantineDao().forSource(UploadQueueTable.SENSOR.tableName).single()
+        assertEquals(AMBIGUOUS_CAPTURE_CLOCK, held.reason)
+        assertEquals(sample.id, org.json.JSONObject(String(held.rawData)).getString("id"))
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun nativeCaptureBoundsSurviveBufferingAndProveASensorSampleWasAfterTheHardStop() {
+        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 8)
+        measure(0)
+        val clock = ServerClock.of(context)
+        val runtime = runtime()
+        val elapsedNanos = SystemClock.elapsedRealtimeNanos()
+        val observed = checkNotNull(clock.sensorCaptureEvidence(elapsedNanos))
+        val manager = context.getSystemService(SensorManager::class.java)
+        val accelerometer = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        shadowOf(manager).addSensor(accelerometer)
+        val gateway = AndroidSensorGateway(context, object : SensorGateway.SampleListener {
+            override fun onSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int, timestamp: OffsetDateTime) =
+                error("Continuous delivery must carry elapsed time")
+            override fun onTrigger(sensorType: AndroidSensorType, values: FloatArray, timestamp: OffsetDateTime) =
+                error("Unexpected trigger delivery")
+            override fun onCapturedSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int?, timestamp: OffsetDateTime,
+                                          origin: CollectionPersistenceGuard, elapsedNanos: Long) {
+                runtime.recordSample(sensorType, values, accuracy, timestamp, origin, clock.sensorCaptureEvidence(elapsedNanos))
+            }
+        }, captureAdmission = { ResearchPersistenceGate.captureObservation(context, SensorCollectionModules.moduleFor(it)) })
+        try {
+            assertTrue(gateway.registerContinuousSensor(AndroidSensorType.accelerometer, 200_000, 0))
+            val event = SensorEventBuilder.newBuilder(accelerometer, floatArrayOf(1f, 2f, 3f)).setTimestamp(elapsedNanos).build()
+            shadowOf(manager).sendSensorEventToListeners(event)
+            assertEquals(1, runtime.bufferedCount)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(2))
+            val later = SystemClock.elapsedRealtime()
+            val serverNow = observed.serverTimes.first + (later - TimeUnit.NANOSECONDS.toMillis(elapsedNanos))
+            clock.measure(Instant.ofEpochMilli(serverNow), later, later)
+            assertTrue(onPersistenceWorker { runtime.flushBuffer() } is ModuleResult.Ok)
+        } finally {
+            gateway.unregisterAll()
+        }
+        val stored = db.sensorSampleDao().getOldest(1).single()
+        assertEquals(observed.serverTimes.first, stored.serverCaptureStartMillis)
+        assertEquals(observed.serverTimes.last, stored.serverCaptureEndMillis)
+        assertEquals(observed.clockEpoch, stored.captureClockEpoch)
+        val raw = OffsetDateTime.parse(stored.timestamp).toInstant().toEpochMilli()
+        val old = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..raw, -5 * minute)
+        val window = QueueCaptureWindows(emptyList(), observed.serverTimes.first - minute, 0, listOf(old),
+            captureClockEpoch = clock.captureClockEpochNow())
+
+        dropQueuedCapturesInside(db, window)
+
+        assertEquals(setOf(stored.id), queuedSensors())
+    }
+
+    private fun verifyCorrection(legacy: Boolean) {
+        val now = System.currentTimeMillis()
+        val pause = now - 4 * minute
+        val original = pause - minute
+        val raw = original + 2 * minute
+        val elapsed = SystemClock.elapsedRealtime()
+        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 8)
+        val oldClock = ServerClock(context.getSharedPreferences("server_clock", android.content.Context.MODE_PRIVATE),
+            { raw }, { elapsed }, { 8 })
+        oldClock.measure(Instant.ofEpochMilli(original), elapsed, elapsed)
+        val persist = {
+            db.sensorSampleDao().insertAll(listOf(sensor("before", raw)))
+            db.queueEntryData().insertEntry(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(usage("before", raw)))))
+        }
+        if (legacy) persist() else assertEquals(true, onPersistenceWorker {
+            ResearchPersistenceGate.guard(context).persist(persist)
+        })
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(5))
+        val t = SystemClock.elapsedRealtime()
+        val corrected = ServerClock(context.getSharedPreferences("server_clock", android.content.Context.MODE_PRIVATE),
+            { now }, { t }, { 8 })
+        corrected.measure(Instant.ofEpochMilli(now), t, t)
+        // Use the actual current wall for reconciliation; JVM and Android wall clocks can advance differently in Robolectric.
+        ServerClock.of(context).measure(Instant.ofEpochMilli(System.currentTimeMillis()), t, t)
+        // Both frames place this different row within the pause. It must be erased even when another row is uncertain.
+        val inside = pause + 3 * minute
+        db.sensorSampleDao().insertAll(listOf(sensor("during", inside)))
+        db.queueEntryData().insertEntry(QueueEntry(2, 2, JsonSerializer.serializeQueueEntry(listOf(usage("during", inside)))))
+        apply(listOf(CaptureWindow(utc(pause), utc(now + minute))))
+        assertEquals(if (legacy) 1 else 0, db.localDataQuarantineDao().count("sensor_samples"))
+        assertEquals(if (legacy) 1 else 0, db.localDataQuarantineDao().count("dataQueue"))
+        if (legacy) {
+            assertEquals(emptySet<String>(), queuedSensors())
+            assertEquals(emptySet<String>(), queuedUsage())
+            val held = db.localDataQuarantineDao().forSource("sensor_samples").single()
+            assertEquals("AMBIGUOUS_CAPTURE_CLOCK", held.reason)
+            assertEquals("before", org.json.JSONObject(String(held.rawData)).getString("id"))
+            val usageBytes = db.localDataQuarantineDao().forSource("dataQueue").single().rawData
+            val event = JsonSerializer.deserializeQueueEntry(usageBytes).single() as ExtractedUsageEvent
+            assertEquals(raw, event.timestamp.toInstant().toEpochMilli())
+        } else {
+            assertEquals(setOf("before"), queuedSensors())
+            assertEquals(setOf("before"), queuedUsage())
+            val queued = db.sensorSampleDao().getOldest(1).single()
+            assertEquals(raw, OffsetDateTime.parse(queued.timestamp).toInstant().toEpochMilli())
+            // A real withdrawal/re-enrollment retires all older captures even where the phone already held them before it.
+            onPersistenceWorker {
+                ResearchPersistenceGate.applyCaptureWindows(context, owner, fence.settingsGeneration(), emptyList(),
+                    com.openlattice.chronicle.data.HardStop(1, utc(pause)))
+            }
+            assertEquals(emptySet<String>(), queuedSensors())
+            assertEquals(emptySet<String>(), queuedUsage())
+        }
+    }
+
+    @Test fun twoPassesPreserveBothLegacyEventsAfterTheirQueueIndexesChange() {
+        val at = System.currentTimeMillis()
+        val first = usage("first", at).copy(clientEventId = null)
+        val second = usage("second", at + 5 * minute).copy(clientEventId = null)
+        db.queueEntryData().insertEntry(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(first, second))))
+        val frame = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
+        for (stamp in listOf(at, at + 5 * minute)) {
+            dropQueuedCapturesInside(db, QueueCaptureWindows(listOf(stamp..stamp), Long.MIN_VALUE, 0, listOf(frame)))
+        }
+        val archived = db.localDataQuarantineDao().forSource("dataQueue").map {
+            JsonSerializer.deserializeQueueEntry(it.rawData).single() as ExtractedUsageEvent
+        }
+        assertEquals(setOf(first, second), archived.toSet())
+        assertEquals(emptySet<String>(), queuedUsage())
+    }
+
+    @Test fun disputedCaptureRetainsTheExactIdsBytesAndOriginalAuthorization() {
+        val at = System.currentTimeMillis()
+        val original = usage("disputed", at).copy(clientEventId = java.util.UUID.randomUUID())
+        val raw = JsonSerializer.serializeQueueEntry(listOf(original))
+        val sensor = sensor("disputed", at)
+        db.queueEntryData().insertEntry(QueueEntry(1, 1, raw))
+        db.sensorSampleDao().insertAll(listOf(sensor))
+        val usageCapture = UploadQueueEvidence(UploadQueueTable.USAGE.name, "1:1", 7, 12, at + minute)
+        val sensorCapture = UploadQueueEvidence(UploadQueueTable.SENSOR.name, sensor.id, 8, 13, at + minute)
+        db.uploadQueueEvidenceDao().put(listOf(usageCapture, sensorCapture))
+        val frame = com.openlattice.chronicle.time.HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
+        dropQueuedCapturesInside(db, QueueCaptureWindows(listOf(at..at), Long.MIN_VALUE, 0, listOf(frame)))
+
+        assertEquals(emptySet<String>(), queuedUsage())
+        assertEquals(emptySet<String>(), queuedSensors())
+        val archive = db.localDataQuarantineDao()
+        val heldUsage = archive.forSource(UploadQueueTable.USAGE.tableName).single()
+        val heldSensor = archive.forSource(UploadQueueTable.SENSOR.tableName).single()
+        org.junit.Assert.assertArrayEquals(raw, heldUsage.rawData)
+        assertEquals(sensor.id, org.json.JSONObject(String(heldSensor.rawData)).getString("id"))
+        assertEquals(listOf(usageCapture.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = heldUsage.id)),
+            db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(heldUsage.id)))
+        assertEquals(listOf(sensorCapture.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = heldSensor.id)),
+            db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(heldSensor.id)))
+    }
+
     /** Generated timelines: skews of seconds, minutes and hours either way, closed and open windows, rows anywhere. */
     @Test fun generatedTimelinesDropExactlyTheRowsCapturedInsideAWindow() {
         val random = Random(20261028)
         repeat(40) { run ->
             CollectionHardStop.clearQueues(db)
+            context.getSharedPreferences("server_clock", android.content.Context.MODE_PRIVATE).edit().clear().commit()
             val skew = listOf(1_000L, 60_000L, 3_600_000L)[random.nextInt(3)] * (random.nextInt(5) + 1) *
                 (if (random.nextBoolean()) 1 else -1)
             measure(skew)

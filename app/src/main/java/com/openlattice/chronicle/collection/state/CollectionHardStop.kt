@@ -76,7 +76,7 @@ internal object CollectionHardStop {
         queues.forEach { sql.execSQL("DELETE FROM `$it`") }
         db.uploadServerDao().getConfiguredServer()?.let { owner ->
             db.localDataQuarantineDao().eraseCaptureHolds(owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
-                listOf(SERVER_DISCARDED_CAPTURE))
+                listOf(SERVER_DISCARDED_CAPTURE, AMBIGUOUS_CAPTURE_CLOCK))
         }
     }
 }
