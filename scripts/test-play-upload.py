@@ -422,6 +422,7 @@ class PlayUploadTests(unittest.TestCase):
                     edits.commit.assert_not_called()
                     edits.tracks.return_value.update.assert_not_called()
                 else:
+                    self.assertEqual("ERROR_IF_IN_REVIEW", edits.commit.call_args.kwargs["changesInReviewBehavior"])
                     release = edits.tracks.return_value.update.call_args.kwargs["body"]["releases"][0]
                     self.assertEqual(self.properties["version_name"], release["name"])
                     self.assertEqual(GATE["COMPLETED"], release["status"])

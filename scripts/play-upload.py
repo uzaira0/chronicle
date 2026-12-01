@@ -408,7 +408,8 @@ def upload(service_account_json: Path, aab: Path) -> None:
             body={"track": TRACK, "releases": [{"name": properties["version_name"],
                   "versionCodes": [str(version)], "status": COMPLETED}]},
         ).execute()
-        edits.commit(packageName=package, editId=edit_id).execute()
+        # An internal rollout must never cancel or resubmit an unrelated Play review.
+        edits.commit(packageName=package, editId=edit_id, changesInReviewBehavior="ERROR_IF_IN_REVIEW").execute()
         committed = True
     finally:
         if not committed:
