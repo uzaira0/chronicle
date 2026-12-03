@@ -113,6 +113,7 @@ class LiveWriteCaptureWindowTest {
 
         measureCurrentBoot()
         collectSnapshots()
+        onPersistenceWorker { dropQueuedCapturesInside(db, ResearchErasureFence(context).queuedCaptureWindows()) }
         assertEquals(1, db.batterySampleDao().count())
         assertEquals(1, db.connectivityStateSampleDao().count())
         assertEquals(1, db.deviceSettingsSampleDao().count())

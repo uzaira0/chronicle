@@ -169,11 +169,15 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
             assertTrue(context.getSharedPreferences("server_clock", Context.MODE_PRIVATE).edit().clear().commit())
             val sink = BatterySampleSink(db.batterySampleDao(),
                 ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY))
-            assertEquals(ModuleResult.Ok(1), sink.write(times.map {
+            // Owner ruling 2026-12-01: without a measurement in this boot nothing is erased; a row that may lie in a
+            // window is held, and the rest queue.
+            assertEquals(ModuleResult.Ok(times.size), sink.write(times.map {
                 template.copy(id = it.toString(), timestamp = utc(it).toString())
             }))
         }
         assertEquals(listOf(t2, after), batteryTimes().sorted())
+        assertEquals(List(4) { AMBIGUOUS_CAPTURE_CLOCK },
+            db.localDataQuarantineDao().forSource("battery_samples").map { it.reason })
     }
 
     private companion object {

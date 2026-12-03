@@ -16,18 +16,31 @@ import com.openlattice.chronicle.collection.CollectionUploadEvidence
  */
 @Entity(tableName = "upload_queue_evidence", primaryKeys = ["payloadType", "rowId"])
 data class UploadQueueEvidence(val payloadType: String, val rowId: String, val settingsVersion: Int?, val decisionSeq: Long? = null,
-    val queuedByServerMillis: Long? = null)
+    val queuedByServerMillis: Long? = null, val serverCaptureStartMillis: Long? = null, val serverCaptureEndMillis: Long? = null,
+    val captureClockEpoch: String? = null)
+
+val UploadQueueEvidence.captureClockEvidence: CaptureClockEvidence?
+    get() {
+        val start = serverCaptureStartMillis ?: return null
+        val end = serverCaptureEndMillis ?: return null
+        return captureClockEpoch?.takeIf { start <= end }?.let { CaptureClockEvidence(start..end, it) }
+    }
 
 @Dao
 interface UploadQueueEvidenceDao {
-    @Query("SELECT COALESCE(MAX(rowid), 0) FROM upload_queue_evidence")
+    @Query("SELECT COALESCE(MAX(_rowid_), 0) FROM upload_queue_evidence")
     fun lastRowNumber(): Long
 
-    @Query("SELECT EXISTS(SELECT 1 FROM upload_queue_evidence WHERE rowid > :after AND payloadType = 'SENSOR')")
-    fun hasNewSensorCaptures(after: Long): Boolean
+    /** The queues that received rows after evidence row [after]. */
+    @Query("SELECT DISTINCT payloadType FROM upload_queue_evidence WHERE _rowid_ > :after")
+    fun newPayloadTypes(after: Long): List<String>
 
-    @Query("UPDATE upload_queue_evidence SET queuedByServerMillis=:upper WHERE rowid > :after AND queuedByServerMillis IS NULL")
+    @Query("UPDATE upload_queue_evidence SET queuedByServerMillis=:upper WHERE _rowid_ > :after AND queuedByServerMillis IS NULL")
     fun markNewRowsQueuedBy(after: Long, upper: Long)
+
+    @Query("UPDATE upload_queue_evidence SET serverCaptureStartMillis=:start, serverCaptureEndMillis=:end, captureClockEpoch=:epoch " +
+        "WHERE payloadType=:type AND rowId=:id AND captureClockEpoch IS NULL")
+    fun recordCapture(type: String, id: String, start: Long, end: Long, epoch: String)
 
     @Query("SELECT * FROM upload_queue_evidence WHERE payloadType = :type AND rowId IN (:ids)")
     fun get(type: String, ids: List<String>): List<UploadQueueEvidence>
@@ -102,5 +115,14 @@ internal val DECISION_SEQ_MIGRATION = object : Migration(1, 2) {
 internal val QUEUED_TIME_MIGRATION = object : Migration(4, 5) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE upload_queue_evidence ADD COLUMN queuedByServerMillis INTEGER")
+    }
+}
+
+/** Measured live observations retain their evidence through nested writes, check-ins and upload retries. */
+internal val QUEUE_CAPTURE_TIME_MIGRATION = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE upload_queue_evidence ADD COLUMN serverCaptureStartMillis INTEGER")
+        db.execSQL("ALTER TABLE upload_queue_evidence ADD COLUMN serverCaptureEndMillis INTEGER")
+        db.execSQL("ALTER TABLE upload_queue_evidence ADD COLUMN captureClockEpoch TEXT")
     }
 }

@@ -24,7 +24,8 @@ class ClockCaptureWindowTest {
         assertEquals(WindowDecision.HOLD, windows.decide(19, 30))
         assertEquals(WindowDecision.ERASE, windows.decide(19, 9))
         assertEquals(WindowDecision.KEEP, windows.decide(20, 30))
-        assertEquals(WindowDecision.HOLD, windows.decide(20, null, clockKnown = false))
+        // Owner ruling 2026-12-01: an unmeasured boot holds only what may lie in a window, and never erases.
+        assertEquals(WindowDecision.KEEP, windows.decide(20, null, clockKnown = false))
         assertEquals(WindowDecision.HOLD, windows.decide(20, 9, clockKnown = false))
     }
 }

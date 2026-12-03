@@ -33,15 +33,13 @@ import com.openlattice.chronicle.services.upload.isExpectedProvisionalEnrollment
 import com.openlattice.chronicle.services.upload.recordForExpectedOwner
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
-import com.openlattice.chronicle.storage.BatterySampleEntry
 import com.openlattice.chronicle.storage.ChronicleDb
-import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
-import com.openlattice.chronicle.storage.DeviceSettingsSampleEntry
 import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.CaptureClockEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.time.ServerClock
@@ -56,7 +54,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-private val CollectionModuleId.liveTimedQueue: UploadQueueTable?
+/** The queue of a module whose rows are captured when its observation is admitted. */
+private val CollectionModuleId.snapshotQueue: UploadQueueTable?
     get() = when (this) {
         CollectionModuleId.BATTERY_TELEMETRY -> UploadQueueTable.BATTERY
         CollectionModuleId.CONNECTIVITY_STATE -> UploadQueueTable.CONNECTIVITY_STATE
@@ -64,14 +63,6 @@ private val CollectionModuleId.liveTimedQueue: UploadQueueTable?
         CollectionModuleId.DEVICE_LIFECYCLE -> UploadQueueTable.USAGE
         else -> null
     }
-
-private fun UploadQueueTable?.matchesLiveRow(row: Any?): Boolean = when (this) {
-    UploadQueueTable.BATTERY -> row is BatterySampleEntry
-    UploadQueueTable.CONNECTIVITY_STATE -> row is ConnectivityStateSampleEntry
-    UploadQueueTable.DEVICE_SETTINGS -> row is DeviceSettingsSampleEntry
-    UploadQueueTable.USAGE -> row is ExtractedUsageEvent
-    else -> false
-}
 
 /**
  * Final persistence boundary shared by every research-data writer in the app process.
@@ -171,18 +162,19 @@ object ResearchPersistenceGate {
         }
 
     /**
-     * The one write-time capture-window check. Callers are inside a persist, so they hold the read lease, which
-     * excludes the stop that records windows and drops what is queued inside them ([applyPublishedWindows]): a row
-     * captured before a window was applied and written after it cannot leave the phone if it falls inside the window.
+     * The write-time half of the capture-window rule. Callers are inside a persist, so they hold the read lease, which
+     * excludes the stop that records windows and drops what is queued inside them ([applyPublishedWindows]): a row the
+     * hold owner erases is refused here, and the write transaction settles the rest ([settleNewCaptures]).
      */
     private fun <T> capturedOutsideWindows(context: Context, rows: List<T>, capturedAt: (T) -> Long?): List<T> {
-        val windows = ResearchErasureFence(context).captureWindows()
-        if (windows.isEmpty()) return rows
-        // The write transaction settles sensors and preserves unmeasured live observations in a local hold.
-        val clockDisputedQueue = capturedObservation.get()?.clockDisputedQueue
+        val windows = ResearchErasureFence(context).queuedCaptureWindows()
+        if (windows.empty) return rows
+        // Without a measurement in this boot nothing is erased; sensors carry clock bounds the transaction reads.
+        val queuedBy = ServerClock.of(context).serverUpperBoundNow() ?: return rows
+        val snapshot = capturedObservation.get()?.snapshotCapture?.second
         return rows.filterNot { row ->
-            row !is SensorSampleEntry && !clockDisputedQueue.matchesLiveRow(row) &&
-                capturedAt(row)?.let { at -> windows.any { at in it } } == true
+            row !is SensorSampleEntry &&
+                capturedAt(row)?.let { windows.decide(it, queuedBy, windows.snapshotFor(it, snapshot)) } == WindowDecision.ERASE
         }
     }
 
@@ -316,13 +308,22 @@ object ResearchPersistenceGate {
         val accepted: Boolean,
         val settingsVersion: Int?,
     ) : CollectionPersistenceGuard {
-        private val liveCaptureClock = module?.liveTimedQueue?.let { queue ->
-            val observedAt = SystemClock.elapsedRealtime()
-            // Look up the bound on the persistence worker. A new measurement after admission
-            // cannot establish a timestamp for a callback or snapshot already in flight.
-            lazy { queue.takeIf { ServerClock.of(context).serverTimeBoundsAt(observedAt) == null } }
-        }
-        val clockDisputedQueue: UploadQueueTable? get() = liveCaptureClock?.value
+        private val observedAt = SystemClock.elapsedRealtime()
+
+        /**
+         * A device-state snapshot or lifecycle broadcast is captured between its admission and its write: its queue and
+         * that span on the server clock, when this boot was measured by admission. Read on the persistence worker, so a
+         * measurement after admission cannot date a capture already in flight.
+         */
+        val snapshotCapture: Pair<UploadQueueTable, CaptureClockEvidence>?
+            get() {
+                val queue = module?.snapshotQueue ?: return null
+                val clock = ServerClock.of(context)
+                val admitted = clock.captureTimeEvidenceAt(observedAt) ?: return null
+                val written = clock.captureTimeEvidenceAt(SystemClock.elapsedRealtime())
+                    ?.takeIf { it.clockEpoch == admitted.clockEpoch } ?: return null
+                return queue to CaptureClockEvidence(admitted.serverTimes.first..written.serverTimes.last, admitted.clockEpoch)
+            }
 
         override fun capture(): CollectionPersistenceGuard = this
         override fun isCurrent(): Boolean {
@@ -483,12 +484,17 @@ object ResearchPersistenceGate {
         return applied
     }
 
-    /** Under the stop: records what the poll published, then drops every queued row captured inside a window. */
+    /**
+     * Under the stop: records what the poll published, drops every queued row captured inside a window, and returns to
+     * their queues the clock holds no window overlaps any more.
+     */
     private fun applyPublishedWindows(context: Context, fence: ResearchErasureFence, windows: List<CaptureWindow>,
                                       hardStop: HardStop?) {
         val db = ChronicleDb.getInstance(context)
         fence.recordCaptureWindows(windows, hardStop) { CollectionHardStop.clearQueues(db, CollectionHardStop.UNTIMED_QUEUES) }
-        dropQueuedCapturesInside(db, fence.queuedCaptureWindows())
+        val published = fence.queuedCaptureWindows()
+        dropQueuedCapturesInside(db, published)
+        releaseClockHolds(db, published)
     }
 
     /** Shared source scope; floors survive erasure even after a checkpoint is removed. */
@@ -569,12 +575,8 @@ object ResearchPersistenceGate {
                 persist()
                 val queuedBy = ServerClock.of(context).serverUpperBoundNow()
                 queuedBy?.let { evidence.markNewRowsQueuedBy(lastRow, it) }
-                if (evidence.hasNewSensorCaptures(lastRow)) {
-                    settleNewSensorCaptures(db, ResearchErasureFence(context).queuedCaptureWindows(), lastRow, queuedBy != null)
-                }
-                capturedObservation.get()?.clockDisputedQueue?.let { table ->
-                    settleUnmeasuredLiveCaptures(db, table, ResearchErasureFence(context).queuedCaptureWindows(), lastRow)
-                }
+                settleNewCaptures(db, ResearchErasureFence(context).queuedCaptureWindows(), lastRow, queuedBy != null,
+                    capturedObservation.get()?.snapshotCapture)
             }
             finally {
                 if (previous == null) dao.delete(key)

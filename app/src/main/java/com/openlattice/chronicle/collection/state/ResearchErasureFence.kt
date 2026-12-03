@@ -142,8 +142,7 @@ class ResearchErasureFence(private val context: Context) {
             "${it.start.toInstant().toEpochMilli()}:${it.end?.toInstant()?.toEpochMilli() ?: ""}"
         }).commit()) { "Unable to commit capture windows" }
         if (published > 0 && (published > seen || beganAfterTheKeptStop)) clearUnseen()
-        val consumed = prefs.edit().putLong(HARD_STOP_SEEN, published)
-            .putString(CAPTURE_WINDOWS_EPOCH, ServerClock.of(context).captureClockEpochNow())
+        val consumed = prefs.edit().putLong(HARD_STOP_SEEN, published).remove(CAPTURE_WINDOWS_EPOCH)
         if (later) consumed.putLong(HARD_STOP_AT, checkNotNull(at))
         checkLocalStoreWrite(consumed.commit()) { "Unable to commit the hard stop" }
     }
@@ -171,10 +170,10 @@ class ResearchErasureFence(private val context: Context) {
             val (start, end) = it.split(':')
             if (end.isEmpty()) start.toLong()..Long.MAX_VALUE else start.toLong() until end.toLong()
         }
-        val publishedEpoch = prefs.getString(CAPTURE_WINDOWS_EPOCH, null)
+        // Windows are server instants: elapsed-clock bounds measured in the current epoch place a capture among them exactly.
         return QueueCaptureWindows(windows, prefs.getLong(HARD_STOP_AT, Long.MIN_VALUE),
             clock.toServer(0).toEpochMilli(), clock.previousFrames(), canReportPreviouslyHeldCaptures,
-            clock.captureClockEpochNow()?.takeIf { it == publishedEpoch })
+            clock.captureClockEpochNow())
     }
 
     // An older archive's phone timestamp cannot prove it belongs to the period after a hard stop.
@@ -264,6 +263,7 @@ class ResearchErasureFence(private val context: Context) {
         private const val SUSPENDED_ELAPSED = "suspended_elapsed"
         private const val SUSPENSIONS = "suspensions"
         private const val CAPTURE_WINDOWS = "capture_windows"
+        // Written by builds through 92; cleared when windows are recorded.
         private const val CAPTURE_WINDOWS_EPOCH = "capture_windows_clock_epoch"
         private const val HARD_STOP_AT = "hard_stop_at"
         private const val HARD_STOP_SEEN = "hard_stop_seen"

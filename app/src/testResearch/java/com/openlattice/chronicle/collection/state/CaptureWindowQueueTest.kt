@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.mapUsageSamplesForUpload
+import com.openlattice.chronicle.collection.usage.SystemUsageEventPoller
+import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
+import com.openlattice.chronicle.data.HardStop
+import com.openlattice.chronicle.time.HistoricalClockFrame
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.hardware.Sensor
@@ -13,18 +18,14 @@ import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
 import com.openlattice.chronicle.services.upload.decodedUploadBody
-import com.openlattice.chronicle.services.upload.mapUsageSamplesForUpload
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.core.ModuleResult
-import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
 import com.openlattice.chronicle.collection.sensors.SensorGateway
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.usage.DaoUsagePollCheckpointStore
-import com.openlattice.chronicle.collection.usage.SystemUsageEventPoller
 import com.openlattice.chronicle.data.CaptureWindow
-import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
@@ -34,7 +35,6 @@ import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
-import com.openlattice.chronicle.time.HistoricalClockFrame
 import com.openlattice.chronicle.time.ServerClock
 import android.os.SystemClock
 import java.time.Instant
@@ -285,7 +285,8 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val oldZone = java.util.TimeZone.getDefault()
         try {
             java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Santiago"))
-            val live = LifecycleEventMapper.buildEvent("synthetic", "Battery Charging", at)
+            val live = LifecycleEventMapper.buildEvent(
+                "synthetic", "Battery Charging", at)
             val os = shadowOf(context.getSystemService(UsageStatsManager::class.java))
             os.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent().setPackage("example.app").setClass("Travel")
                 .setTimeStamp(at).setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())

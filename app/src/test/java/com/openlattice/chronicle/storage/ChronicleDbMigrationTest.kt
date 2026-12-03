@@ -59,6 +59,27 @@ class ChronicleDbMigrationTest {
         }
     }
 
+    @Test fun snapshotClockEvidenceSurvivesReopenAndBuild92RowsStayUnobserved() {
+        val name = "snapshot-clock-evidence"
+        migrations.createDatabase(name, 6).use { db ->
+            db.execSQL("INSERT INTO upload_queue_evidence (payloadType,rowId,settingsVersion,decisionSeq,queuedByServerMillis) " +
+                "VALUES ('BATTERY','legacy',7,12,200)")
+        }
+        val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        val observed = UploadQueueEvidence("BATTERY", "observed", 7, 12, 200, 100, 101, "measured")
+        try {
+            CompletableFuture.runAsync { room.uploadQueueEvidenceDao().put(listOf(observed)) }.get()
+        } finally { room.close() }
+        val reopened = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        try {
+            val rows = CompletableFuture.supplyAsync {
+                reopened.uploadQueueEvidenceDao().get("BATTERY", listOf("legacy", "observed"))
+            }.get().associateBy { it.rowId }
+            assertEquals(UploadQueueEvidence("BATTERY", "legacy", 7, 12, 200), rows["legacy"])
+            assertEquals(observed, rows["observed"])
+        } finally { reopened.close() }
+    }
+
     /** Producer metadata is an additive column; unknown released captures must remain unknown. */
     @Test fun version3BatteryRowsStayUnknownAndNewProducerVersionsSurviveReopen() {
         val name = "battery-provenance"

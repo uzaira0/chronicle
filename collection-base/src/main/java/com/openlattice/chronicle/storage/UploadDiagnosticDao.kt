@@ -88,6 +88,13 @@ interface LocalDataQuarantineDao {
         "AND studyId=:study AND participantId=:participant AND randomDeviceId=:device")
     fun matchingIds(ids: List<String>, reason: String, study: String, participant: String, device: String): List<String>
 
+    /** A page of one enrollment's archives held for [reason]: [sourcePrefix] names the enrollment, [after] the last id read. */
+    @Query("SELECT id FROM local_data_quarantine WHERE reason=:reason AND studyId=:study AND participantId=:participant " +
+        "AND randomDeviceId=:device AND substr(sourceId, 1, length(:sourcePrefix)) = :sourcePrefix AND id > :after " +
+        "ORDER BY id LIMIT :limit")
+    fun heldIds(reason: String, study: String, participant: String, device: String, sourcePrefix: String, after: String,
+                limit: Int): List<String>
+
     @Query("SELECT * FROM local_data_quarantine WHERE id=:id")
     fun byId(id: String): LocalDataQuarantineEntity?
 
