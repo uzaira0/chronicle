@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.collection.state.CollectionHardStop
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.storage.DECISION_SEQ_KEY
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -14,7 +17,6 @@ import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.device.ExpansionUploadWorkerDelegate
 import com.openlattice.chronicle.collection.device.toAndroidConnectivityStateEvent
-import com.openlattice.chronicle.collection.state.CollectionHardStop
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.eraseSharedQueueModule
 import com.openlattice.chronicle.constants.ANDROID_SYSTEM_PACKAGE
@@ -32,8 +34,6 @@ import com.openlattice.chronicle.storage.serializeMalformedRow
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
-import com.openlattice.chronicle.storage.DECISION_SEQ_KEY
-import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
@@ -163,9 +163,7 @@ abstract class UsageUploadFixture {
         assertEquals(0, db.queueEntryData().getSize())
     }
 
-    protected fun quarantineRejected(table: UploadQueueTable, id: String, raw: ByteArray, family: LocalUploadModuleFamily) =
-        quarantineMalformedSample(db, server, MalformedSample(table.tableName, id, raw, family,
-            reason = UPLOAD_REJECTED_REASON, httpStatus = UNPROCESSABLE_PAYLOAD_STATUS, settingsVersion = 1))
+
 }
 
 class UploadExecutorRegressionTest : UsageUploadFixture() {
@@ -176,9 +174,9 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val sample = (JsonSerializer.deserializeQueueEntry(rejected.data).single() as ExtractedUsageEvent)
             .copy(clientEventId = UUID.randomUUID())
         val raw = JsonSerializer.serializeQueueEntry(listOf(sample))
-        quarantineMalformedSample(db, server, MalformedSample(UploadQueueTable.USAGE.tableName,
+        quarantineMalformedSample(db, server, UploadQueueTable.USAGE,
             "${rejected.writeTimestamp}:${rejected.id}:${sample.clientEventId}", raw,
-            LocalUploadModuleFamily.USAGE_LIFECYCLE, reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7))
+            metadata = MalformedSampleQuarantine(reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7))
         val held = db.localDataQuarantineDao().forSource("dataQueue").single()
         db.queueEntryData().insertEntries(listOf(QueueEntry(rejected.writeTimestamp, rejected.id, raw), validEntry(2)))
 
@@ -213,8 +211,8 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val sample = original.copy(clientEventId = UUID.randomUUID())
         val raw = JsonSerializer.serializeQueueEntry(listOf(sample))
         // Version 86 archived this row key, event ID and revision, then deleted the originating queue evidence.
-        quarantineMalformedSample(db, server, MalformedSample(UploadQueueTable.USAGE.tableName, "1001:1:${sample.clientEventId}", raw,
-            LocalUploadModuleFamily.USAGE_LIFECYCLE, reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7))
+        quarantineMalformedSample(db, server, UploadQueueTable.USAGE, "1001:1:${sample.clientEventId}", raw,
+            metadata = MalformedSampleQuarantine(reason = SERVER_DISCARDED_CAPTURE, settingsVersion = 7))
         val held = db.localDataQuarantineDao().forSource("dataQueue").single()
         overrideCaptureVersion(8)
         db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "12", 0))
@@ -226,7 +224,8 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
     @Test fun refusedCaptureRetainsOriginalAuthorizationAndIdentityAfterNewSettings() {
         applyUsagePolicy(7)
-        db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "12", 0))
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(
+            DECISION_SEQ_KEY, "12", 0))
         db.queueEntryData().insertEntry(validEntry(1))
         val refused = executor { rows -> UploadReceipt(emptySet(), ids(rows), 7) }
         assertEquals(0, refused.run())
@@ -251,8 +250,8 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val battery = BatterySampleEntry(UUID.randomUUID().toString(), raw, "America/Santiago", 37, "DISCHARGING",
             "UNPLUGGED", 291, 3812, "GOOD")
         fun hold(type: UploadQueueTable, id: String, bytes: ByteArray) {
-            quarantineMalformedSample(db, server, MalformedSample(type.tableName, id, bytes, uploadFamily(type),
-                reason = SERVER_DISCARDED_CAPTURE), onInserted = { archive ->
+            quarantineMalformedSample(db, server, type, id, bytes,
+                metadata = MalformedSampleQuarantine(reason = SERVER_DISCARDED_CAPTURE), onInserted = { archive ->
                     db.uploadQueueEvidenceDao().put(listOf(UploadQueueEvidence("QUARANTINE", archive, 7, 12, captured - 1_000)))
                 })
         }

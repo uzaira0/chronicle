@@ -115,8 +115,8 @@ class UploadExecutor(
         val queue = db.queueEntryData()
         val raw = runCatching { JSONArray(row.data.toString(Charsets.UTF_8)).let { array ->
             List(array.length()) { array.get(it).toString() } } }.getOrNull()
-        fun quarantine(id: String, bytes: ByteArray) = quarantineMalformedSample(db, server,
-            MalformedSample(UploadQueueTable.USAGE.tableName, id, bytes, LocalUploadModuleFamily.USAGE_LIFECYCLE))
+        fun quarantine(id: String, bytes: ByteArray) = quarantineMalformedSample(db, server, UploadQueueTable.USAGE,
+            id, bytes)
         if (raw == null) quarantine(row.queueKey, row.data)
         val readable = raw.orEmpty().mapIndexedNotNull { index, item ->
             runCatching { JsonSerializer.deserializeQueueEntry("[$item]".toByteArray()).single() }.getOrNull()

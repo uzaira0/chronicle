@@ -235,10 +235,10 @@ internal class QueueUpload<T : Any, D : Any>(
         db.runInTransaction {
             outcome.quarantined.forEach { (row, reason, httpStatus) ->
                 val captureHold = reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
-                quarantineMalformedSample(db, server, MalformedSample(table.tableName, stream.quarantineId(row), stream.raw(row), family,
-                    reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion),
+                quarantineMalformedSample(db, server, table, stream.quarantineId(row), stream.raw(row),
+                    metadata = MalformedSampleQuarantine(reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
                     reportOlderHolds = captureHold &&
-                        ResearchErasureFence(context).canReportPreviouslyHeldCaptures, onInserted = { archiveId ->
+                        ResearchErasureFence(context).canReportPreviouslyHeldCaptures), onInserted = { archiveId ->
                         if (captureHold) db.uploadQueueEvidenceDao().put(listOf(
                             UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq,
                                 evidence[stream.rowId(row)]?.queuedByServerMillis)))
