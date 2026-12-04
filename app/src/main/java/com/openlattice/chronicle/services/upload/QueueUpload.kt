@@ -203,22 +203,46 @@ internal class QueueUpload<T : Any, D : Any>(
 
     /**
      * A body the server refused for its size, or a 400 naming a defect in a row (the row-level code), is split;
-     * any other HTTP failure, a request-level 400 included, fails the run and keeps every row queued. A 403 is the
-     * server refusing this enrollment (withdrawn, not enrolled, a required module declined, collection unavailable):
-     * the status poll runs now, and a hard stop it reports clears the queue.
+     * any other HTTP failure, a request-level 400 included, fails the run and keeps every row queued. A 400 that lists
+     * the refused rows by id (`rejectedRows`, the sensor and battery receipts) quarantines exactly those, each with the
+     * server's reason, and sends the rest again. A 403 is the server refusing this enrollment (withdrawn, not enrolled,
+     * a required module declined, collection unavailable): the status poll runs now, and a hard stop it reports clears
+     * the queue.
      */
-    private fun refused(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, error: Exception, status: Int) =
-        when {
-            status == HttpURLConnection.HTTP_ENTITY_TOO_LARGE -> split(rows, capture, outcome,
+    private fun refused(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, error: Exception, status: Int) {
+        when (status) {
+            HttpURLConnection.HTTP_ENTITY_TOO_LARGE -> split(rows, capture, outcome,
                 UploadSizeRejection.SERVER_LIMIT_BELOW_CLIENT_CONTRACT.name, status)
-            status == HttpURLConnection.HTTP_BAD_REQUEST && serverErrorCode(error) == UploadLimits.UPLOAD_ROW_REJECTED_CODE ->
-                split(rows, capture, outcome, UPLOAD_REJECTED_REASON, status)
-            status == HttpURLConnection.HTTP_FORBIDDEN -> {
+            HttpURLConnection.HTTP_BAD_REQUEST -> {
+                val body = serverErrorBody(error)
+                if (serverErrorCode(body) != UploadLimits.UPLOAD_ROW_REJECTED_CODE) throw error
+                val named = namedRefusals(rows, body)
+                if (named == null) split(rows, capture, outcome, UPLOAD_REJECTED_REASON, status)
+                else refuseNamed(rows, named, capture, outcome, status)
+            }
+            HttpURLConnection.HTTP_FORBIDDEN -> {
                 enqueueEnrollmentStatusRefresh(context)
                 throw error
             }
             else -> throw error
         }
+    }
+
+    /** The rows a refusal names, by their own ids, with the server's reason; null when it names none of this batch. */
+    private fun namedRefusals(rows: List<Pair<T, D>>, body: String?): Map<T, String>? {
+        val refused = rejectedUploadRows(body)?.takeIf { it.isNotEmpty() } ?: return null
+        if (table !in RECEIPT_TABLES) return null
+        val byId = rows.associateBy { stream.wireId(it.second) }
+        // An id this batch did not send breaks the contract: split as for an unnamed refusal.
+        return refused.associate { (id, reason) -> (byId[id]?.first ?: return null) to reason }
+    }
+
+    /** Quarantines exactly the named rows and sends the others again: the server stored none of the batch. */
+    private fun refuseNamed(rows: List<Pair<T, D>>, named: Map<T, String>, capture: Capture, outcome: Outcome, status: Int) {
+        named.forEach { (row, reason) -> outcome.quarantined += Quarantined(row, reason, status) }
+        val rest = rows.filterNot { it.first in named }
+        if (rest.isNotEmpty()) send(rest, capture, outcome)
+    }
 
     /** Halves a refused or oversized body; a single refused row moves to quarantine. */
     private fun split(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, reason: String, status: Int?) {
@@ -234,11 +258,13 @@ internal class QueueUpload<T : Any, D : Any>(
         db.runInTransaction {
             outcome.quarantined.forEach { (row, reason, httpStatus) ->
                 val captureHold = reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
+                // A refused row may be sent again under a later server release, with the authorization it was captured under.
+                val resendable = reason.startsWith(UPLOAD_REJECTED_REASON)
                 quarantineMalformedSample(db, server, table, stream.quarantineId(row), stream.raw(row),
                     metadata = MalformedSampleQuarantine(reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
                     reportOlderHolds = captureHold &&
                         ResearchErasureFence(context).canReportPreviouslyHeldCaptures), onInserted = { archiveId ->
-                        if (captureHold) db.uploadQueueEvidenceDao().put(listOf(
+                        if (captureHold || resendable) db.uploadQueueEvidenceDao().put(listOf(
                             evidence[stream.rowId(row)]?.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = archiveId)
                                 ?: UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq)))
                     })

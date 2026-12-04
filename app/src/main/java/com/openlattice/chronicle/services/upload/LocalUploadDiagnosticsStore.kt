@@ -325,14 +325,46 @@ internal fun uploadHttpStatus(error: Throwable): Int? = when (error) {
 }
 
 /** The `code` of the server's ApiError body, which names a refusal the phone acts on; null when there is none. */
-internal fun serverErrorCode(error: Throwable): String? {
-    val body = when (error) {
-        is ChronicleCallException -> error.body
-        is HttpException -> error.response()?.errorBody()?.string()
-        else -> null
-    } ?: return null
-    return runCatching { JSONObject(body).optString("code").ifEmpty { null } }.getOrNull()
+internal fun serverErrorCode(error: Throwable): String? = serverErrorCode(serverErrorBody(error))
+
+/** The body of a refused call; an [HttpException]'s body can be read once, so read it here and parse the text. */
+internal fun serverErrorBody(error: Throwable): String? = when (error) {
+    is ChronicleCallException -> error.body
+    is HttpException -> error.response()?.errorBody()?.string()
+    else -> null
 }
+
+internal fun serverErrorCode(body: String?): String? =
+    body?.let { runCatching { JSONObject(it).optString("code").ifEmpty { null } }.getOrNull() }
+
+/**
+ * The rows a 400 `UPLOAD_ROW_REJECTED` names (`rejectedRows`, sensor-rejection contract of 2026-12-02), each with the
+ * quarantine reason that keeps the server's code and differing field: `UPLOAD_REJECTED:CONTENT_DIFFERS:values`. Null
+ * when the body names no rows or any entry is malformed, so the caller splits the batch as for an unnamed refusal.
+ */
+internal fun rejectedUploadRows(body: String?): List<Pair<UUID, String>>? {
+    val rows = body?.let { runCatching { JSONObject(it).optJSONArray("rejectedRows") }.getOrNull() } ?: return null
+    return (0 until rows.length()).map { index ->
+        val row = rows.optJSONObject(index) ?: return null
+        val id = runCatching { UUID.fromString(row.optString("id")) }.getOrNull() ?: return null
+        // A reason this build does not know yet (the server adds them) is kept as the server spelled it.
+        val reason = row.optString("reason").takeIf { it.isRefusalToken() && it.all { c -> c.isUpperCase() || c == '_' } }
+            ?: UNRECOGNIZED_REFUSAL
+        val field = row.optString("field").takeIf { it.isRefusalToken() && it.all { c -> c.isLetterOrDigit() || c == '_' } }
+        id to listOfNotNull(UPLOAD_REJECTED_REASON, reason, field).joinToString(":")
+    }.distinctBy { it.first }
+}
+
+private fun String.isRefusalToken() = isNotEmpty() && length <= MAX_REFUSAL_TOKEN_LENGTH
+
+private const val MAX_REFUSAL_TOKEN_LENGTH = 40
+private const val UNRECOGNIZED_REFUSAL = "UNRECOGNIZED"
+
+/**
+ * Refusals a later server release still cannot accept by design: a row captured before the participant's erasure cutoff
+ * stays on the phone and is never sent again.
+ */
+internal val REFUSALS_KEPT_ASIDE = listOf("$UPLOAD_REJECTED_REASON:BEFORE_ERASURE_CUTOFF")
 
 private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDiagnosticsPersistence {
     private val context = context.applicationContext

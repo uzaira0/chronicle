@@ -21,6 +21,7 @@ import com.openlattice.chronicle.security.LeaseBoundWorker
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
+import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.upload.UploadWorker
 import com.openlattice.chronicle.services.upload.completeServerForIdentity
 import com.openlattice.chronicle.services.usage.collectUsage
@@ -141,7 +142,7 @@ private fun pollAndApply(context: Context): StatusPoll {
             collectUsage(context)
         }
         ResearchPersistenceGate.applyParticipationStatus(context, server, generation, participationStatus,
-            response.captureWindows, response.hardStop)
+            response.captureWindows, response.hardStop, ServerRelease.lastSeen(server.url))
     }
     Log.i(TAG, if (applied) "Updated participation status: $participationStatus" else "Status apply skipped; polling again")
     return pollResult(applied)

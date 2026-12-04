@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.preferences.CURRENT_USER
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
@@ -49,6 +50,7 @@ internal fun eraseModuleAuxiliaryState(context: Context, module: CollectionModul
 /** Runs on acknowledged withdrawal or distribution purge, after the shared epoch has rotated. */
 internal fun eraseResearchSourceState(context: Context) {
     clearAccessLossEpisodes(context)
+    ServerRelease.clear(context)
     CaptureRegistrationStatus.clear(context)
     ChronicleDb.getInstance(context).lifecycleStateDao().clear()
     SensorCollectionModules.sensorModuleIds.forEach { module ->

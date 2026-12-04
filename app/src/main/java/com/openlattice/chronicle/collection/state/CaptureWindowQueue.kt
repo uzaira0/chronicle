@@ -307,6 +307,26 @@ internal fun releaseClockHolds(db: ChronicleDb, windows: QueueCaptureWindows) {
     }
 }
 
+/**
+ * Under the research stop, when the server names a new release: every row of this enrollment it refused by name
+ * ([reasonPrefix]) returns to its queue with its own row id, exact archived values and original authorization, unless a
+ * capture window now holds it. The upload sends it once more; a refusal under the new release quarantines it again.
+ */
+internal fun releaseRefusedRows(db: ChronicleDb, windows: QueueCaptureWindows, reasonPrefix: String, keptAside: List<String>) {
+    val owner = db.uploadServerDao().getConfiguredServer() ?: return
+    val holds = db.localDataQuarantineDao()
+    val columns = mutableMapOf<UploadQueueTable, List<TableColumn>>()
+    var after = ""
+    while (true) {
+        val ids = holds.heldIdsWithReasonPrefix(reasonPrefix, owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
+            "${owner.id}:${owner.createdAt}:", after, RELEASE_PAGE)
+        ids.forEach { id ->
+            holds.byId(id)?.takeIf { held -> keptAside.none(held.reason::startsWith) }?.let { release(db, windows, it, columns) }
+        }
+        after = ids.lastOrNull() ?: return
+    }
+}
+
 /** [required]: NOT NULL with no default, so a sample archived without it cannot return to its queue. */
 private class TableColumn(val name: String, val type: String, val notNull: Boolean, val required: Boolean)
 

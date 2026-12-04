@@ -17,18 +17,29 @@ internal const val MAX_SENSOR_VALUES_JSON_CHARS = 512
  * delegate's corrupt-sample skip path.
  */
 internal fun SensorSampleEntry.toAndroidSensorSample(): AndroidSensorSample {
+    val values = parseSensorValues(valuesJson)
     return AndroidSensorSample(
         id = UUID.fromString(id),
         sensor = AndroidSensorType.valueOf(sensorType),
         timestamp = OffsetDateTime.parse(timestamp),
         timezone = timezone,
-        x = x,
-        y = y,
-        z = z,
-        w = w,
+        x = exactAxis(x, values, 0),
+        y = exactAxis(y, values, 1),
+        z = exactAxis(z, values, 2),
+        w = exactAxis(w, values, 3),
         accuracy = accuracy,
-        values = parseSensorValues(valuesJson),
+        values = values,
     )
+}
+
+/**
+ * An axis column holds the reading's value at [index], but SQLite keeps a REAL `-0.0` as integer 0 and returns `+0.0`.
+ * The values text keeps the reading exactly, so the axis is taken from it when it is the same number.
+ */
+private fun exactAxis(column: Float?, values: List<Float>, index: Int): Float? {
+    val stored = column ?: return null
+    val exact = values.getOrNull(index) ?: return stored
+    return if (exact.toDouble() == stored.toDouble()) exact else stored
 }
 
 internal fun parseSensorValues(valuesJson: String?): List<Float> {

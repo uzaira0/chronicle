@@ -95,6 +95,13 @@ interface LocalDataQuarantineDao {
     fun heldIds(reason: String, study: String, participant: String, device: String, sourcePrefix: String, after: String,
                 limit: Int): List<String>
 
+    /** As [heldIds], for every reason that starts with [reasonPrefix] (a server refusal carries its code after it). */
+    @Query("SELECT id FROM local_data_quarantine WHERE substr(reason, 1, length(:reasonPrefix)) = :reasonPrefix " +
+        "AND studyId=:study AND participantId=:participant AND randomDeviceId=:device " +
+        "AND substr(sourceId, 1, length(:sourcePrefix)) = :sourcePrefix AND id > :after ORDER BY id LIMIT :limit")
+    fun heldIdsWithReasonPrefix(reasonPrefix: String, study: String, participant: String, device: String, sourcePrefix: String,
+                                after: String, limit: Int): List<String>
+
     @Query("SELECT * FROM local_data_quarantine WHERE id=:id")
     fun byId(id: String): LocalDataQuarantineEntity?
 

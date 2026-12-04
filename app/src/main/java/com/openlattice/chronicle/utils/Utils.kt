@@ -19,6 +19,7 @@ import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.security.ResponseSizeLimitInterceptor
 import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
+import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.notifications.UNLOCK_MONITORING_CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.NotificationDetails
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
@@ -243,6 +244,10 @@ object Utils {
                         .header("Accept-Language", Locale.getDefault().toLanguageTag())
                         .build()
                 )
+            }
+            // The server's release, which decides when rows it refused by name are sent again.
+            .addInterceptor { chain ->
+                chain.proceed(chain.request()).also { ServerRelease.observe(trustedBaseUrl, it.header(ServerRelease.HEADER)) }
             }
             // Any host can be enrolled from a QR code, so a hostile or broken server must not
             // be able to exhaust memory with one response. The largest real response (study

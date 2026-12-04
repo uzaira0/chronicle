@@ -27,6 +27,7 @@ import com.openlattice.chronicle.security.CallDeadline
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.notifications.REMINDER_SCHEDULE_LOCK
 import com.openlattice.chronicle.services.notifications.cancelReminderByRequestCode
+import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.isExpectedProvisionalEnrollmentServer
@@ -432,7 +433,8 @@ object ResearchPersistenceGate {
      * nothing was applied.
      */
     fun applyParticipationStatus(context: Context, expected: UploadServerEntity, responseGeneration: Long,
-                                 status: ParticipationStatus, windows: List<CaptureWindow>, hardStop: HardStop? = null): Boolean {
+                                 status: ParticipationStatus, windows: List<CaptureWindow>, hardStop: HardStop? = null,
+                                 serverRelease: String? = null): Boolean {
         var applied = false
         var wasHardStopped = false
         // Flush samples accepted before a stop while their enrollment is still active.
@@ -448,6 +450,9 @@ object ResearchPersistenceGate {
             applyPublishedWindows(context, fence, windows, hardStop)
             // The poll just measured the server's clock: an acceptance timed only on this phone gets its server time.
             fence.resolveConsentBoundaries()
+            // A server release this enrollment has not seen gets one more look at the rows the last one refused.
+            if (serverRelease != null) ServerRelease.resendRefusedRows(context, ChronicleDb.getInstance(context),
+                fence.queuedCaptureWindows(), expected, serverRelease)
             settings.setParticipationStatus(status)
             if (status != ParticipationStatus.ENROLLED) {
                 synchronized(REMINDER_SCHEDULE_LOCK) {
