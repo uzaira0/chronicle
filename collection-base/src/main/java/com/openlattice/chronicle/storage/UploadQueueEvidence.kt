@@ -106,6 +106,12 @@ internal val DECISION_SEQ_MIGRATION = object : Migration(1, 2) {
     private fun rebuild(db: SupportSQLiteDatabase, table: String, columns: String, kept: String) {
         db.execSQL("CREATE TABLE `${table}_new` ($columns)")
         db.execSQL("INSERT INTO `${table}_new` ($kept) SELECT $kept FROM `$table`")
+        // Empty the source in bounded statements so DROP cannot journal the whole table in memory.
+        db.compileStatement("DELETE FROM `$table` WHERE rowid IN (SELECT rowid FROM `$table` LIMIT 1000)").use { statement ->
+            do {
+                val deleted = statement.executeUpdateDelete()
+            } while (deleted > 0)
+        }
         db.execSQL("DROP TABLE `$table`")
         db.execSQL("ALTER TABLE `${table}_new` RENAME TO `$table`")
     }

@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.almworks.sqlite4java.SQLite
 import java.util.concurrent.CompletableFuture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -17,12 +18,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLegacyCursorWindow
+import org.robolectric.shadows.ShadowLegacySQLiteConnection
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
 class ChronicleDbMigrationTest {
     @get:Rule val migrations = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), ChronicleDb::class.java)
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val largeQueueRows = 100_000
+    private val version1Payload = ByteArray(256) { it.toByte() }
 
     @Test fun aPendingVersion4RowRetainsItsBytesAndHasNoInventedServerTime() {
         val name = "queued-clock-upgrade"
@@ -40,6 +46,94 @@ class ChronicleDbMigrationTest {
                     room.uploadQueueEvidenceDao().get("USAGE", listOf("123:9")).single())
             }.get()
         } finally { room.close() }
+    }
+
+    @Test fun aLargeVersion1QueueKeepsEveryPayloadByteAndEvidenceValue() {
+        val name = "large-version-1"
+        migrations.createDatabase(name, 1).use { db ->
+            seedVersion1Queue(db, largeQueueRows, version1Payload)
+        }
+        migrations.runMigrationsAndValidate(name, ChronicleDb.VERSION, true, *ChronicleDb.ALL_MIGRATIONS.toTypedArray()).use { db ->
+            db.query("SELECT q.writeTimestamp,q.id,q.data,e.settingsVersion,e.decisionSeq FROM dataQueue q " +
+                "JOIN upload_queue_evidence e ON e.payloadType='USAGE' AND e.rowId=q.writeTimestamp || ':' || q.id " +
+                "ORDER BY q.writeTimestamp").use { cursor ->
+                repeat(largeQueueRows) { index ->
+                    assertTrue(cursor.moveToNext())
+                    assertEquals(index.toLong(), cursor.getLong(0))
+                    assertEquals(index.toLong(), cursor.getLong(1))
+                    assertTrue(version1Payload.contentEquals(cursor.getBlob(2)))
+                    assertEquals(index % 17, cursor.getInt(3))
+                    assertTrue(cursor.isNull(4))
+                }
+                assertTrue(!cursor.moveToNext())
+            }
+            assertEquals(largeQueueRows, count(db, "upload_queue_evidence"))
+        }
+    }
+
+    @Implements(className = "android.database.sqlite.SQLiteConnection", isInAndroidSdk = false)
+    class MemoryTrackedSQLiteConnection : ShadowLegacySQLiteConnection()
+
+    @Test @Config(shadows = [MemoryTrackedSQLiteConnection::class, ShadowLegacyCursorWindow::class])
+    fun aLargeVersion1RebuildBoundsItsInMemoryStatementJournal() {
+        migrations.createDatabase("version-1-memory", 1).use { db ->
+            // Keep one connection so the SQLCipher defaults below apply to the measured migration connection.
+            db.disableWriteAheadLogging()
+            db.query("SELECT sqlite_version()").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("the measured allocator must back this database", SQLite.getSQLiteVersion(), cursor.getString(0))
+            }
+            db.execSQL("PRAGMA cache_size=-2048")
+            db.execSQL("PRAGMA temp_store=MEMORY")
+            db.query("PRAGMA secure_delete=ON").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+            }
+            db.query("PRAGMA journal_mode=WAL").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("wal", cursor.getString(0))
+            }
+            seedVersion1Queue(db, largeQueueRows, version1Payload)
+            val before = SQLite.getMemoryUsed()
+            assertTrue("the native SQLite memory counter is active", before > 0)
+            SQLite.getMemoryHighwater(true)
+            db.beginTransaction()
+            try {
+                db.query("PRAGMA temp_store").use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("the migration connection must keep its statement journal in memory", 2, cursor.getInt(0))
+                }
+                ChronicleDb.ALL_MIGRATIONS.first().migrate(db)
+                val growth = SQLite.getMemoryHighwater(false) - before
+                println("migration-memory: before=$before, growth=$growth")
+                assertTrue("the rebuild must not retain a statement journal proportional to the old table ($growth bytes extra)",
+                    growth < 4 * 1024 * 1024)
+            } finally { db.endTransaction() }
+            // A process lost before the outer upgrade commits must still have the complete version-1 evidence.
+            assertEquals(largeQueueRows, count(db, "upload_queue_evidence"))
+            db.query("SELECT heldVersion FROM upload_queue_evidence LIMIT 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(!cursor.isNull(0))
+            }
+        }
+    }
+
+    private fun seedVersion1Queue(db: SupportSQLiteDatabase, rows: Int, payload: ByteArray) {
+        db.beginTransaction()
+        try {
+            db.compileStatement("INSERT INTO dataQueue (writeTimestamp,id,data) VALUES (?,?,?)").use { queue ->
+                db.compileStatement("INSERT INTO upload_queue_evidence (payloadType,rowId,settingsVersion,heldVersion) " +
+                    "VALUES ('USAGE',?,?,99)").use { evidence ->
+                    repeat(rows) { index ->
+                        queue.bindLong(1, index.toLong()); queue.bindLong(2, index.toLong()); queue.bindBlob(3, payload)
+                        queue.executeInsert()
+                        evidence.bindString(1, "$index:$index"); evidence.bindLong(2, (index % 17).toLong())
+                        evidence.executeInsert()
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     /** Every exported version from the reset release on upgrades to the current schema and keeps queued rows. */
