@@ -1,7 +1,9 @@
 package com.openlattice.chronicle.ui
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -17,6 +19,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.SavedStateHandle
@@ -26,12 +29,14 @@ import androidx.lifecycle.viewModelScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.openlattice.chronicle.BuildConfig
+import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
 import com.openlattice.chronicle.collection.HealthConnectRecordType
+import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.CollectionCapability
@@ -110,17 +115,25 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
     private var collectionPauseMessage: String? = null
     private var capabilityEnvironment: CapabilityEnvironment? = null
 
+    /** MainActivity's startup order asked for the request flow; it runs once this screen has read the access status. */
+    private var startupAccessRequestPending = false
+
+    /** A pending access flow, disclosure or native permission request blocks the next startup question. */
+    internal val startupAccessRequestOpen: Boolean
+        get() = startupAccessRequestPending || moduleReview.permissionRequestInFlight || moduleReview.permissionFollowUpPending ||
+            parentFragmentManager.findFragmentByTag(CollectionAccessDisclosureDialog.TAG) != null
+
+    internal fun requestMissingAccessAtStartup() {
+        startupAccessRequestPending = true
+    }
+
     // Runtime (dangerous) permission request — e.g. ACTIVITY_RECOGNITION, needed by the
     // activity_recognition / sleep modules and the step-counter / significant-motion sensors. The
     // result is not gated; the refresh loop re-reads grants and updates the affordance. If a Health
     // Connect grant is also pending, it is launched once this resolves (system shows one screen at a time).
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        if (BuildConfig.HAS_HEALTH_CONNECT && moduleReview.pendingHealthConnectRequest) {
-            launchHealthConnect()
-        }
-    }
+    ) { onCollectionPermissionResult() }
 
     // Health Connect grant flow (health_connect module). NOT the normal runtime dialog — this opens
     // Health Connect's own permission screen. The Play compiler folds this branch away, so the
@@ -129,12 +142,13 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         if (BuildConfig.HAS_HEALTH_CONNECT) {
             registerForActivityResult(
                 DistributionRestrictedRuntime.healthPermissionContract(),
-            ) { /* re-bind on resume reflects the new grants; nothing gated */ }
+            ) { onCollectionPermissionResult() }
         } else {
             null
         }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        startupAccessRequestPending = savedInstanceState?.getBoolean(STARTUP_ACCESS_PENDING) ?: startupAccessRequestPending
         moduleReview.completion.observe(viewLifecycleOwner) { completion ->
             if (completion == null) return@observe
             moduleReview.completion.value = null
@@ -145,8 +159,36 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         moduleReview.resumePending(requireContext().applicationContext)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STARTUP_ACCESS_PENDING, startupAccessRequestPending)
+    }
+
     override fun onResume() {
         super.onResume()
+        startRefresh()
+        // FragmentManager also executes transactions while dispatching onResume.
+        view?.post { continuePermissionFollowUp() }
+    }
+
+    private fun onCollectionPermissionResult() {
+        moduleReview.permissionRequestInFlight = false
+        moduleReview.permissionFollowUpPending = true
+        continuePermissionFollowUp()
+    }
+
+    private fun continuePermissionFollowUp() {
+        if (!isResumed || parentFragmentManager.isStateSaved || !moduleReview.permissionFollowUpPending) return
+        moduleReview.permissionFollowUpPending = false
+        startRefresh()
+        if (BuildConfig.HAS_HEALTH_CONNECT && moduleReview.pendingHealthConnectRequest) {
+            launchHealthConnect(continuesStartup = true)
+        } else (activity as? MainActivity)?.askNextAfterNotifications()
+    }
+
+    private fun startRefresh() {
+        refreshJob?.cancel()
+        capabilityEnvironment = null
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
             val environment = withContext(Dispatchers.IO) {
                 CollectionCapabilityResolver.snapshot(requireContext().applicationContext)
@@ -157,6 +199,7 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
                 capabilities = computeCapabilities(snapshot.collectionModules, environment)
                 permissionStatus = activeModulePermissionStatus(snapshot.collectionModules, environment)
                 view?.let { bindAll(it, snapshot) }
+                if (startupAccessRequestPending) runStartupAccessRequest()
                 delay(DASHBOARD_REFRESH_MS)
             }
         }
@@ -289,42 +332,51 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         }
     }
 
-    private fun requestMissingPermissions() {
+    /**
+     * The existing request flow, started by the startup order. Android's permission screens pause MainActivity, whose
+     * resume asks the next question; a request with nothing to show, or a declined disclosure, asks it here.
+     */
+    private fun runStartupAccessRequest() {
+        startupAccessRequestPending = false
+        if (permissionStatus.hasMissing) requestMissingPermissions(continuesStartup = true)
+        else (activity as? MainActivity)?.askNextAfterNotifications()
+    }
+
+    private fun requestMissingPermissions(continuesStartup: Boolean = false) {
+        if (startupAccessRequestOpen) return
+        (activity as? MainActivity)?.onCollectionAccessRequested()
         if (permissionStatus.needUsageAccess) {
-            confirmUsageAccessDisclosure()
+            confirmUsageAccessDisclosure(continuesStartup)
             return
         }
         val runtime = permissionStatus.missingRuntime
         moduleReview.pendingHealthConnectRequest = permissionStatus.needHealthConnect
         when {
-            runtime.isNotEmpty() && permanentlyDeniedRuntime() -> DeviceSettingsNavigator.open(
-                requireContext(), Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.parse("package:${requireContext().packageName}")),
-            )
+            runtime.isNotEmpty() && permanentlyDeniedRuntime() -> {
+                val opened = DeviceSettingsNavigator.open(
+                    requireContext(), Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.parse("package:${requireContext().packageName}")),
+                )
+                if (!opened && continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
+            }
             runtime.isNotEmpty() -> {
                 check(requireContext().getSharedPreferences("runtime_permission_requests", Context.MODE_PRIVATE)
                     .edit().apply { runtime.forEach { putBoolean(it, true) } }.commit())
+                moduleReview.permissionRequestInFlight = true
                 runtimePermissionLauncher.launch(runtime.toTypedArray())
             }
-            moduleReview.pendingHealthConnectRequest -> launchHealthConnect()
+            moduleReview.pendingHealthConnectRequest -> launchHealthConnect(continuesStartup)
+            permissionStatus.needNotificationListener -> openNotificationListenerSettings(continuesStartup)
+            permissionStatus.needAccessibility ->
+                DistributionRestrictedRuntime.showInteractionAccessibilityDisclosure(this, continuesStartup)
+            else -> if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
         }
     }
 
-    private fun confirmUsageAccessDisclosure() {
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.usage_access_disclosure_title)
-            .setMessage(R.string.usage_access_disclosure_body)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.continue_action) { _, _ ->
-                DeviceSettingsNavigator.open(
-                    requireContext(),
-                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
-                )
-            }
-            .show()
-    }
+    private fun confirmUsageAccessDisclosure(continuesStartup: Boolean = false) =
+        CollectionAccessDisclosureDialog.show(this, PermissionKind.USAGE_ACCESS, continuesStartup)
 
-    private fun launchHealthConnect() {
+    private fun launchHealthConnect(continuesStartup: Boolean = false) {
         moduleReview.pendingHealthConnectRequest = false
         if (!BuildConfig.HAS_HEALTH_CONNECT) return
         val configured = runCatching {
@@ -332,6 +384,7 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         }.getOrElse {
             Log.e(TAG, "Health Connect scope is unavailable")
             Toast.makeText(requireContext(), R.string.ds_hc_scope_unavailable, Toast.LENGTH_LONG).show()
+            if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
             return
         }
         if (configured.isEmpty()) {
@@ -340,47 +393,30 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
                 getString(R.string.ds_hc_none_configured),
                 Toast.LENGTH_LONG,
             ).show()
+            if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
             return
         }
-        val recordTypeList = configured
-            .sortedBy { it.ordinal }
-            .joinToString(", ") { getString(CollectionConsentCopy.healthConnectRecordLabel(it)) }
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.health_connect_disclosure_title)
-            .setMessage(getString(R.string.health_connect_disclosure_body, recordTypeList))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.continue_action) { _, _ ->
-                // Health Connect can be uninstalled between the capability check and this tap.
-                runCatching {
-                    healthConnectPermissionLauncher?.launch(
-                        DistributionRestrictedRuntime.healthPermissionsToRequest(requireContext(), configured),
-                    )
-                }.onFailure { error ->
-                    Log.w(TAG, "Unable to open Health Connect permission screen", error)
-                    Toast.makeText(
-                        requireContext(),
-                        getString(R.string.ds_hc_open_failed),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
-            .show()
+        CollectionAccessDisclosureDialog.show(this, PermissionKind.HEALTH_CONNECT, continuesStartup, healthTypes = configured)
     }
 
-    private fun openNotificationListenerSettings() {
+    internal fun openHealthConnectAccess(configured: Set<HealthConnectRecordType>): Boolean {
+        val launcher = healthConnectPermissionLauncher ?: return false
+        // The permission request stays bound to the record types the participant just reviewed.
+        return runCatching {
+            moduleReview.permissionRequestInFlight = true
+            launcher.launch(DistributionRestrictedRuntime.healthPermissionsToRequest(requireContext(), configured))
+            true
+        }.onFailure { error ->
+            moduleReview.permissionRequestInFlight = false
+            Log.w(TAG, "Unable to open Health Connect permission screen", error)
+            Toast.makeText(requireContext(), R.string.ds_hc_open_failed, Toast.LENGTH_LONG).show()
+        }.getOrDefault(false)
+    }
+
+    private fun openNotificationListenerSettings(continuesStartup: Boolean = false) {
         if (!BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) return
-        val disclosure = notificationAccessDisclosure(permissionStatus.notificationAccessModules, requireContext().copyResolver())
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(disclosure.title)
-            .setMessage(disclosure.body)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.continue_action) { _, _ ->
-                DeviceSettingsNavigator.open(
-                    requireContext(),
-                    Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"),
-                )
-            }
-            .show()
+        CollectionAccessDisclosureDialog.show(this, PermissionKind.NOTIFICATION_LISTENER, continuesStartup,
+            notificationModules = permissionStatus.notificationAccessModules)
     }
 
     /**
@@ -843,6 +879,7 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
 
     private companion object {
         private const val TAG = "DataSharingFragment"
+        private const val STARTUP_ACCESS_PENDING = "startup_access_pending"
 
         /**
          * Always-shown non-sensor consent-gated modules, in display order, for the App & Device
@@ -874,6 +911,85 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
             add(CollectionModuleId.CONNECTIVITY_STATE)
             if (BuildConfig.HAS_APP_NETWORK_USAGE) add(CollectionModuleId.APP_NETWORK_USAGE)
             add(CollectionModuleId.DEVICE_SETTINGS)
+        }
+    }
+}
+
+/** The same disclosure survives recreation and blocks the background questions until it is answered. */
+class CollectionAccessDisclosureDialog : DialogFragment() {
+    private var openedSettings = false
+
+    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+        val args = requireArguments()
+        val kind = PermissionKind.valueOf(checkNotNull(args.getString(KIND)))
+        val healthTypes = args.getStringArrayList(HEALTH_TYPES).orEmpty().map(HealthConnectRecordType::valueOf).toSet()
+        val builder = MaterialAlertDialogBuilder(requireContext())
+        when (kind) {
+            PermissionKind.USAGE_ACCESS -> builder.setTitle(R.string.usage_access_disclosure_title)
+                .setMessage(R.string.usage_access_disclosure_body)
+            PermissionKind.NOTIFICATION_LISTENER -> {
+                val modules = args.getStringArrayList(NOTIFICATION_MODULES).orEmpty().mapNotNull(CollectionModuleId::fromIdOrNull)
+                val disclosure = notificationAccessDisclosure(modules, requireContext().copyResolver())
+                builder.setTitle(disclosure.title).setMessage(disclosure.body)
+            }
+            PermissionKind.HEALTH_CONNECT -> {
+                val labels = healthTypes.sortedBy { it.ordinal }
+                    .joinToString(", ") { getString(CollectionConsentCopy.healthConnectRecordLabel(it)) }
+                builder.setTitle(R.string.health_connect_disclosure_title)
+                    .setMessage(getString(R.string.health_connect_disclosure_body, labels))
+            }
+            PermissionKind.ACCESSIBILITY -> builder.setTitle(args.getInt(TITLE)).setMessage(args.getInt(BODY))
+            else -> error("Unsupported access disclosure kind")
+        }
+        return builder.setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.continue_action) { _, _ ->
+                openedSettings = when (kind) {
+                    PermissionKind.USAGE_ACCESS -> DeviceSettingsNavigator.open(requireContext(), Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    PermissionKind.NOTIFICATION_LISTENER -> DeviceSettingsNavigator.open(requireContext(),
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    PermissionKind.HEALTH_CONNECT -> parentFragmentManager.fragments.filterIsInstance<DataSharingFragment>()
+                        .firstOrNull()?.openHealthConnectAccess(healthTypes) == true
+                    PermissionKind.ACCESSIBILITY -> DistributionRestrictedRuntime.openInteractionAccessibilitySettings(requireContext())
+                }
+            }.create()
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        super.onDismiss(dialog)
+        if (!openedSettings && arguments?.getBoolean(CONTINUES_STARTUP) == true) {
+            (activity as? MainActivity)?.askNextAfterNotifications()
+        }
+    }
+
+    companion object {
+        const val TAG = "collectionAccessDisclosure"
+        private const val KIND = "kind"
+        private const val CONTINUES_STARTUP = "continues_startup"
+        private const val NOTIFICATION_MODULES = "notification_modules"
+        private const val HEALTH_TYPES = "health_types"
+        private const val TITLE = "title"
+        private const val BODY = "body"
+
+        internal fun show(
+            fragment: Fragment,
+            kind: PermissionKind,
+            continuesStartup: Boolean = false,
+            notificationModules: Set<CollectionModuleId> = emptySet(),
+            healthTypes: Set<HealthConnectRecordType> = emptySet(),
+            disclosureResources: Pair<Int, Int>? = null,
+        ) {
+            if ((fragment as? DataSharingFragment)?.startupAccessRequestOpen == true ||
+                fragment.parentFragmentManager.findFragmentByTag(TAG) != null) return
+            (fragment.activity as? MainActivity)?.onCollectionAccessRequested()
+            CollectionAccessDisclosureDialog().apply {
+                arguments = Bundle().apply {
+                    putString(KIND, kind.name)
+                    putBoolean(CONTINUES_STARTUP, continuesStartup)
+                    putStringArrayList(NOTIFICATION_MODULES, ArrayList(notificationModules.map { it.id }))
+                    putStringArrayList(HEALTH_TYPES, ArrayList(healthTypes.map { it.name }))
+                    disclosureResources?.let { (title, body) -> putInt(TITLE, title); putInt(BODY, body) }
+                }
+            }.showNow(fragment.parentFragmentManager, TAG)
         }
     }
 }
@@ -1058,6 +1174,12 @@ internal data class CollectionStopState(
 internal data class ModuleReviewCompletion(val accepted: Boolean, val result: Result<Boolean>)
 
 internal class ModuleDisclosureReview(private val savedState: SavedStateHandle) : ViewModel() {
+    var permissionFollowUpPending: Boolean
+        get() = savedState.get<Boolean>(PERMISSION_FOLLOW_UP_PENDING) ?: false
+        set(value) { savedState[PERMISSION_FOLLOW_UP_PENDING] = value }
+    var permissionRequestInFlight: Boolean
+        get() = savedState.get<Boolean>(PERMISSION_REQUEST_IN_FLIGHT) ?: false
+        set(value) { savedState[PERMISSION_REQUEST_IN_FLIGHT] = value }
     var pendingHealthConnectRequest: Boolean
         get() = savedState.get<Boolean>(PENDING_HEALTH_CONNECT) ?: false
         set(value) { savedState[PENDING_HEALTH_CONNECT] = value }
@@ -1116,6 +1238,8 @@ internal class ModuleDisclosureReview(private val savedState: SavedStateHandle) 
     }
 
     private companion object {
+        const val PERMISSION_FOLLOW_UP_PENDING = "permission_follow_up_pending"
+        const val PERMISSION_REQUEST_IN_FLIGHT = "permission_request_in_flight"
         const val PENDING_HEALTH_CONNECT = "pending_health_connect"
         const val PENDING = "module_review_pending"
         const val ACCEPTED = "module_review_accepted"

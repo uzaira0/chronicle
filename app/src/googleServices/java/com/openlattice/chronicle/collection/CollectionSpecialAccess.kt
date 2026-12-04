@@ -9,7 +9,7 @@ internal interface CollectionSpecialAccess {
 
     fun notificationListenerAccessGranted(context: Context): Boolean
 
-    fun openInteractionAccessibilitySettings(context: Context)
+    fun openInteractionAccessibilitySettings(context: Context): Boolean
 
-    fun showInteractionAccessibilityDisclosure(fragment: Fragment)
+    fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean = false)
 }

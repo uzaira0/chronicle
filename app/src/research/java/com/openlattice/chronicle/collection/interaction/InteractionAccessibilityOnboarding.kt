@@ -36,10 +36,10 @@ object InteractionAccessibilityOnboarding {
     }
 
     /** Opens the system Accessibility settings so the participant can enable the service. */
-    fun openAccessibilitySettings(context: Context) {
+    fun openAccessibilitySettings(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        DeviceSettingsNavigator.open(context, intent)
+        return DeviceSettingsNavigator.open(context, intent)
     }
 }

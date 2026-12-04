@@ -67,8 +67,8 @@ internal object DistributionRestrictedRuntime {
     fun openInteractionAccessibilitySettings(context: Context) =
         DistributionSpecialAccess.openInteractionAccessibilitySettings(context)
 
-    fun showInteractionAccessibilityDisclosure(fragment: Fragment) =
-        DistributionSpecialAccess.showInteractionAccessibilityDisclosure(fragment)
+    fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean = false) =
+        DistributionSpecialAccess.showInteractionAccessibilityDisclosure(fragment, continuesStartup)
 
     fun healthConnectAvailable(context: Context): Boolean = ActivityHealthCollectors.healthConnectAvailable(context)
     fun healthConnectGranted(context: Context): Boolean = ActivityHealthCollectors.healthConnectGranted(context)

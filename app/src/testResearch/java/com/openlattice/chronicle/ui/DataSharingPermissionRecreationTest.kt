@@ -36,6 +36,7 @@ import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -50,6 +51,7 @@ import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.SensorBuilder
 import org.robolectric.shadows.ShadowContextImpl
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [HealthConnectPlatformGateTest.GrantedClient::class])
@@ -88,7 +90,28 @@ class DataSharingPermissionRecreationTest {
     @Test fun healthConnectContinuationSurvivesRotation() = permissionContinuation(false)
     @Test fun healthConnectContinuationSurvivesProcessDeath() = permissionContinuation(true)
 
-    private fun permissionContinuation(processDeath: Boolean) {
+    @Test fun aRuntimeGrantRefreshesTheAccessRowsWithoutAnotherResume() {
+        HealthConnectPlatformGateTest.GrantedClient.value = healthConnectTestClient({
+            ModulePermissions.healthConnectReadPermissionsFor(setOf(HealthConnectRecordType.STEPS)) +
+                ModulePermissions.HEALTH_CONNECT_BACKGROUND_READ
+        })
+        val controller = Robolectric.buildActivity(MainActivity::class.java,
+            Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_SELECT_TAB, R.id.nav_data_sharing)).setup()
+        try {
+            awaitDashboardUi { shadowOf(controller.get()).lastRequestedPermission != null }
+            val request = checkNotNull(shadowOf(controller.get()).lastRequestedPermission)
+            grantRuntimeRequest(controller.get(), request)
+            awaitDashboardUi {
+                controller.get().findViewById<ViewGroup>(R.id.mainFragmentContainer).descendants.filterIsInstance<MaterialButton>()
+                    .none { it.contentDescription == context.getString(R.string.ds_grant_access_cd) && it.isShown }
+            }
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun aPermissionResultPendingAtOnStartContinuesOnlyAfterResume() =
+        permissionContinuation(processDeath = true, resultBeforeStart = true)
+
+    private fun permissionContinuation(processDeath: Boolean, resultBeforeStart: Boolean = false) {
         val tap = Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_SELECT_TAB, R.id.nav_data_sharing)
         var controller = Robolectric.buildActivity(MainActivity::class.java, tap).setup()
         try {
@@ -104,26 +127,34 @@ class DataSharingPermissionRecreationTest {
                 val saved = Bundle()
                 controller.pause().saveInstanceState(saved).stop().destroy()
                 controller = Robolectric.buildActivity(MainActivity::class.java, tap)
-                    .create(saved).start().restoreInstanceState(saved).resume().visible()
+                    .create(saved)
+                if (resultBeforeStart) grantRuntimeRequest(controller.get(), request)
+                controller.start().restoreInstanceState(saved).resume().visible()
             } else {
                 controller.recreate()
             }
-            shadowOf(context as Application).grantPermissions(ModulePermissions.ACTIVITY_RECOGNITION)
-            controller.get().activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, Intent()
-                .putExtra(ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSIONS, request.requestedPermissions)
-                .putExtra(ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSION_GRANT_RESULTS,
-                    intArrayOf(PackageManager.PERMISSION_GRANTED)))
+            if (!resultBeforeStart) grantRuntimeRequest(controller.get(), request)
             val dialog = ShadowDialog.getLatestDialog()
             assertNotNull("The granted runtime request must continue to Health Connect", dialog)
             assertEquals(context.getString(R.string.health_connect_disclosure_title),
                 dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle).text)
+            val body = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+            assertTrue(body.contains(context.getString(R.string.hc_record_steps)))
+            assertFalse(body.contains(context.getString(R.string.hc_record_heart_rate)))
             dialog.dismiss()
         } finally { controller.pause().stop().destroy() }
     }
 
+    private fun grantRuntimeRequest(activity: MainActivity, request: ShadowActivity.PermissionsRequest) {
+        request.requestedPermissions.forEach { shadowOf(context as Application).grantPermissions(it) }
+        activity.activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, Intent()
+            .putExtra(ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSIONS, request.requestedPermissions)
+            .putExtra(ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSION_GRANT_RESULTS,
+                IntArray(request.requestedPermissions.size) { PackageManager.PERMISSION_GRANTED }))
+    }
+
     @Test fun permanentlyDeniedRuntimeAccessOpensPackageSettingsWithoutRequestLoop() {
-        context.getSharedPreferences("runtime_permission_requests", Context.MODE_PRIVATE).edit()
-            .putBoolean(ModulePermissions.ACTIVITY_RECOGNITION, true).commit()
+        markRuntimePreviouslyRequested()
         val settings = ComponentName("android", "Settings")
         shadowOf(context.packageManager).addActivityIfNotPresent(settings)
         shadowOf(context.packageManager).addIntentFilterForActivity(settings,
@@ -144,5 +175,27 @@ class DataSharingPermissionRecreationTest {
             assertEquals("package:${context.packageName}", intent?.dataString)
             assertEquals(null, shadowOf(controller.get()).lastRequestedPermission)
         } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun unavailableSettingsAfterPermanentDenialDoesNotStrandTheStartupQuestions() {
+        markRuntimePreviouslyRequested()
+        val app = context as Application
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app).checkActivities(true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            awaitDashboardUi(attempts = 1000) {
+                controller.get().supportFragmentManager.findFragmentByTag("batteryExemption") != null
+            }
+            assertEquals(null, shadowOf(controller.get()).lastRequestedPermission)
+        } finally {
+            shadowOf(app).checkActivities(false)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun markRuntimePreviouslyRequested() {
+        context.getSharedPreferences("runtime_permission_requests", Context.MODE_PRIVATE).edit()
+            .putBoolean(ModulePermissions.ACTIVITY_RECOGNITION, true).commit()
     }
 }

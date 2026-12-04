@@ -113,11 +113,41 @@ class MainActivityColdStartRoutingTest {
     fun pendingDecisionFoundAfterStopOpensDataSharingOnlyAfterRestart() = followUpLookupWaitsForRestart(
         FollowUpLookups.pending, PendingAcknowledgmentSnapshot(setOf(CollectionModuleId.BATTERY_TELEMETRY), "battery:1"))
 
-    /** AND-V01: the same for an accepted module found missing its OS access (Usage Access) after the participant left. */
+    /**
+     * AND-V01: the same for an accepted module found missing its OS access (Usage Access) after the participant left.
+     * The access lookup is part of the startup read, so a resume queues it; the participant leaves before it returns.
+     */
     @Test @Config(shadows = [HeldPendingDecisionLookup::class, HeldAccessLookup::class])
     fun missingAccessFoundAfterStopOpensDataSharingOnlyAfterRestart() {
         FollowUpLookups.pending.result = PendingAcknowledgmentSnapshot(emptySet(), "")
-        followUpLookupWaitsForRestart(FollowUpLookups.access, true)
+        FollowUpLookups.access.result = false
+        AuditStores.install(context, enrolled = true)
+        EnrollmentSettings(context).toggleBatteryOptimizationDialog(false)
+        EnrollmentSettings(context).toggleHibernationExemptionDialog(false)
+        val executor = PausedExecutorService()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val controller = ActivityController.of(MainActivity(dispatcher)).setup()
+        fun drain() {
+            executor.runAll()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        fun shown() = controller.get().supportFragmentManager.findFragmentById(R.id.mainFragmentContainer)
+        try {
+            repeat(20) { drain() }
+            assertTrue(shown() is OverviewFragment)
+            controller.pause().resume()
+            FollowUpLookups.access.result = true
+            controller.pause().saveInstanceState(Bundle()).stop()
+            drain()
+            assertTrue("no transaction while stopped", shown() is OverviewFragment)
+            controller.start().resume()
+            drain()
+            assertTrue(shown() is DataSharingFragment)
+        } finally {
+            controller.pause().stop().destroy()
+            dispatcher.close()
+            FollowUpLookups.reset()
+        }
     }
 
     private fun <T> followUpLookupWaitsForRestart(held: FollowUpLookups.Gate<T>, found: T) {
@@ -138,11 +168,6 @@ class MainActivityColdStartRoutingTest {
                 if (controller.get().supportFragmentManager.findFragmentById(R.id.mainFragmentContainer) == null) drain()
             }
             assertTrue(controller.get().supportFragmentManager.findFragmentById(R.id.mainFragmentContainer) is OverviewFragment)
-            if (held === FollowUpLookups.access) {
-                assertTrue(executor.runNext()) // enrolled services
-                assertTrue(executor.runNext()) // no pending consent; MAIN queues the access lookup
-                shadowOf(Looper.getMainLooper()).idle()
-            }
             assertFalse("target lookup has not run", held.entered)
             controller.pause().saveInstanceState(Bundle()).stop()
             held.result = found

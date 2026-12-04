@@ -159,10 +159,10 @@ class ModulePermissionCoverageTest {
             ParticipantDecision.ACCEPTED, 1L, false, 1)
         val environment = CapabilityEnvironment(
             sdkInt = 36,
-            distribution = DistributionChannel.current(),
+            distribution = DistributionChannel.RESEARCH,
             googleServicesAvailable = true, healthConnectAvailable = false, healthConnectGranted = false,
             usageAccessGranted = true, grantedRuntimePermissions = emptySet(),
-            notificationListenerEnabled = true, accessibilityEnabled = true)
+            notificationListenerEnabled = true, accessibilityEnabled = true, restrictedCollectorsCompiledIn = true)
         val missing = activeModulePermissionStatus(listOf(module), environment)
         assertEquals(listOf("android.permission.ACTIVITY_RECOGNITION"), missing.missingRuntime)
         assertEquals(setOf(CollectionModuleId.SENSOR_STEP_COUNTER), missing.runtimeAccessModules)
@@ -173,6 +173,9 @@ class ModulePermissionCoverageTest {
         val undecided = module.copy(decision = ParticipantDecision.UNDECIDED)
         assertTrue(activeModulePermissionStatus(listOf(undecided), environment)
             .missingRuntime.isEmpty())
+        val excluded = activeModulePermissionStatus(listOf(module), environment.copy(distribution = DistributionChannel.OPEN))
+        assertTrue("Open's registry excludes step-counter collection, so it must not request access", excluded.missingRuntime.isEmpty())
+        assertTrue(excluded.runtimeAccessModules.isEmpty())
     }
 
     @Test

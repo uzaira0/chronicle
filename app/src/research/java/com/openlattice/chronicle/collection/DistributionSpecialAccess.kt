@@ -5,11 +5,12 @@ import androidx.fragment.app.Fragment
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.os.Build
-import androidx.appcompat.app.AlertDialog
 import androidx.core.app.NotificationManagerCompat
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.interaction.InteractionAccessibilityOnboarding
+import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.services.notifications.NotificationListener
+import com.openlattice.chronicle.ui.CollectionAccessDisclosureDialog
 
 internal object DistributionSpecialAccess : CollectionSpecialAccess {
     override fun interactionAccessibilityEnabled(context: Context): Boolean =
@@ -27,14 +28,7 @@ internal object DistributionSpecialAccess : CollectionSpecialAccess {
     override fun openInteractionAccessibilitySettings(context: Context) =
         InteractionAccessibilityOnboarding.openAccessibilitySettings(context)
 
-    override fun showInteractionAccessibilityDisclosure(fragment: Fragment) {
-        AlertDialog.Builder(fragment.requireContext())
-            .setTitle(R.string.accessibility_disclosure_title)
-            .setMessage(R.string.accessibility_disclosure_body)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.continue_action) { _, _ ->
-                openInteractionAccessibilitySettings(fragment.requireContext())
-            }
-            .show()
-    }
+    override fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean) =
+        CollectionAccessDisclosureDialog.show(fragment, PermissionKind.ACCESSIBILITY, continuesStartup,
+            disclosureResources = R.string.accessibility_disclosure_title to R.string.accessibility_disclosure_body)
 }

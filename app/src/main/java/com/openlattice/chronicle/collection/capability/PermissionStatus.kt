@@ -33,7 +33,7 @@ internal fun activeModulePermissionStatus(
     states: List<CollectionModuleState>,
     environment: CapabilityEnvironment,
 ): PermissionStatus {
-    val active = states.filter { it.phase == CollectionModulePhase.ACTIVE }.map { it.moduleId }
+    val active = activePermissionModules(states, environment.distribution, environment.restrictedCollectorsCompiledIn)
     val missingRuntime = ModulePermissions.runtimePermissionsFor(active, environment.sdkInt)
         .filterNot(environment.grantedRuntimePermissions::contains)
     val needUsageAccess = ModulePermissions.needsKind(active, PermissionKind.USAGE_ACCESS) &&
@@ -63,9 +63,19 @@ internal fun activeModulePermissionStatus(
     )
 }
 
+/** Saved consent cannot make a collector excluded from this distribution request Android access. */
+internal fun activePermissionModules(
+    states: Collection<CollectionModuleState>,
+    distribution: DistributionChannel = DistributionChannel.current(),
+    restrictedCollectorsCompiledIn: Boolean = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
+): List<CollectionModuleId> = states.asSequence()
+    .filter { it.phase == CollectionModulePhase.ACTIVE }
+    .map(CollectionModuleState::moduleId)
+    .filter { DistributionModulePolicy.supports(distribution, it, restrictedCollectorsCompiledIn) }
+    .toList()
+
 /** Blocking store + grant read; call off the main thread. True when an ACTIVE module lacks its access. */
 internal fun activeModuleAccessMissing(context: Context): Boolean = activeModulePermissionStatus(
     CollectionLoopStore.of(context).loadAll().values.toList(),
     CollectionCapabilityResolver.snapshot(context),
 ).hasMissing
-

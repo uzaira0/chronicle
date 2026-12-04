@@ -8,7 +8,7 @@ internal object DistributionSpecialAccess : CollectionSpecialAccess {
 
     override fun notificationListenerAccessGranted(context: Context): Boolean = false
 
-    override fun openInteractionAccessibilitySettings(context: Context) = Unit
+    override fun openInteractionAccessibilitySettings(context: Context): Boolean = false
 
-    override fun showInteractionAccessibilityDisclosure(fragment: Fragment) = Unit
+    override fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean) = Unit
 }

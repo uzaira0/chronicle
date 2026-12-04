@@ -29,8 +29,8 @@ internal object DistributionRestrictedRuntime {
     fun unregisterActivityRecognition(context: Context): Unit = Unit
     fun interactionAccessibilityEnabled(context: Context): Boolean = false
     fun notificationListenerAccessGranted(context: Context): Boolean = false
-    fun openInteractionAccessibilitySettings(context: Context): Unit = Unit
-    fun showInteractionAccessibilityDisclosure(fragment: Fragment): Unit = Unit
+    fun openInteractionAccessibilitySettings(context: Context): Boolean = false
+    fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean = false): Unit = Unit
     fun healthConnectAvailable(context: Context): Boolean = false
     fun healthConnectGranted(context: Context): Boolean = false
     fun healthPermissionsToRequest(

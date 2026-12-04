@@ -33,6 +33,7 @@ import com.openlattice.chronicle.collection.capability.activeModuleAccessMissing
 import com.openlattice.chronicle.ui.DataSharingFragment
 import com.openlattice.chronicle.ui.SettingsHomeFragment
 import com.openlattice.chronicle.ui.UploadsFragment
+import com.openlattice.chronicle.ui.CollectionAccessDisclosureDialog
 import com.openlattice.chronicle.ui.openStoreRecovery
 import com.openlattice.chronicle.ui.storageFailureHandler
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
@@ -46,7 +47,8 @@ import kotlinx.coroutines.withContext
 
 private const val FOREGROUND_SYNC_INTERVAL = 60_000L
 private val STARTUP_DIALOG_TAGS =
-    listOf("batteryExemption", "hibernationExemption", "backgroundDataRestricted", "oemBackgroundGuidance", NotificationRationaleDialog.TAG)
+    listOf("batteryExemption", "hibernationExemption", "backgroundDataRestricted", "oemBackgroundGuidance",
+        NotificationRationaleDialog.TAG, CollectionAccessDisclosureDialog.TAG)
 
 class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO) : AppCompatActivity() {
 
@@ -56,7 +58,10 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     private var routingJob: Job? = null
     private var enrolledServicesStarted = false
     private var ackRouteAttempted = false
+    /** Missing Android access is asked once per app open: kept across a rotation, not across a new launch. */
     private var accessRouteAttempted = false
+    /** Read with the startup route, off-main: an accepted, active module lacks its Android access. */
+    private var startupAccessMissing = false
     private var lastForegroundSyncEnqueuedAt = 0L
 
     // Optional, one-time notification ask (Android 13+). Notifications are NOT required to
@@ -68,6 +73,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        accessRouteAttempted = savedInstanceState?.getBoolean(STATE_ACCESS_ROUTE_ATTEMPTED) ?: false
         setContentView(R.layout.activity_main)
 
         lifecycleScope.launch(storageFailureHandler()) {
@@ -90,17 +96,29 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_ACCESS_ROUTE_ATTEMPTED, accessRouteAttempted)
+    }
+
     /** Creation, resume and completed withdrawal share the authoritative off-main Room read. */
     private fun routeFromLocalEnrollment() {
         if (!::enrollmentSettings.isInitialized || isFinishing) return
         routingJob?.cancel()
         routingJob = lifecycleScope.launch(storageFailureHandler()) {
-            val enrolled = try {
+            val (enrolled, accessMissing) = try {
                 withContext(ioDispatcher) {
                     // Unreadable retained acknowledgments need the recovery screen, like an unreadable store.
                     CollectionAckRetryQueue.of(applicationContext).load()
                     // Refresh the cached identity fields as well as Room after withdrawal.
-                    EnrollmentSettings(applicationContext).hasConfiguredEnrollmentOrThrow()
+                    val enrolled = EnrollmentSettings(applicationContext).hasConfiguredEnrollmentOrThrow()
+                    // Read here so the startup questions can ask for it in order, before the background prompts.
+                    enrolled to (enrolled && try {
+                        activeModuleAccessMissing(applicationContext)
+                    } catch (e: Exception) {
+                        Log.w("MainActivity", "Failed to read module access status", e)
+                        false
+                    })
                 }
             } catch (error: LocalStoreRecoveryRequiredException) {
                 // A full disk keeps the appropriate participant screen reachable; the next resume retries the read.
@@ -122,15 +140,16 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
                 throw error
             } catch (error: RuntimeException) {
                 Log.e("MainActivity", "Enrollment read failed", error)
-                false
+                false to false
             }
-            navigateWhenStarted { applyStartupRoute(enrolled) }
+            navigateWhenStarted { applyStartupRoute(enrolled, accessMissing) }
         }
     }
 
     /** Runs inside [navigateWhenStarted]: the route the startup read decided. */
-    private fun applyStartupRoute(enrolled: Boolean) {
+    private fun applyStartupRoute(enrolled: Boolean, accessMissing: Boolean) {
         if (routeToEnrollmentOrWithdrawal(enrolled)) return
+        startupAccessMissing = accessMissing
         // Navigation may already exist without the services: a withdrawal or a full disk set it up first.
         if (!enrolledServicesStarted) {
             enrolledServicesStarted = true
@@ -249,8 +268,8 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
         }.getOrDefault(true)
 
     /** Background data off, or Data Saver on without an exemption. Fails open, like the check above. */
-    private fun isBackgroundDataRestricted(): Boolean =
-        runCatching {
+    private val backgroundDataRestricted: Boolean
+        get() = runCatching {
             val connectivity = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             connectivity.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
         }.getOrDefault(false)
@@ -262,14 +281,22 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
 
     /**
      * Shows the next startup dialog after the routing read confirms enrollment: the one-time notification
-     * question first, then the background-collection prompts. Every resume rechecks local enrollment.
+     * question first, then missing Android access for an accepted module (once per app open, on Data Sharing),
+     * then the background-collection prompts. Every resume rechecks local enrollment.
      */
     private fun showNextExemptionDialog() {
         if (!::enrollmentSettings.isInitialized) return
         // A permission prompt or settings page pauses and resumes this activity; without the tag check each return
         // stacked another copy of a dialog that was still open. One dialog at a time (shown now, so a second call in
         // the same frame sees it); the next one shows after this one is answered.
-        if (STARTUP_DIALOG_TAGS.any { supportFragmentManager.findFragmentByTag(it) != null } || maybeAskNotificationsOnce()) return
+        if (startupDialogOpen || maybeAskNotificationsOnce()) return
+        if (accessStepDue) {
+            onCollectionAccessRequested()
+            selectTab(R.id.nav_data_sharing)
+            // Data Sharing owns the request flow and its Usage Access disclosure; its answer asks the next question.
+            currentDataSharing?.requestMissingAccessAtStartup()
+            return
+        }
         if (!hasIgnoreBatteryOptimization(this) &&
             enrollmentSettings.isBatteryOptimizationDialogEnabled()
         ) {
@@ -282,7 +309,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
             // months without UI opens — the normal state for a passive collection device.
             // One dialog at a time: this chains behind the battery prompt.
             AppHibernationExemptionDialog().showNow(supportFragmentManager, "hibernationExemption")
-        } else if (isBackgroundDataRestricted() && enrollmentSettings.isBackgroundDataDialogEnabled()) {
+        } else if (backgroundDataRestricted && enrollmentSettings.isBackgroundDataDialogEnabled()) {
             BackgroundDataRestrictionDialog().showNow(supportFragmentManager, "backgroundDataRestricted")
         } else if (OemBackgroundGuidance.matches(Build.MANUFACTURER) &&
             enrollmentSettings.isOemGuidanceDialogEnabled()
@@ -290,6 +317,22 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
             OemBackgroundGuidanceDialog().showNow(supportFragmentManager, "oemBackgroundGuidance")
         }
     }
+
+    private val currentDataSharing: DataSharingFragment?
+        get() = supportFragmentManager.findFragmentById(R.id.mainFragmentContainer) as? DataSharingFragment
+
+    internal fun onCollectionAccessRequested() {
+        accessRouteAttempted = true
+    }
+
+    /** Missing Android access was found and not yet asked for in this app open. */
+    private val accessStepDue: Boolean
+        get() = startupAccessMissing && !accessRouteAttempted
+
+    /** A tagged startup dialog, or Data Sharing's startup access request, is waiting for its answer. */
+    private val startupDialogOpen: Boolean
+        get() = STARTUP_DIALOG_TAGS.any { supportFragmentManager.findFragmentByTag(it) != null } ||
+            currentDataSharing?.startupAccessRequestOpen == true
 
     private fun resumeEnrolled() {
         promoteServicesIfNotificationsNowAllowed()
@@ -347,27 +390,9 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
             navigateWhenStarted {
                 if (decisionPending && !ackRouteAttempted) {
                     ackRouteAttempted = true
-                    accessRouteAttempted = true // Data Sharing also shows the missing-access rows.
                     // A module is awaiting a per-module decision — land the participant on the Data
                     // Sharing tab to review it. No bulk "I agree": each module is decided individually
                     // there (the old all-at-once acknowledgment screen is retired).
-                    selectTab(R.id.nav_data_sharing)
-                }
-            }
-            if (decisionPending || accessRouteAttempted) return@launch
-            val accessMissing = withContext(ioDispatcher) {
-                try {
-                    activeModuleAccessMissing(applicationContext)
-                } catch (e: Exception) {
-                    Log.w("MainActivity", "Failed to read module access status", e)
-                    false
-                }
-            }
-            navigateWhenStarted {
-                if (accessMissing && !accessRouteAttempted) {
-                    accessRouteAttempted = true
-                    // An accepted module is inert until its OS access (e.g. Usage Access, which
-                    // enrollment defers to Data Sharing) is granted — land there so it is requested.
                     selectTab(R.id.nav_data_sharing)
                 }
             }
@@ -400,9 +425,9 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     }
 
     /**
-     * The notification question was answered (Android's dialog returned) or dismissed: continue with the
-     * background-access dialogs. Posted so the question's own removal runs first; a later resume asks instead
-     * when the activity is not in front.
+     * A startup question was answered: the notification question (Android's dialog returned, or it was dismissed) or
+     * Data Sharing's missing-access request. Continue with the next one. Posted so the question's own removal runs
+     * first; a later resume asks instead when the activity is not in front.
      */
     internal fun askNextAfterNotifications() {
         window.decorView.post {
@@ -415,5 +440,6 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     companion object {
         /** Intent extra: a bottom-nav item id to switch to on launch (e.g. from a notification). */
         const val EXTRA_SELECT_TAB = "extra_select_tab"
+        private const val STATE_ACCESS_ROUTE_ATTEMPTED = "access_route_attempted"
     }
 }
