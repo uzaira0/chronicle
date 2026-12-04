@@ -632,6 +632,8 @@ class CollectionLoopCoordinator(context: Context) {
                 result.deactivated.mapNotNull { SensorCollectionModules.sensorTypeOf(it)?.name }.toSet())
             // No decision admits history captured before the acceptance, the enrollment review included.
             fence.accepted(result.activated)
+            // Accepting "who is using the device" turns its unlock prompt on; Settings keeps the participant's off switch.
+            if (CollectionModuleId.USER_IDENTIFICATION in result.activated) EnrollmentSettings(appContext).turnOnUserIdentificationSwitch()
             // The decision, its sequence number and its acknowledgment commit together, so a crash cannot leave the
             // server untold, and every row captured afterwards carries the new sequence (B7).
             val db = ChronicleDb.getInstance(appContext)

@@ -274,6 +274,14 @@ class EnrollmentSettings(private val context: Context) {
     /** The participant's own switch alone; the usage sink applies the study's decision per event time. */
     fun isUserIdentificationSwitchOn(): Boolean = settings.getBoolean(IDENTIFY_USER, false)
 
+    /**
+     * Turns the "who is using this device" prompt on when the participant accepts the module: accepting it is agreeing to
+     * be asked after each unlock. The Settings switch stays the participant's way to turn it off.
+     */
+    fun turnOnUserIdentificationSwitch() = checkLocalStoreWrite(settings.edit().putBoolean(IDENTIFY_USER, true).commit()) {
+        "Failed to persist identify-user preference"
+    }
+
     /** Current study settings and consent authorize the module; the local toggle narrows it. */
     fun isUserIdentificationStudyAuthorized(): Boolean = try {
         configuredStudyModuleEnabled(
