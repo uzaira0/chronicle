@@ -2,8 +2,11 @@ package com.openlattice.chronicle.services.sensors
 
 import android.content.Context
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
@@ -72,10 +75,19 @@ object SensorAvailabilityReporter {
             return true
         }
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val display = defaultDisplay(context)
         // Every modeled sensor type is checked whether or not a sensor module is enabled; one list: what the device has.
-        val availability = AndroidDeviceSensorAvailability(availableSensors = AndroidSensorType.entries.filterTo(mutableSetOf()) {
-            sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(it)) != null
-        })
+        val availability = AndroidDeviceSensorAvailability(
+            availableSensors = AndroidSensorType.entries.filterTo(mutableSetOf()) {
+                sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(it)) != null
+            },
+            screenWidthPixels = display?.widthPixels,
+            screenHeightPixels = display?.heightPixels,
+            screenDensityDpi = display?.densityDpi,
+            displayRotation = display?.rotation,
+            screenXdpi = display?.xdpi,
+            screenYdpi = display?.ydpi,
+        )
 
         val studyApi = UploadWorker.getChronicleStudyApi(
             owner.url
@@ -92,4 +104,28 @@ object SensorAvailabilityReporter {
         return true
     }
 
+    /** The default display's full size, density and pixels per inch, read at one moment in its current rotation. */
+    internal data class DisplayContext(
+        val widthPixels: Int,
+        val heightPixels: Int,
+        val densityDpi: Int,
+        val rotation: Int,
+        val xdpi: Float,
+        val ydpi: Float,
+    )
+
+    /**
+     * The default display as the panel shows it: real metrics, so the pixel size is the whole screen (not the app's window
+     * less system bars). DisplayManager serves the worker's non-visual context, where Context.getDisplay() throws; the
+     * deprecated real-metrics call is the only way there to read that extent, as in InteractionCollectionService.
+     * Null when the device reports no default display, so the report says unknown rather than guessing.
+     */
+    internal fun defaultDisplay(context: Context): DisplayContext? {
+        val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(metrics)
+        return DisplayContext(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi, display.rotation,
+            metrics.xdpi, metrics.ydpi)
+    }
 }

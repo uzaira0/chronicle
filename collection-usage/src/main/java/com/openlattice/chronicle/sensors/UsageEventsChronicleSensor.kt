@@ -39,6 +39,22 @@ internal fun usageInteractionType(eventType: Int): String = when (eventType) {
     // surface through queryEvents; keep them named rather than leaking the raw code.
     USAGE_EVENT_NOTIFICATION_SEEN -> "Notification Seen"
     USAGE_EVENT_NOTIFICATION_INTERRUPTION -> "Notification Interruption"
+    // The remaining hidden types, spelled as the preprocessing app's interaction normalizer names them
+    // (chronicle_chrono_kernel_wasm normalize_interaction_type), so its output is unchanged.
+    3 -> "End of Day"
+    4 -> "Continue Previous Day"
+    6 -> "System Interaction"
+    9 -> "Chooser Action"
+    13 -> "Slice Pinned Priv"
+    14 -> "Slice Pinned App"
+    21 -> "Continuing Foreground Service"
+    22 -> "Rollover Foreground Service"
+    24 -> "Activity Destroyed"
+    25 -> "Flush to Disk"
+    28 -> "User Unlocked"
+    29 -> "User Stopped"
+    30 -> "Locus ID Set"
+    31 -> "App Component Used"
     else -> "Unknown importance: $eventType"
 }
 

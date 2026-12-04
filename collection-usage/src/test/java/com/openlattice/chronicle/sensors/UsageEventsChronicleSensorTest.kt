@@ -22,4 +22,21 @@ class UsageEventsChronicleSensorTest {
         assertEquals("Notification Interruption", usageInteractionType(USAGE_EVENT_NOTIFICATION_INTERRUPTION))
         assertEquals("Unknown importance: 99", usageInteractionType(99))
     }
+
+    /**
+     * Each hidden type through APP_COMPONENT_USED (31) uploads under the name the preprocessing app's normalizer gives
+     * its old "Unknown importance: N" spelling, so the pipeline's output does not change.
+     */
+    @Test
+    fun hiddenEventTypesUploadUnderThePreprocessingAppsNames() {
+        val expected = mapOf(
+            3 to "End of Day", 4 to "Continue Previous Day", 6 to "System Interaction", 9 to "Chooser Action",
+            13 to "Slice Pinned Priv", 14 to "Slice Pinned App", 21 to "Continuing Foreground Service",
+            22 to "Rollover Foreground Service", 24 to "Activity Destroyed", 25 to "Flush to Disk",
+            28 to "User Unlocked", 29 to "User Stopped", 30 to "Locus ID Set", 31 to "App Component Used",
+        )
+        expected.forEach { (type, label) -> assertEquals("type $type", label, usageInteractionType(type)) }
+        assertEquals("every type through 31 but None is named", emptyList<Int>(),
+            (1..31).filter { usageInteractionType(it).startsWith("Unknown importance:") })
+    }
 }

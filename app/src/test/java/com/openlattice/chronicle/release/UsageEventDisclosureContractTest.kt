@@ -53,7 +53,9 @@ class UsageEventDisclosureContractTest {
             .filterIsInstance<ExtractedUsageEvent>().map { it.interactionType }
         assertEquals("the sensor uploads every event type", types.count(), uploaded.size)
         val names = uploaded.filterNot { it == "None" || it.startsWith("Unknown importance:") }.distinct()
-        assertTrue(names.containsAll(listOf("Notification Seen", "Standby Bucket Changed", "Foreground Service Start")))
+        assertTrue(names.containsAll(listOf("Notification Seen", "Standby Bucket Changed", "Foreground Service Start",
+            "Activity Destroyed", "User Unlocked", "App Component Used")))
+        assertEquals("only None is left unnamed", listOf("None"), uploaded.filter { it == "None" || it.startsWith("Unknown importance:") })
         val disclosures = mapOf(
             "privacy policy" to app.getString(R.string.platform_privacy_policy_full),
             "data safety" to checkNotNull(javaClass.getResourceAsStream("/data-safety.md")).bufferedReader().use { it.readText() },
@@ -111,6 +113,12 @@ class UsageEventDisclosureContractTest {
             "Shortcut Invocation" to 4, "User Interaction" to 4, "Configuration Change" to 4,
             "Foreground Service Start" to 4, "Foreground Service Stop" to 4,
             "Standby Bucket Changed" to 5,
+            // Hidden types, named since 2026-12-02 as the preprocessing app names them.
+            "Activity Destroyed" to 0, "User Unlocked" to 1, "User Stopped" to 2,
+            "System Interaction" to 4, "Chooser Action" to 4,
+            "Continuing Foreground Service" to 4, "Rollover Foreground Service" to 4,
+            "End of Day" to 5, "Continue Previous Day" to 5, "Slice Pinned Priv" to 5, "Slice Pinned App" to 5,
+            "Flush to Disk" to 5, "Locus ID Set" to 5, "App Component Used" to 5,
         )
     }
 
