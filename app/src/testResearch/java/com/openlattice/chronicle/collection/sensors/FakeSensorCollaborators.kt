@@ -66,7 +66,7 @@ class FakeSensorGateway : SensorGateway {
         return true
     }
 
-    override fun registerPersistentSensor(sensorType: AndroidSensorType): Boolean {
+    override fun registerPersistentSensor(sensorType: AndroidSensorType, studyRateHz: Int): Boolean {
         persistentRegistrationAttempts.add(sensorType)
         if (sensorType !in availableOnDevice) return false
         val failuresRemaining = persistentRegistrationFailuresRemaining[sensorType] ?: 0

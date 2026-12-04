@@ -11,18 +11,22 @@ import android.hardware.TriggerEvent
 import android.hardware.TriggerEventListener
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
+import com.openlattice.chronicle.generated.CollectionDefaultValues
 import com.openlattice.chronicle.sensors.SensorTypeMapping
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * The single seam over the Android sensor/battery/power-save runtime (refactor plan §9.1
@@ -110,9 +114,13 @@ public interface SensorGateway {
      * almost every event if duty-cycled. The gateway routes one-shot trigger sensors
      * (`SensorTypeMapping.isTriggerSensor`) through `requestTriggerSensor` and the rest
      * through a persistent `registerListener`. Returns `true` if the sensor exists on this
-     * device and was armed, `false` if it is unavailable.
+     * device and was armed, `false` if it is unavailable. An on-change sensor's readings are stored by
+     * [OnChangeStoragePolicy] at the study's [studyRateHz] for it.
      */
-    public fun registerPersistentSensor(sensorType: AndroidSensorType): Boolean
+    public fun registerPersistentSensor(
+        sensorType: AndroidSensorType,
+        studyRateHz: Int = CollectionDefaultValues.SENSOR_RATE_HZ,
+    ): Boolean
 
     /**
      * Unregisters only the **continuous** (duty-cycled) listeners, leaving persistent
@@ -156,6 +164,7 @@ public class AndroidSensorGateway(
 
     private val appContext = context.applicationContext
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
      * Builds a [SensorEventListener] that forwards each event to the sink as a sample. The first
@@ -168,11 +177,20 @@ public class AndroidSensorGateway(
         throttleContinuous: Boolean,
         origin: CollectionPersistenceGuard,
         notBeforeNanos: Long = Long.MIN_VALUE,
-    ) = object : SensorEventListener {
+        onChange: OnChangeSampleFilter? = null,
+    ) = object : SensorEventListener, HeldReadings {
         private var replayFloor = notBeforeNanos
+        private var sensorType: AndroidSensorType? = null
+        // Stores a held change when its slot opens; runs on the main thread, where Android delivers these events.
+        private val storeHeld = Runnable {
+            val type = sensorType ?: return@Runnable
+            onChange?.flushDue(SystemClock.elapsedRealtimeNanos())?.let { capture(type, it) }
+            scheduleHeld()
+        }
 
         override fun onSensorChanged(event: SensorEvent) {
             val sensorType = SensorTypeMapping.fromAndroidType(event.sensor.type) ?: return
+            this.sensorType = sensorType
             if (throttleContinuous) {
                 continuousRawCallbacks.merge(sensorType, 1L, Long::plus)
                 if (shouldDropContinuous(sensorType, event.timestamp)) return
@@ -181,18 +199,32 @@ public class AndroidSensorGateway(
             if (!origin.isCurrent()) return
             val timestamp = maxOf(event.timestamp, replayFloor)
             replayFloor = Long.MIN_VALUE
-            listener.onCapturedSample(
-                sensorType,
-                event.values.copyOf(),
-                event.accuracy,
-                wallClockTimestamp(timestamp),
-                origin,
-                timestamp,
-            )
+            val reading = OnChangeSampleFilter.Reading(event.values.copyOf(), event.accuracy, timestamp)
+            if (onChange == null) return capture(sensorType, reading)
+            onChange.offer(reading).forEach { capture(sensorType, it) }
+            scheduleHeld()
+        }
+
+        private fun capture(sensorType: AndroidSensorType, reading: OnChangeSampleFilter.Reading) {
+            if (!origin.isCurrent()) return
+            listener.onCapturedSample(sensorType, reading.values, reading.accuracy,
+                wallClockTimestamp(reading.elapsedNanos), origin, reading.elapsedNanos)
+        }
+
+        private fun scheduleHeld() {
+            mainHandler.removeCallbacks(storeHeld)
+            val slot = onChange?.heldUntilNanos() ?: return
+            mainHandler.postDelayed(storeHeld,
+                TimeUnit.NANOSECONDS.toMillis(slot - SystemClock.elapsedRealtimeNanos()).coerceAtLeast(0L) + 1)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+        override fun cancelHeld() = mainHandler.removeCallbacks(storeHeld)
     }
+
+    /** A listener that may hold an on-change reading for a later slot; unregistering drops the timer. */
+    private interface HeldReadings { fun cancelHeld() }
 
     // Two distinct listeners so the duty cycle can tear down the continuous (streaming)
     // sensors at the end of each active phase while the persistent (on-change) sensors stay
@@ -254,13 +286,14 @@ public class AndroidSensorGateway(
         true
     }
 
-    override fun registerPersistentSensor(sensorType: AndroidSensorType): Boolean = registerIfPermitted(sensorType) {
-        if (SensorTypeMapping.isTriggerSensor(sensorType)) {
-            registerTriggerSensor(sensorType)
-        } else {
-            registerOnChangeSensor(sensorType)
+    override fun registerPersistentSensor(sensorType: AndroidSensorType, studyRateHz: Int): Boolean =
+        registerIfPermitted(sensorType) {
+            if (SensorTypeMapping.isTriggerSensor(sensorType)) {
+                registerTriggerSensor(sensorType)
+            } else {
+                registerOnChangeSensor(sensorType, studyRateHz)
+            }
         }
-    }
 
     private fun registerIfPermitted(sensorType: AndroidSensorType, register: () -> Boolean): Boolean {
         val required = ModulePermissions.runtimePermissionsFor(
@@ -278,19 +311,28 @@ public class AndroidSensorGateway(
      * On-change / special-trigger sensors (e.g. tiltDetector, light, proximity, screen
      * orientation, the Samsung vendor sensors): registered with the persistent listener and
      * left armed across duty-cycle idle windows. The reporting rate is hardware-driven (on
-     * change), so [SensorManager.SENSOR_DELAY_NORMAL] is advisory.
+     * change), so [SensorManager.SENSOR_DELAY_NORMAL] is advisory and devices deliver repeats far
+     * faster than the value changes; [OnChangeStoragePolicy] decides which readings are stored.
      */
-    private fun registerOnChangeSensor(sensorType: AndroidSensorType): Boolean {
+    private fun registerOnChangeSensor(sensorType: AndroidSensorType, studyRateHz: Int): Boolean {
         val androidType = SensorTypeMapping.toAndroidType(sensorType)
         val sensor = sensorManager.getDefaultSensor(androidType) ?: return false
         val origin = captureAdmission(sensorType)
         if (!origin.isCurrent()) return false
-        val registeredListener = sampleListener(throttleContinuous = false, origin, SystemClock.elapsedRealtimeNanos())
+        val onChange = OnChangeStoragePolicy.maxRateHz(sensorType, studyRateHz)?.let {
+            OnChangeSampleFilter(TimeUnit.SECONDS.toNanos(1) / it)
+        }
+        val registeredListener = sampleListener(throttleContinuous = false, origin, SystemClock.elapsedRealtimeNanos(), onChange)
         if (!sensorManager.registerListener(registeredListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)) {
             return false
         }
-        persistentListeners.put(sensorType, registeredListener)?.let(sensorManager::unregisterListener)
+        persistentListeners.put(sensorType, registeredListener)?.let(::unregisterPersistentListener)
         return true
+    }
+
+    private fun unregisterPersistentListener(listener: SensorEventListener) {
+        sensorManager.unregisterListener(listener)
+        (listener as? HeldReadings)?.cancelHeld()
     }
 
     /** One-shot trigger sensors (significantMotion): armed via requestTriggerSensor, self-re-arming. */
@@ -348,7 +390,7 @@ public class AndroidSensorGateway(
     }
 
     override fun unregisterPersistentSensor(sensorType: AndroidSensorType) {
-        persistentListeners.remove(sensorType)?.let(sensorManager::unregisterListener)
+        persistentListeners.remove(sensorType)?.let(::unregisterPersistentListener)
         val sensor = sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(sensorType)) ?: return
         val trigger = synchronized(triggerLock) { triggerListeners.remove(sensor) }
         if (trigger != null) sensorManager.cancelTriggerSensor(trigger, sensor)
@@ -358,7 +400,7 @@ public class AndroidSensorGateway(
         continuousSamplingPeriodsNanos.keys.toList().forEach(::logRealizedRate)
         continuousListeners.values.forEach(sensorManager::unregisterListener)
         continuousListeners.clear()
-        persistentListeners.values.forEach(sensorManager::unregisterListener)
+        persistentListeners.values.forEach(::unregisterPersistentListener)
         persistentListeners.clear()
         val triggersToCancel = synchronized(triggerLock) {
             triggerListeners.entries.map { it.key to it.value }.also { triggerListeners.clear() }

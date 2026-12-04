@@ -310,7 +310,7 @@ public class SensorRuntimeController(
         }
         val origin = observationAdmission(sensorType)
         if (!origin.isCurrent()) return@sampleLease
-        if (gateway.registerPersistentSensor(sensorType)) {
+        if (gateway.registerPersistentSensor(sensorType, settings.samplingRateHz(sensorType))) {
             persistentOrigins[sensorType] = origin
             armedPersistent.add(sensorType)
             clearPersistentRetry(sensorType)
