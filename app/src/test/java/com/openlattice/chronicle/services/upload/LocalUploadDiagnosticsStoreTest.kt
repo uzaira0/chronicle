@@ -10,6 +10,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import javax.net.ssl.SSLException
@@ -165,6 +166,21 @@ class LocalUploadDiagnosticsStoreTest {
         assertEquals(offered.single(), retry.first())
         assertEquals(listOf(1, 1), retry.map { it.count })
         assertEquals(2, store.recent(today = LocalDate.parse("2026-08-22")).single().count)
+    }
+
+    /** The daily summary's line carries the time of the day's latest occurrence, which the Uploads screen shows. */
+    @Test
+    fun theDailySummaryCarriesItsLatestOccurrenceTime() {
+        val store = LocalUploadDiagnosticsStore(FakePersistence())
+        val later = OffsetDateTime.parse("2026-08-22T12:30:00Z")
+        store.recordOperationalOnce("late", LocalUploadModuleFamily.USAGE_LIFECYCLE,
+            LocalOperationalIssue.COLLECTION_ACCESS_MISSING, later)
+        store.recordOperationalOnce("early", LocalUploadModuleFamily.USAGE_LIFECYCLE,
+            LocalOperationalIssue.COLLECTION_ACCESS_MISSING, later.minusMinutes(30))
+        val line = store.recent(today = later.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()).single()
+        assertEquals(2, line.count)
+        assertEquals(later, OffsetDateTime.parse(line.lastOccurredAt))
+        assertEquals(2, store.pending().size)
     }
 
     @Test

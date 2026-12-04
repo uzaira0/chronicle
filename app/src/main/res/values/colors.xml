@@ -15,6 +15,9 @@
     <color name="eq_primary_ink">#FFFFFF</color>
     <color name="eq_focus">#5433D6</color>
     <color name="eq_danger">#C0243C</color>
+    <!-- Allowed state on an access button: white on this green is 5.3:1, in either theme. -->
+    <color name="eq_success">#1E7B3A</color>
+    <color name="eq_success_ink">#FFFFFF</color>
     <color name="eq_danger_bg">#FBE3E7</color>
 
     <!-- Ripples: Material buttons/nav use these as-is, so they carry their own alpha

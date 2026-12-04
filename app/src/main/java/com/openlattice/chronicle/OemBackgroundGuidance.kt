@@ -1,6 +1,8 @@
 package com.openlattice.chronicle
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import java.util.Locale
 
 object OemBackgroundGuidance {
@@ -38,8 +40,13 @@ object OemBackgroundGuidance {
             else -> emptyList()
         }
 
-    fun preferredIntents(manufacturer: String, packageName: String, packageLabel: String): List<Intent> =
-        preferredComponents(manufacturer).map { (owner, activity) ->
+    /**
+     * The screens to try, in order: the vendor's own background screens, then Chronicle's App info, which every
+     * device has and where vendors that hide their screen keep battery and background controls. Top-level Settings
+     * is the navigator's last resort, for a device where App info cannot open.
+     */
+    fun preferredIntents(manufacturer: String, packageName: String, packageLabel: String): List<Intent> {
+        val vendorScreens = preferredComponents(manufacturer).map { (owner, activity) ->
             Intent().setClassName(owner, activity).apply {
                 if (owner == "com.miui.powerkeeper") {
                     putExtra("package_name", packageName)
@@ -47,4 +54,6 @@ object OemBackgroundGuidance {
                 }
             }
         }
+        return vendorScreens + Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+    }
 }

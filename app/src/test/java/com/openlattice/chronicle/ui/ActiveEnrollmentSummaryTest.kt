@@ -1,12 +1,21 @@
 package com.openlattice.chronicle.ui
 
 import android.app.Application
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.view.View
 import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ApplicationProvider
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.PlatformPolicyActivity
 import com.openlattice.chronicle.R
@@ -14,7 +23,10 @@ import com.openlattice.chronicle.ServerEnrollmentActivity
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.DistributionChannel
+import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
+import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -22,16 +34,25 @@ import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.storage.ChronicleDb
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
+import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
@@ -86,46 +107,128 @@ class ActiveEnrollmentSummaryTest {
         )
     }
 
+    /** The device-user choice is its own panel, shown only while the participant's Identify device user switch is on. */
     @Test
     fun userIdentificationControlsRequireActiveManifestScopeAndLocalChoice() {
-        listOf(
-            userIdentificationControlState(
-                activeEnrollment = false,
-                studyAuthorized = true,
-                participantEnabled = true,
-            ),
-            userIdentificationControlState(
-                activeEnrollment = true,
-                studyAuthorized = false,
-                participantEnabled = true,
-            ),
-        ).forEach { unavailable ->
-            assertFalse(unavailable.visible)
-            assertFalse(unavailable.switchEnabled)
-            assertFalse(unavailable.targetChoicesEnabled)
+        // (active enrollment, study authorized, participant switch on) -> (switch shown, switch enabled, choice shown)
+        val expected = mapOf(
+            Triple(false, false, false) to UserIdentificationControlState(false, false, false),
+            Triple(false, false, true) to UserIdentificationControlState(false, false, false),
+            Triple(false, true, false) to UserIdentificationControlState(false, false, false),
+            Triple(false, true, true) to UserIdentificationControlState(false, false, false),
+            Triple(true, false, false) to UserIdentificationControlState(false, false, false),
+            Triple(true, false, true) to UserIdentificationControlState(false, false, false),
+            Triple(true, true, false) to UserIdentificationControlState(visible = true, switchEnabled = true, deviceUserChoiceVisible = false),
+            Triple(true, true, true) to UserIdentificationControlState(visible = true, switchEnabled = true, deviceUserChoiceVisible = true),
+        )
+        expected.forEach { (inputs, state) ->
+            assertEquals(inputs.toString(), state, userIdentificationControlState(inputs.first, inputs.second, inputs.third))
+        }
+    }
+
+    /** The state is on the button: a check, the success colour and a spoken "allowed"; it still opens the same screen. */
+    @Test
+    fun anAccessButtonShowsAllowedOnItselfAndStaysUsable() {
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
+        controller.get().setTheme(R.style.AppTheme)
+        controller.setup()
+        try {
+            controller.get().setContentView(R.layout.fragment_settings_home)
+            val button = controller.get().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            var taps = 0
+            button.setOnClickListener { taps++ }
+            val fill = context.getColor(R.color.eq_success)
+            for (allowed in listOf(true, false, true)) {
+                button.showAccessAllowed(allowed)
+                assertEquals(allowed, button.icon != null)
+                assertEquals(allowed, button.isActivated)
+                assertEquals(allowed, button.backgroundTintList?.getColorForState(button.drawableState, 0) == fill)
+                assertEquals(if (allowed) context.getString(R.string.settings_access_allowed_cd, button.text) else null,
+                    button.contentDescription?.toString())
+                assertTrue(button.isEnabled)
+                assertTrue(button.performClick())
+            }
+            assertEquals(3, taps)
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test
+    fun aDeviceUserChoiceCannotDisappearWhenItsSelectedButtonIsTappedAgain() {
+        val fragment = Fragment(R.layout.fragment_settings_home)
+        withHostedFragment(fragment) {
+            val group = fragment.requireView().findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup)
+            val button = group.findViewById<MaterialButton>(R.id.deviceUserParticipant)
+            group.check(button.id)
+            button.performClick()
+            assertEquals(button.id, group.checkedButtonId)
+            assertEquals(context.getColor(R.color.eq_primary),
+                button.backgroundTintList?.getColorForState(button.drawableState, 0))
+        }
+    }
+
+    @Test @Config(sdk = [34])
+    fun openingNotificationSettingsKeepsTheSwitchAtTheActualGrantUntilSettingsChangesIt() {
+        assumeTrue(DistributionModulePolicy.supports(CollectionModuleId.NOTIFICATION_ACTIVITY))
+        AuditStores.install(context, enrolled = true)
+        shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationListenerAccessGranted(
+            ComponentName(context.packageName, "com.openlattice.chronicle.services.notifications.NotificationListener"), true)
+        val fragment = SettingsHomeFragment()
+        withHostedFragment(fragment) {
+            val toggle = fragment.requireView().findViewById<MaterialSwitch>(R.id.notificationAccessSwitch)
+            awaitDashboardUi { toggle.visibility == View.VISIBLE && toggle.isChecked }
+            toggle.performClick()
+            assertTrue("only Android Settings can revoke the grant", toggle.isChecked)
+        }
+    }
+
+    @Test @Config(sdk = [34], shadows = [HeldBatteryExemption::class])
+    fun anOlderRefreshCannotOverwriteTheGrantReadAfterReturningFromSettings() {
+        AuditStores.install(context, enrolled = true)
+        val fragment = SettingsHomeFragment()
+        withHostedFragment(fragment) { controller ->
+            val button = fragment.requireView().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            awaitDashboardUi { button.visibility == View.VISIBLE }
+            assertFalse(button.isActivated)
+            HeldBatteryExemption.holdNextRead()
+            try {
+                controller.pause().resume()
+                awaitDashboardUi(attempts = 1000) { HeldBatteryExemption.entered.count == 0L }
+                val older = fragment.viewLifecycleOwner.lifecycleScope.coroutineContext[Job]!!.children.single()
+                shadowOf(context.getSystemService(PowerManager::class.java))
+                    .setIgnoringBatteryOptimizations(context.packageName, true)
+                controller.pause().resume()
+                awaitDashboardUi { button.isActivated }
+                HeldBatteryExemption.proceed.countDown()
+                awaitDashboardUi { older.isCompleted }
+                assertTrue("the latest resume owns the displayed grant", button.isActivated)
+            } finally { HeldBatteryExemption.proceed.countDown() }
+        }
+    }
+
+    @Implements(PowerManager::class)
+    class HeldBatteryExemption : ShadowPowerManager() {
+        @Implementation
+        override fun isIgnoringBatteryOptimizations(packageName: String): Boolean {
+            val granted = super.isIgnoringBatteryOptimizations(packageName)
+            if (reads.incrementAndGet() == heldRead) {
+                entered.countDown()
+                check(proceed.await(10, TimeUnit.SECONDS))
+            }
+            return granted
         }
 
-        val availableButOff = userIdentificationControlState(
-            activeEnrollment = true,
-            studyAuthorized = true,
-            participantEnabled = false,
-        )
-        assertTrue(availableButOff.visible)
-        assertTrue(availableButOff.switchEnabled)
-        assertFalse(availableButOff.targetChoicesEnabled)
+        companion object {
+            private val reads = AtomicInteger()
+            private var heldRead = -1
+            var entered = CountDownLatch(1)
+            var proceed = CountDownLatch(1)
 
-        assertEquals(
-            UserIdentificationControlState(
-                visible = true,
-                switchEnabled = true,
-                targetChoicesEnabled = true,
-            ),
-            userIdentificationControlState(
-                activeEnrollment = true,
-                studyAuthorized = true,
-                participantEnabled = true,
-            ),
-        )
+            fun holdNextRead() {
+                entered = CountDownLatch(1)
+                proceed = CountDownLatch(1)
+                heldRead = reads.get() + 1
+            }
+        }
     }
 
     @Test
@@ -245,10 +348,34 @@ class ActiveEnrollmentSummaryTest {
         AuditStores.install(context, enrolled = true)
         EnrollmentSettings(context).toggleBatteryOptimizationDialog(false)
         val fragment = SettingsHomeFragment()
+        withHostedFragment(fragment) { controller ->
+            val button = fragment.requireView().findViewById<View>(R.id.batterySettingsButton)
+            awaitDashboardUi { button.visibility == View.VISIBLE }
+            assertFalse("exemption missing: not shown as allowed", button.isActivated)
+            assertTrue(button.performClick())
+            // Granted in Settings: the next resume shows it on the button, which still opens the same screen.
+            shadowOf(context.getSystemService(PowerManager::class.java))
+                .setIgnoringBatteryOptimizations(context.packageName, true)
+            controller.pause().resume()
+            awaitDashboardUi { button.isActivated }
+            assertTrue(button.performClick())
+        }
+    }
+
+    @Test fun batteryExemptionDoesNotVerifyXiaomiAutostart() {
+        org.robolectric.shadows.ShadowBuild.setManufacturer("xiaomi")
+        AuditStores.install(context, enrolled = true)
+        shadowOf(context.getSystemService(PowerManager::class.java))
+            .setIgnoringBatteryOptimizations(context.packageName, true)
+        val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) {
-            awaitDashboardUi { fragment.requireView().findViewById<View>(R.id.batterySettingsButton).visibility == View.VISIBLE }
-            assertTrue(fragment.requireView().findViewById<TextView>(R.id.backgroundAccessStatus).text.contains("missing"))
-            assertTrue(fragment.requireView().findViewById<View>(R.id.batterySettingsButton).performClick())
+            val oem = fragment.requireView().findViewById<MaterialButton>(R.id.oemSettingsButton)
+            val battery = fragment.requireView().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            awaitDashboardUi { battery.isActivated && oem.visibility == View.VISIBLE }
+            assertFalse("Xiaomi autostart is unobservable", oem.isActivated)
+            assertTrue(oem.text.toString().contains("check in settings", ignoreCase = true))
+            assertEquals(null, oem.icon)
+            assertTrue(oem.isEnabled)
         }
     }
 
@@ -266,12 +393,37 @@ class ActiveEnrollmentSummaryTest {
     }
 
     @Test
+    fun unsupportedSavedModulesDoNotRequestAccessInAnApprovedRegistryDistribution() {
+        val states = CollectionModuleId.entries.map {
+            notificationState(it, serverEnabled = true, decision = ParticipantDecision.ACCEPTED)
+        }
+        val environment = CollectionCapabilityResolver.snapshot(context).copy(
+            distribution = DistributionChannel.AMAZON,
+            restrictedCollectorsCompiledIn = true,
+            googleServicesAvailable = true,
+            healthConnectAvailable = true,
+            healthConnectGranted = false,
+            usageAccessGranted = false,
+            grantedRuntimePermissions = emptySet(),
+            notificationListenerEnabled = false,
+            accessibilityEnabled = false,
+        )
+        val status = activeModulePermissionStatus(states, environment)
+        assertTrue(status.needUsageAccess)
+        assertTrue(status.missingRuntime.isEmpty())
+        assertFalse(status.needNotificationListener)
+        assertFalse(status.needAccessibility)
+        assertFalse(status.needHealthConnect)
+    }
+
+    @Test
     fun notificationListenerAccessRequiresAnActiveAcceptedModuleAndNoWithdrawal() {
         val accepted = notificationState(
             serverEnabled = true,
             decision = ParticipantDecision.ACCEPTED,
         )
-        assertTrue(
+        assertEquals(
+            DistributionModulePolicy.supports(accepted.moduleId),
             notificationAccessMayBeRequested(
                 activeEnrollment = true,
                 withdrawalState = WithdrawalState.NONE,
@@ -332,7 +484,8 @@ class ActiveEnrollmentSummaryTest {
             serverEnabled = true,
             decision = ParticipantDecision.ACCEPTED,
         )
-        assertTrue(
+        assertEquals(
+            DistributionModulePolicy.supports(audioOnly.moduleId),
             notificationAccessMayBeRequested(
                 activeEnrollment = true,
                 withdrawalState = WithdrawalState.NONE,
@@ -340,7 +493,7 @@ class ActiveEnrollmentSummaryTest {
             ),
         )
         assertEquals(
-            setOf(CollectionModuleId.AUDIO_CONTENT),
+            if (DistributionModulePolicy.supports(audioOnly.moduleId)) setOf(audioOnly.moduleId) else emptySet(),
             activeNotificationAccessModules(listOf(audioOnly)),
         )
     }

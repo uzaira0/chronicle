@@ -10,6 +10,8 @@ import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
+import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
+import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -46,6 +48,16 @@ internal fun missingAccessFamilies(status: PermissionStatus): Set<LocalUploadMod
         }
     }
 }
+
+/** Denying every grant names the access families still requested by accepted, supported modules. */
+internal fun requiredAccessFamilies(
+    states: List<CollectionModuleState>,
+    environment: CapabilityEnvironment,
+): Set<LocalUploadModuleFamily> = missingAccessFamilies(activeModulePermissionStatus(states, environment.copy(
+    grantedRuntimePermissions = emptySet(),
+    healthConnectGranted = false, usageAccessGranted = false,
+    notificationListenerEnabled = false, accessibilityEnabled = false,
+)))
 
 /**
  * Records one COLLECTION_ACCESS_MISSING diagnostic per family per episode (for example the
@@ -115,12 +127,7 @@ fun recordCollectionAccessLoss(context: Context, sensorStartRefused: Boolean = f
         val sensors = if (CollectionLoopCoordinator(context).anySensorCollects()) setOf(LocalUploadModuleFamily.SENSOR) else emptySet()
         val stoppedSensors = stoppedSensorFamilies(context, sensors, sensorStartRefused)
         val missing = missingAccessFamilies(activeModulePermissionStatus(states, environment)) + stoppedSensors
-        // The same check with every grant denied names every family an active module needs.
-        val required = missingAccessFamilies(activeModulePermissionStatus(states, environment.copy(
-            grantedRuntimePermissions = emptySet(),
-            healthConnectGranted = false, usageAccessGranted = false,
-            notificationListenerEnabled = false, accessibilityEnabled = false,
-        ))) + sensors
+        val required = requiredAccessFamilies(states, environment) + sensors
         if (missing.isNotEmpty()) Log.i(ACCESS_TAG, "Collection access missing: ${missing.map { it.name }}")
         val lost = recordAccessEpisodes(
             LocalUploadDiagnosticsStore.of(context),

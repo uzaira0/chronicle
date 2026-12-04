@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.content.res.AppCompatResources
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -34,6 +35,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.ServerEnrollmentActivity
 import com.openlattice.chronicle.collection.CollectionModuleId
 import com.openlattice.chronicle.collection.capability.DistributionChannel
+import com.openlattice.chronicle.collection.capability.activePermissionModules
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
@@ -63,15 +65,28 @@ import com.openlattice.chronicle.utils.ExternalLinks
 import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "SettingsHomeFragment"
 
-internal fun notificationAccessControlVisible(restrictedResearchPermissions: Boolean): Boolean =
-    restrictedResearchPermissions
+/**
+ * The notification access switch appears only when it can act: to request access for an accepted, active module, or
+ * to turn off access that is granted. A build without the research modules never shows it; it is never shown disabled.
+ */
+internal fun notificationAccessControlShown(buildAllows: Boolean, mayBeRequested: Boolean, granted: Boolean): Boolean =
+    buildAllows && (mayBeRequested || granted)
+
+/** The button opens the same screen either way; allowed adds the success look, a check and a spoken "allowed". */
+internal fun MaterialButton.showAccessAllowed(allowed: Boolean) {
+    isActivated = allowed
+    icon = if (allowed) AppCompatResources.getDrawable(context, R.drawable.ic_check) else null
+    contentDescription = if (allowed) context.getString(R.string.settings_access_allowed_cd, text) else null
+}
 
 class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
+    private var refreshJob: Job? = null
     private var activeStudyPrivacyUrl: String? = null
     private var activeStudyWithdrawalUrl: String? = null
     private var refreshingControls: Boolean = false
@@ -94,12 +109,6 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             listOf(
                 R.id.settingsServerList,
             ).forEach { view.findViewById<View>(it).visibility = View.GONE }
-        }
-
-        if (!notificationAccessControlVisible(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)) {
-            // Notification-listener access belongs only to the excluded research notification/
-            // audio modules. Do not show a dead, high-risk system-permission control in Play.
-            view.findViewById<View>(R.id.notificationAccessSwitch).visibility = View.GONE
         }
         bindControls(view)
     }
@@ -160,10 +169,15 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             openIdentifyUserNotificationSettings()
         }
 
-        if (notificationAccessControlVisible(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)) {
+        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
             view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch)
-                .setOnClickListener {
-                    if (!refreshingControls) confirmNotificationAccess()
+                .setOnClickListener { toggle ->
+                    if (refreshingControls) return@setOnClickListener
+                    val granted = hasNotificationListenerAccess(requireContext())
+                    (toggle as MaterialSwitch).isChecked = granted
+                    // Turning granted access off needs no module and no disclosure: Android's own screen does it.
+                    if (granted) openNotificationListenerSettings()
+                    else confirmNotificationAccess()
                 }
         }
 
@@ -323,6 +337,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     }
 
     private fun refresh(view: View) {
+        refreshJob?.cancel()
         val appContext = requireContext().applicationContext
         // Lock participant controls until the Room-backed active-enrollment proof is read off-main.
         view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).apply {
@@ -331,20 +346,9 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         }
         view.findViewById<TextView>(R.id.identifyUserStatus).visibility = View.GONE
         view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).visibility = View.GONE
-        view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
-            visibility = View.GONE
-            isEnabled = false
-            for (index in 0 until childCount) getChildAt(index).isEnabled = false
-        }
-        view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).apply {
-            visibility = if (notificationAccessControlVisible(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
-            isEnabled = false
-        }
-        viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
+        view.findViewById<View>(R.id.deviceUserPanel).visibility = View.GONE
+        view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).visibility = View.GONE
+        refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
             val state = withContext(Dispatchers.IO) {
                 val settings = EnrollmentSettings(appContext)
                 val activeEnrollment = ResearchPersistenceGate.isActiveEnrollment(appContext)
@@ -371,6 +375,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                     runtimeStartDeferred = UnlockMonitoringRuntimeStatus.isDeferred(appContext),
                     currentUser = settings.getCurrentUser(),
                     snapshot = DashboardDataRepository.load(appContext),
+                    notificationListenerGranted = hasNotificationListenerAccess(appContext),
                 )
             }
             if (this@SettingsHomeFragment.view !== view) return@launch
@@ -420,8 +425,9 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                         userIdentificationRuntime == UserIdentificationRuntimeState.RUNNING_SILENT)
                 ) View.VISIBLE else View.GONE
             val currentUser = state.currentUser
+            view.findViewById<View>(R.id.deviceUserPanel).visibility =
+                if (userIdentificationControls.deviceUserChoiceVisible) View.VISIBLE else View.GONE
             view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
-                visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
                 check(
                     when (DeviceUser.fromStored(currentUser)) {
                         DeviceUser.STUDY_PARTICIPANT -> R.id.deviceUserParticipant
@@ -429,26 +435,19 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                         DeviceUser.NOT_SET, null -> R.id.deviceUserUnset
                     },
                 )
-                isEnabled = userIdentificationControls.targetChoicesEnabled
-                for (index in 0 until childCount) {
-                    getChildAt(index).isEnabled = userIdentificationControls.targetChoicesEnabled
-                }
             }
             view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).apply {
-                visibility = if (notificationAccessControlVisible(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)) {
-                    View.VISIBLE
-                } else {
-                    View.GONE
-                }
-                if (!notificationAccessControlVisible(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)) {
-                    return@apply
-                }
-                isChecked = hasNotificationListenerAccess(requireContext())
-                isEnabled = notificationAccessMayBeRequested(
-                    activeEnrollment = activeEnrollment,
-                    withdrawalState = withdrawalState,
-                    moduleStates = state.snapshot.collectionModules,
+                val shown = notificationAccessControlShown(
+                    buildAllows = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
+                    mayBeRequested = notificationAccessMayBeRequested(
+                        activeEnrollment = activeEnrollment,
+                        withdrawalState = withdrawalState,
+                        moduleStates = state.snapshot.collectionModules,
+                    ),
+                    granted = state.notificationListenerGranted,
                 )
+                visibility = if (shown) View.VISIBLE else View.GONE
+                isChecked = state.notificationListenerGranted
             }
         } finally {
             refreshingControls = false
@@ -498,15 +497,14 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 .setNegativeButton(android.R.string.cancel) { _, _ -> view?.let(::refresh) }
                 .setPositiveButton(R.string.continue_action) { _, _ ->
                     // Consent or enrollment may have changed while the disclosure was open.
-                    withNotificationAccessAllowed {
-                        DeviceSettingsNavigator.open(
-                            requireContext(),
-                            Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"),
-                        )
-                    }
+                    withNotificationAccessAllowed { openNotificationListenerSettings() }
                 }
                 .show()
         }
+    }
+
+    private fun openNotificationListenerSettings() {
+        DeviceSettingsNavigator.open(requireContext(), Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     }
 
     private fun withNotificationAccessAllowed(onAllowed: (Set<CollectionModuleId>) -> Unit) {
@@ -615,15 +613,15 @@ private fun renderPlatformAccess(view: View, access: SettingsAccessState, active
     }
     view.findViewById<View>(R.id.surveyNotificationSettingsButton).visibility =
         if (remindersVisible) View.VISIBLE else View.GONE
-    view.findViewById<View>(R.id.batterySettingsButton).visibility = if (activeEnrollment) View.VISIBLE else View.GONE
-    val oem = activeEnrollment && OemBackgroundGuidance.matches(Build.MANUFACTURER)
-    view.findViewById<View>(R.id.oemSettingsButton).visibility = if (oem) View.VISIBLE else View.GONE
-    view.findViewById<TextView>(R.id.backgroundAccessStatus).apply {
+    view.findViewById<MaterialButton>(R.id.batterySettingsButton).apply {
         visibility = if (activeEnrollment) View.VISIBLE else View.GONE
-        text = listOfNotNull(
-            view.context.getString(if (access.batteryExempt) R.string.background_access_granted else R.string.background_access_missing),
-            view.context.getString(R.string.oem_background_needs_review).takeIf { oem },
-        ).joinToString("\n")
+        showAccessAllowed(access.batteryExempt)
+    }
+    val oem = activeEnrollment && OemBackgroundGuidance.matches(Build.MANUFACTURER)
+    view.findViewById<MaterialButton>(R.id.oemSettingsButton).apply {
+        visibility = if (oem) View.VISIBLE else View.GONE
+        // Vendor autostart switches are not observable through Android's battery exemption.
+        showAccessAllowed(false)
     }
 }
 
@@ -638,6 +636,7 @@ private data class SettingsRefreshState(
     val runtimeStartDeferred: Boolean,
     val currentUser: String?,
     val snapshot: DashboardSnapshot,
+    val notificationListenerGranted: Boolean,
 )
 
 private data class SettingsAccessState(
@@ -674,7 +673,8 @@ internal fun userIdentificationRuntimeState(
 internal data class UserIdentificationControlState(
     val visible: Boolean,
     val switchEnabled: Boolean,
-    val targetChoicesEnabled: Boolean,
+    /** The device-user panel: its answer labels collection only while the participant's switch is on. */
+    val deviceUserChoiceVisible: Boolean,
 )
 
 /** The local toggle narrows authenticated study scope; it can never make the controls authoritative. */
@@ -687,7 +687,7 @@ internal fun userIdentificationControlState(
     return UserIdentificationControlState(
         visible = available,
         switchEnabled = available,
-        targetChoicesEnabled = available && participantEnabled,
+        deviceUserChoiceVisible = available && participantEnabled,
     )
 }
 
@@ -734,10 +734,7 @@ internal fun notificationAccessMayBeRequested(
 
 internal fun activeNotificationAccessModules(
     moduleStates: Collection<CollectionModuleState>,
-): Set<CollectionModuleId> = moduleStates
-    .asSequence()
-    .filter(CollectionModuleState::collectsWhenEnrolled)
-    .map(CollectionModuleState::moduleId)
+): Set<CollectionModuleId> = activePermissionModules(moduleStates)
     .filter { ModulePermissions.needsKind(listOf(it), PermissionKind.NOTIFICATION_LISTENER) }
     .toSet()
 

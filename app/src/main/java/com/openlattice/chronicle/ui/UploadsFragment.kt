@@ -11,13 +11,19 @@ import com.google.android.material.button.MaterialButton
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
+import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.PendingUploadCounts
+import com.openlattice.chronicle.services.upload.missingAccessFamilies
+import com.openlattice.chronicle.services.upload.requiredAccessFamilies
+import com.openlattice.chronicle.services.upload.UploadDashboardSnapshot
 import com.openlattice.chronicle.services.upload.UploadDestinationIssue
 import com.openlattice.chronicle.services.upload.UploadFailureIssue
+import com.openlattice.chronicle.utils.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,9 +59,15 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
     override fun onResume() {
         super.onResume()
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
+            // Grants change only in system Settings, which resumes this fragment on return.
+            val environment = withContext(Dispatchers.IO) {
+                CollectionCapabilityResolver.snapshot(requireContext().applicationContext)
+            }
             while (true) {
                 val snapshot = DashboardDataRepository.load(requireContext())
-                view?.let { bind(it, snapshot) }
+                val missingNow = missingAccessFamilies(activeModulePermissionStatus(snapshot.collectionModules, environment))
+                val requiredNow = requiredAccessFamilies(snapshot.collectionModules, environment)
+                view?.let { bind(it, snapshot, missingNow, requiredNow) }
                 delay(DASHBOARD_REFRESH_MS)
             }
         }
@@ -67,14 +79,21 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
         super.onPause()
     }
 
-    private fun bind(view: View, snapshot: DashboardSnapshot) {
+    private fun bind(
+        view: View,
+        snapshot: DashboardSnapshot,
+        missingNow: Set<LocalUploadModuleFamily>,
+        requiredNow: Set<LocalUploadModuleFamily>,
+    ) {
         val pending = snapshot.uploads.pending
-        val succeeded = snapshot.uploads.succeededToday
-        val failed = snapshot.uploads.failedToday
-        val successfulUploads = uploadCounts(succeeded.usageAndLifecycle, succeeded.sensorSamples, succeeded.batterySamples)
-        val failedUploads = uploadCounts(failed.usageAttempts, failed.sensorAttempts, failed.batteryAttempts)
         view.findViewById<TextView>(R.id.uploadsRemaining).text =
             getString(R.string.uploads_remaining, pending.total)
+        view.findViewById<TextView>(R.id.uploadsAtAGlance).text = renderUploadsAtAGlance(
+            lastUpload = snapshot.lastUpload,
+            uploads = snapshot.uploads,
+            includeRestricted = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
+            copy = requireContext().copyResolver(),
+        )
         view.findViewById<TextView>(R.id.uploadsBreakdown).text =
             renderPendingUploads(
                 pending = pending,
@@ -82,8 +101,6 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
                 includeAppNetwork = BuildConfig.HAS_APP_NETWORK_USAGE,
                 copy = requireContext().copyResolver(),
             )
-        view.findViewById<TextView>(R.id.uploadsToday).text =
-            getString(R.string.uploads_today, successfulUploads, failedUploads)
         val serverHistory = snapshot.servers.joinToString("\n\n") { server ->
                 renderUploadHistory(
                     server = server,
@@ -92,7 +109,7 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
                 )
             }
         val localIssues = if (snapshot.localUploadDiagnosticsAvailable) {
-            renderLocalUploadIssues(snapshot.localUploadIssues, requireContext().copyResolver())
+            renderLocalUploadIssues(snapshot.localUploadIssues, requireContext().copyResolver(), missingNow, requiredNow)
         } else getString(R.string.upload_diagnostics_unavailable)
         val holds = snapshot.uploads.heldCaptures
         val held = if (holds.isEmpty()) "" else getString(
@@ -107,13 +124,24 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
             .joinToString("\n\n")
             .ifBlank { getString(R.string.uploads_none_configured) }
     }
+}
 
-    private fun uploadCounts(usage: Int, sensors: Int, battery: Int): String =
-        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            getString(R.string.uploads_counts_research, usage, sensors, battery)
-        } else {
-            getString(R.string.uploads_counts, usage, battery)
-        }
+/** The Overview's last successful upload, then today's succeeded and failed uploads. */
+internal fun renderUploadsAtAGlance(
+    lastUpload: String,
+    uploads: UploadDashboardSnapshot,
+    includeRestricted: Boolean,
+    copy: CopyResolver,
+): String {
+    fun s(id: Int, vararg args: Any) = copy(id, args)
+    fun counts(usage: Int, sensors: Int, battery: Int) =
+        if (includeRestricted) s(R.string.uploads_counts_research, usage, sensors, battery)
+        else s(R.string.uploads_counts, usage, battery)
+    val succeeded = uploads.succeededToday
+    val failed = uploads.failedToday
+    return s(R.string.last_upload_header) + "\n" + lastUpload + "\n\n" + s(R.string.uploads_today,
+        counts(succeeded.usageAndLifecycle, succeeded.sensorSamples, succeeded.batterySamples),
+        counts(failed.usageAttempts, failed.sensorAttempts, failed.batteryAttempts))
 }
 
 internal fun renderPendingUploads(
@@ -188,16 +216,34 @@ internal fun renderUploadHistory(
     )
 }
 
+/**
+ * [missingNow] is the access missing now, from the current PermissionStatus: an access-loss line says whether its
+ * access is still missing or was granted since. An inactive module cannot establish a current grant.
+ */
 internal fun renderLocalUploadIssues(
     buckets: List<LocalUploadIssueBucket>,
     copy: CopyResolver,
+    missingNow: Set<LocalUploadModuleFamily>,
+    requiredNow: Set<LocalUploadModuleFamily>,
 ): String {
     fun s(id: Int, vararg args: Any) = copy(id, args)
     if (buckets.isEmpty()) return ""
     val lines = buckets.joinToString("\n") { bucket ->
-        val family = s(LOCAL_UPLOAD_FAMILIES_BY_NAME[bucket.moduleFamily].labelResource())
+        val familyId = LOCAL_UPLOAD_FAMILIES_BY_NAME[bucket.moduleFamily]
+        val family = s(familyId.labelResource())
         val issue = s(LOCAL_UPLOAD_ISSUES_BY_NAME[bucket.issue].labelResource())
-        s(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
+        if (bucket.issue == LocalOperationalIssue.COLLECTION_ACCESS_MISSING.name) {
+            val currentState = when (familyId) {
+                in missingNow -> R.string.uploads_access_missing_now
+                in requiredNow -> R.string.uploads_access_granted_now
+                else -> R.string.uploads_access_not_requested_now
+            }
+            s(R.string.uploads_issue_access_line, bucket.day, family, issue, bucket.count,
+                Utils.formatAsMediumDateTime(bucket.lastOccurredAt),
+                s(currentState))
+        } else {
+            s(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
+        }
     }
     return s(R.string.uploads_issues_header, lines)
 }

@@ -62,6 +62,25 @@
         <item name="rippleColor">@color/eq_ripple</item>
     </style>
 
+    <!-- A button that opens a system access screen and shows on itself whether that access is allowed:
+         activated = allowed (success fill and check icon), otherwise the Secondary look. -->
+    <style name="Chronicle.Button.Access" parent="Chronicle.Button.Secondary">
+        <item name="backgroundTint">@color/button_access_fill</item>
+        <item name="android:textColor">@color/button_access_content</item>
+        <item name="iconTint">@color/button_access_content</item>
+        <item name="strokeColor">@color/button_access_stroke</item>
+    </style>
+
+    <!-- One choice in a MaterialButtonToggleGroup: the checked one is filled with a check icon, the others
+         outlined; disabled choices keep readable text. -->
+    <style name="Chronicle.Button.Choice" parent="Chronicle.Button.Secondary">
+        <item name="backgroundTint">@color/button_choice_fill</item>
+        <item name="android:textColor">@color/button_choice_content</item>
+        <item name="icon">@drawable/device_user_check</item>
+        <item name="iconTint">@color/button_choice_content</item>
+        <item name="strokeColor">@color/button_choice_stroke</item>
+    </style>
+
     <style name="Chronicle.BottomNavigation" parent="Widget.Material3.BottomNavigationView">
         <item name="android:background">@color/eq_surface</item>
         <item name="itemIconTint">@color/bottom_nav_item_tint</item>

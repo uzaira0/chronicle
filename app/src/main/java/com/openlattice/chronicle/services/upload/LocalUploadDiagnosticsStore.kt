@@ -28,6 +28,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -182,7 +183,8 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
 
     /**
      * The participant's own daily summary, never uploaded: one line per day and failure, whose [LocalUploadIssueBucket.count]
-     * is the day's total and whose other fields are its first occurrence's.
+     * is the day's total, whose [LocalUploadIssueBucket.lastOccurredAt] is its latest occurrence's, and whose other fields
+     * are its first occurrence's.
      */
     fun recent(days: Long = 7, today: LocalDate = LocalDate.now()): List<LocalUploadIssueBucket> {
         require(days > 0)
@@ -196,8 +198,14 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
                     .thenBy { it.firstOccurredAt })
         }
         return occurrences.groupBy { listOf(it.day, it.moduleFamily, it.issue, it.httpStatus, it.errorType) }.values
-            .map { day -> day.first().copy(count = day.sumOf { it.count }) }
+            .map { day ->
+                day.first().copy(count = day.sumOf { it.count }, lastOccurredAt = day.maxBy(::occurrenceInstant).lastOccurredAt)
+            }
     }
+
+    // ISO strings of differing precision do not sort as text; an unreadable time sorts first.
+    private fun occurrenceInstant(bucket: LocalUploadIssueBucket): Instant =
+        runCatching { OffsetDateTime.parse(bucket.lastOccurredAt).toInstant() }.getOrDefault(Instant.MIN)
 
     fun clear() = synchronized(mutationLock) { persistence.clear() }
 

@@ -46,6 +46,72 @@
             android:textAppearance="@style/Chronicle.Body"
             android:visibility="gone" />
 
+        <!-- The device-user choice belongs to the Identify device user switch: shown only while it is on. -->
+        <LinearLayout
+            android:id="@+id/deviceUserPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/eq_space_2"
+            android:background="@drawable/bg_panel"
+            android:orientation="vertical"
+            android:padding="@dimen/eq_space_3"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/deviceUserHeading"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:text="@string/device_user_heading"
+                android:textAppearance="@style/Chronicle.SectionTitle" />
+
+            <TextView
+                android:id="@+id/deviceUserExplanation"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/eq_space_2"
+                android:text="@string/device_user_explanation"
+                android:textAppearance="@style/Chronicle.Body" />
+
+            <!-- One full-width choice per row, 16dp apart: a side-by-side row cut "Study participant"
+                 off on ordinary devices and put three small targets next to each other. -->
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/deviceUserGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/eq_space_3"
+                android:orientation="vertical"
+                android:spacing="@dimen/eq_space_4"
+                app:singleSelection="true"
+                app:selectionRequired="true"
+                xmlns:app="http://schemas.android.com/apk/res-auto">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/deviceUserUnset"
+                    style="@style/Chronicle.Button.Choice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/chronicle_touch_target_large"
+                    android:text="@string/user_unassigned_label" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/deviceUserParticipant"
+                    style="@style/Chronicle.Button.Choice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/chronicle_touch_target_large"
+                    android:text="@string/user_study_participant_label" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/deviceUserSomeoneElse"
+                    style="@style/Chronicle.Button.Choice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/chronicle_touch_target_large"
+                    android:text="@string/user_someone_else_label" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+        </LinearLayout>
+
         <TextView
             android:id="@+id/surveyNotificationStatus"
             android:layout_marginTop="@dimen/eq_space_2"
@@ -63,18 +129,9 @@
             android:minHeight="@dimen/chronicle_touch_target_large"
             android:text="@string/settings_survey_notifications"
             android:visibility="gone" />
-        <TextView
-            android:id="@+id/backgroundAccessStatus"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:background="@drawable/bg_panel"
-            android:padding="@dimen/eq_space_3"
-            android:textAppearance="@style/Chronicle.Body"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:visibility="gone" />
         <com.google.android.material.button.MaterialButton
             android:id="@+id/batterySettingsButton"
-            style="@style/Chronicle.Button.Secondary"
+            style="@style/Chronicle.Button.Access"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="@dimen/chronicle_touch_target_large"
@@ -82,11 +139,11 @@
             android:visibility="gone" />
         <com.google.android.material.button.MaterialButton
             android:id="@+id/oemSettingsButton"
-            style="@style/Chronicle.Button.Secondary"
+            style="@style/Chronicle.Button.Access"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:minHeight="@dimen/chronicle_touch_target_large"
-            android:text="@string/oem_background_guidance_title"
+            android:text="@string/settings_oem_access_unverified"
             android:visibility="gone" />
 
         <!-- Shown while notifications are off or the prompt channel no longer pops on screen;
@@ -101,50 +158,6 @@
             android:text="@string/settings_open_notification_settings"
             android:visibility="gone" />
 
-        <!-- One full-width choice per row, 16dp apart: a side-by-side row cut "Study participant"
-             off on ordinary phones and put three small targets next to each other. -->
-        <com.google.android.material.button.MaterialButtonToggleGroup
-            android:id="@+id/deviceUserGroup"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:background="@drawable/bg_panel"
-            android:orientation="vertical"
-            android:padding="@dimen/eq_space_2"
-            android:spacing="@dimen/eq_space_4"
-            app:singleSelection="true"
-            xmlns:app="http://schemas.android.com/apk/res-auto">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/deviceUserUnset"
-                style="@style/Chronicle.Button.Secondary"
-                app:icon="@drawable/device_user_check"
-                app:iconTint="@color/eq_ink"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="@dimen/chronicle_touch_target_large"
-                android:text="@string/user_unassigned_label" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/deviceUserParticipant"
-                style="@style/Chronicle.Button.Secondary"
-                app:icon="@drawable/device_user_check"
-                app:iconTint="@color/eq_ink"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="@dimen/chronicle_touch_target_large"
-                android:text="@string/user_study_participant_label" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/deviceUserSomeoneElse"
-                style="@style/Chronicle.Button.Secondary"
-                app:icon="@drawable/device_user_check"
-                app:iconTint="@color/eq_ink"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="@dimen/chronicle_touch_target_large"
-                android:text="@string/user_someone_else_label" />
-        </com.google.android.material.button.MaterialButtonToggleGroup>
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/notificationAccessSwitch"
@@ -155,7 +168,8 @@
             android:minHeight="@dimen/chronicle_touch_target_large"
             android:padding="@dimen/eq_space_4"
             android:text="@string/notification_access"
-            android:textColor="@color/chronicle_text_primary" />
+            android:textColor="@color/chronicle_text_primary"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/settingsServerSummary"
@@ -193,6 +207,7 @@
 
         <TextView android:id="@+id/studyPolicyEffectiveAt"
             android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_horizontal" android:textAlignment="center"
             android:textColor="@color/chronicle_text_primary" android:visibility="gone" />
         <com.google.android.material.button.MaterialButton
             android:id="@+id/studyWithdrawalSettingsButton"

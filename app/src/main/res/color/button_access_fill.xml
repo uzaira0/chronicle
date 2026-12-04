@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Activated: the access the button opens is allowed now. -->
+    <item android:color="@color/eq_success" android:state_activated="true" />
+    <item android:color="@android:color/transparent" />
+</selector>

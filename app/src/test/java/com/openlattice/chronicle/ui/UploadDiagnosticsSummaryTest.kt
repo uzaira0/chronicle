@@ -1,28 +1,44 @@
 package com.openlattice.chronicle.ui
 
 import android.content.Context
+import android.app.AppOpsManager
 import android.content.res.Configuration
+import android.view.View
+import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
+import com.openlattice.chronicle.WorkManagerRule
+import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.upload.AuxiliaryPendingUploadCounts
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
+import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.PendingUploadCounts
 import com.openlattice.chronicle.services.upload.RestrictedPendingUploadCounts
 import com.openlattice.chronicle.services.upload.UploadDestinationIssue
 import com.openlattice.chronicle.services.upload.UploadFailureIssue
+import com.openlattice.chronicle.services.upload.UploadDashboardSnapshot
+import com.openlattice.chronicle.services.upload.UploadFailureCounts
+import com.openlattice.chronicle.services.upload.UploadSuccessCounts
 import com.openlattice.chronicle.storage.UploadStatsEntity
+import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.utils.Utils
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class UploadDiagnosticsSummaryTest {
+    @get:Rule val workManagerRule = WorkManagerRule()
 
     @Test
     fun pendingBreakdownPreservesCountsAndDistributionVisibility() {
@@ -116,6 +132,7 @@ class UploadDiagnosticsSummaryTest {
                 ),
             ),
             ApplicationProvider.getApplicationContext<Context>().copyResolver(),
+            missingNow = emptySet(), requiredNow = emptySet(),
         )
 
         assertTrue(rendered.contains("2026-08-22: usage/lifecycle"))
@@ -148,7 +165,7 @@ class UploadDiagnosticsSummaryTest {
         assertEquals(LocalUploadModuleFamily.entries.toSet(), labels.keys)
         labels.forEach { (family, resource) ->
             assertDiagnosticLabels(diagnosticBucket.copy(moduleFamily = family.name), resource,
-                R.string.uploads_issue_collection_access_missing)
+                R.string.uploads_issue_destination_missing)
         }
     }
 
@@ -186,7 +203,8 @@ class UploadDiagnosticsSummaryTest {
         )
         assertEquals((UploadDestinationIssue.entries + LocalOperationalIssue.entries + UploadFailureIssue.entries).toSet(),
             labels.keys)
-        labels.forEach { (issue, resource) ->
+        // An access-loss line also says whether the access is missing now; accessLossLines... covers its label.
+        labels.filterKeys { it != LocalOperationalIssue.COLLECTION_ACCESS_MISSING }.forEach { (issue, resource) ->
             assertDiagnosticLabels(diagnosticBucket.copy(issue = issue.name), R.string.uploads_issue_family_usage, resource)
         }
     }
@@ -197,7 +215,7 @@ class UploadDiagnosticsSummaryTest {
         for (unrecognized in listOf("unrecognized-private-input", "", "usage_lifecycle", " TIMEOUT ")) {
             val bucket = diagnosticBucket.copy(moduleFamily = unrecognized, issue = unrecognized)
             assertDiagnosticLabels(bucket, R.string.uploads_issue_family_unknown, R.string.uploads_issue_unknown)
-            val rendered = renderLocalUploadIssues(listOf(bucket), context.copyResolver())
+            val rendered = renderLocalUploadIssues(listOf(bucket), context.copyResolver(), missingNow = emptySet(), requiredNow = emptySet())
             if (unrecognized.isNotEmpty()) assertFalse(rendered.contains(unrecognized))
         }
     }
@@ -205,7 +223,7 @@ class UploadDiagnosticsSummaryTest {
     private val diagnosticBucket = LocalUploadIssueBucket(
         day = "2026-10-17",
         moduleFamily = LocalUploadModuleFamily.USAGE_LIFECYCLE.name,
-        issue = LocalOperationalIssue.COLLECTION_ACCESS_MISSING.name,
+        issue = UploadDestinationIssue.DESTINATION_MISSING.name,
         count = 1,
     )
 
@@ -216,7 +234,7 @@ class UploadDiagnosticsSummaryTest {
                 val text = context.getString(id, *args)
                 if (overridesEnabled && (id == familyResource || id == issueResource)) "[$text]" else text
             }
-            val rendered = renderLocalUploadIssues(listOf(bucket), copy)
+            val rendered = renderLocalUploadIssues(listOf(bucket), copy, missingNow = emptySet(), requiredNow = emptySet())
             val family = copy(familyResource, emptyArray())
             val issue = copy(issueResource, emptyArray())
             val line = context.getString(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
@@ -224,6 +242,83 @@ class UploadDiagnosticsSummaryTest {
             if (familyResource != R.string.uploads_issue_family_unknown && issueResource != R.string.uploads_issue_unknown) {
                 assertFalse(rendered.contains("unknown"))
             }
+        }
+    }
+
+    /**
+     * A past access loss reads as the present state for seven days unless the line says whether the access is missing
+     * now (the current PermissionStatus) or was missing earlier and is granted now, with the last time it was seen.
+     */
+    @Test
+    fun accessLossLinesSayWhetherTheAccessIsMissingNowAndWhenItWasLastSeen() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val lastSeen = "2026-10-17T15:30:00Z"
+        val loss = diagnosticBucket.copy(issue = LocalOperationalIssue.COLLECTION_ACCESS_MISSING.name, count = 2,
+            firstOccurredAt = "2026-10-17T08:00:00Z", lastOccurredAt = lastSeen)
+        val missingNow = context.getString(R.string.uploads_access_missing_now)
+        val grantedNow = context.getString(R.string.uploads_access_granted_now)
+        for (missing in listOf(emptySet(), setOf(LocalUploadModuleFamily.SENSOR), setOf(LocalUploadModuleFamily.USAGE_LIFECYCLE))) {
+            val rendered = renderLocalUploadIssues(listOf(loss), context.copyResolver(), missingNow = missing,
+                requiredNow = setOf(LocalUploadModuleFamily.USAGE_LIFECYCLE))
+            val stillMissing = LocalUploadModuleFamily.USAGE_LIFECYCLE in missing
+            assertTrue(rendered, rendered.contains("usage/lifecycle"))
+            assertTrue(rendered, rendered.contains(context.getString(R.string.uploads_issue_collection_access_missing) + " (2)"))
+            assertTrue(rendered, rendered.contains(Utils.formatAsMediumDateTime(lastSeen)))
+            assertEquals(rendered, stillMissing, rendered.contains(missingNow))
+            assertEquals(rendered, !stillMissing, rendered.contains(grantedNow))
+        }
+    }
+
+    @Test
+    fun aPastLossForInactiveDataTypesDoesNotClaimThatAndroidGrantedTheAccess() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AuditStores.install(context, enrolled = true)
+        shadowOf(context.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
+            context.applicationInfo.uid, context.packageName, AppOpsManager.MODE_IGNORED)
+        onPersistenceWorker {
+            LocalUploadDiagnosticsStore.of(context).recordOperational(LocalUploadModuleFamily.USAGE_LIFECYCLE,
+                LocalOperationalIssue.COLLECTION_ACCESS_MISSING)
+            val modules = ChronicleDb.getInstance(context).collectionModuleStateDao()
+            listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS).forEach { module ->
+                modules.upsert(checkNotNull(modules.get(module.id)).copy(serverEnabled = false))
+            }
+        }
+        val fragment = UploadsFragment()
+        withHostedFragment(fragment) {
+            val view = fragment.requireView()
+            view.findViewById<View>(R.id.uploadsDetailsButton).performClick()
+            val history = view.findViewById<TextView>(R.id.uploadsHistory)
+            awaitDashboardUi { history.text.contains(context.getString(R.string.uploads_issue_collection_access_missing)) }
+            assertFalse(history.text.contains(context.getString(R.string.uploads_access_granted_now)))
+        }
+    }
+
+    /** Always visible under the remaining count: the last successful upload and today's totals. */
+    @Test
+    fun theUploadsScreenAlwaysShowsTheLastUploadAndToday() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val copy = context.copyResolver()
+        val none = UploadDashboardSnapshot(
+            pending = PendingUploadCounts(0, 0, 0, AuxiliaryPendingUploadCounts(0, 0, 0, null), 0),
+            succeededToday = UploadSuccessCounts(0, 0, 0),
+            failedToday = UploadFailureCounts(0, 0, 0),
+        )
+        val never = renderUploadsAtAGlance(context.getString(R.string.upload_never), none, includeRestricted = false, copy = copy)
+        assertTrue(never, never.startsWith(context.getString(R.string.last_upload_header) + "\n" +
+            context.getString(R.string.upload_never)))
+        assertTrue(never, never.contains(context.getString(R.string.uploads_today,
+            context.getString(R.string.uploads_counts, 0, 0), context.getString(R.string.uploads_counts, 0, 0))))
+
+        val uploadedAt = Utils.formatAsMediumDateTime("2026-10-17T15:30:00Z")
+        val today = none.copy(succeededToday = UploadSuccessCounts(3, 4, 5), failedToday = UploadFailureCounts(1, 0, 2))
+        for (restricted in listOf(false, true)) {
+            val text = renderUploadsAtAGlance(uploadedAt, today, includeRestricted = restricted, copy = copy)
+            assertTrue(text, text.contains(uploadedAt))
+            val succeeded = if (restricted) context.getString(R.string.uploads_counts_research, 3, 4, 5)
+                else context.getString(R.string.uploads_counts, 3, 5)
+            val failed = if (restricted) context.getString(R.string.uploads_counts_research, 1, 0, 2)
+                else context.getString(R.string.uploads_counts, 1, 2)
+            assertTrue(text, text.contains(context.getString(R.string.uploads_today, succeeded, failed)))
         }
     }
 

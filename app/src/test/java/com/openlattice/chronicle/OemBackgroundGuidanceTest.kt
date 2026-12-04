@@ -46,7 +46,7 @@ class OemBackgroundGuidanceTest {
         listOf("Google", "Motorola", "", " ", "not-xiaomi").forEach { manufacturer ->
             assertFalse(OemBackgroundGuidance.matches(manufacturer))
             assertNull(OemBackgroundGuidance.vendorKey(manufacturer))
-            assertTrue(OemBackgroundGuidance.preferredIntents(manufacturer, "example.app", "Example").isEmpty())
+            assertTrue(OemBackgroundGuidance.preferredComponents(manufacturer).isEmpty())
         }
     }
 

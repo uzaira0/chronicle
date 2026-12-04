@@ -34,6 +34,16 @@
             android:padding="@dimen/eq_space_4"
             android:textAppearance="@style/Chronicle.Mono" />
 
+        <!-- Always shown: the last successful upload and today's totals; Details keeps the breakdown and history. -->
+        <TextView
+            android:id="@+id/uploadsAtAGlance"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/eq_space_3"
+            android:background="@drawable/bg_panel"
+            android:padding="@dimen/eq_space_4"
+            android:textAppearance="@style/Chronicle.Body" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/uploadNowButton"
             android:layout_width="match_parent"
@@ -55,15 +65,6 @@
             android:visibility="gone">
         <TextView
             android:id="@+id/uploadsBreakdown"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:background="@drawable/bg_panel"
-            android:padding="@dimen/eq_space_4"
-            android:textAppearance="@style/Chronicle.Body" />
-
-        <TextView
-            android:id="@+id/uploadsToday"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/eq_space_3"

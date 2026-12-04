@@ -3,6 +3,7 @@ package com.openlattice.chronicle
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import androidx.appcompat.app.AppCompatActivity
 import androidx.test.core.app.ApplicationProvider
@@ -79,20 +80,22 @@ class DeviceUserSpanishTest {
         controller.start().resume()
         try {
             val group = fragment.requireView().findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup)
+            val panel = fragment.requireView().findViewById<View>(R.id.deviceUserPanel)
             for ((button, stored, shown) in listOf(
                 Triple(R.id.deviceUserParticipant, "Study participant", "Participante del estudio"),
                 Triple(R.id.deviceUserSomeoneElse, "Someone else", "Otra persona"),
                 Triple(R.id.deviceUserUnset, "Not set", "Sin definir"),
             )) {
                 val view = group.findViewById<Button>(button)
-                awaitDashboardUi { view.isEnabled }
+                // The choice is on screen only once the refresh shows the panel.
+                awaitDashboardUi { panel.visibility == View.VISIBLE }
                 view.performClick()
                 awaitDashboardUi { EnrollmentSettings(context).getCurrentUser() == stored }
                 assertEquals(stored, queuedUsers().first())
                 assertEquals(shown, view.text.toString())
                 // Reopening the screen maps the stored English value back to the same choice.
                 controller.pause().resume()
-                awaitDashboardUi { view.isEnabled && group.checkedButtonId == button }
+                awaitDashboardUi { panel.visibility == View.VISIBLE && group.checkedButtonId == button }
             }
         } finally { controller.pause().stop().destroy() }
     }

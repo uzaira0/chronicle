@@ -90,7 +90,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
         assertTrue(settings.isUserIdentificationStudyAuthorized())
         assertTrue(userIdentificationControlState(
             ResearchPersistenceGate.isActiveEnrollment(context), settings.isUserIdentificationStudyAuthorized(),
-            settings.isUserIdentificationEnabled()).targetChoicesEnabled)
+            settings.isUserIdentificationEnabled()).deviceUserChoiceVisible)
         assertTrue(userIdentificationMayRun(context))
         assertEquals(expected.studyDisclosureJson, owner.studyDisclosureJson)
         val result = onPersistenceWorker {

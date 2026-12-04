@@ -31,7 +31,7 @@
     </string-array>
     <string name="consent_device_lifecycle_label">Device state</string>
     <string name="consent_device_lifecycle_privacy_class">Device-state metadata</string>
-    <string name="consent_device_lifecycle_collects_1">Battery level and charging, Battery Saver, network connection, and low memory, recorded when the phone starts, when you open Chronicle, and about every 15 minutes (less often while the phone is idle)</string>
+    <string name="consent_device_lifecycle_collects_1">Battery level and charging, Battery Saver, network connection, and low memory, recorded when the device starts, when you open Chronicle, and about every 15 minutes (less often while the device is idle)</string>
     <string name="consent_device_lifecycle_collects_2">While a sensor is recording, these changes are also recorded as they happen</string>
     <string-array name="consent_device_lifecycle_collects">
         <item>@string/consent_device_lifecycle_collects_1</item>
@@ -76,8 +76,8 @@
     <string name="consent_usage_events_label">App use</string>
     <string name="consent_usage_events_privacy_class">Behavioral metadata</string>
     <string name="consent_usage_events_collects_1">Which apps you open, when, and for how long</string>
-    <string name="consent_usage_events_collects_2">When the screen turns on or off, and when the phone is locked or unlocked</string>
-    <string name="consent_usage_events_collects_3">When the phone starts up or shuts down</string>
+    <string name="consent_usage_events_collects_2">When the screen turns on or off, and when the device is locked or unlocked</string>
+    <string name="consent_usage_events_collects_3">When the device starts up or shuts down</string>
     <string name="consent_usage_events_collects_4">Which app sent a notification, and when you saw it (never its text)</string>
     <string name="consent_usage_events_collects_5">When you use an app shortcut or interact with an app, when a setting such as screen rotation changes, and when an app works in the background with a notification showing</string>
     <string name="consent_usage_events_collects_6">How often Android expects you to use each app, and any other app activity Android logs (which app and when)</string>

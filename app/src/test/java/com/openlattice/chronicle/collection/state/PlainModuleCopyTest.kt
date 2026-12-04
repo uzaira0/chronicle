@@ -32,7 +32,7 @@ class PlainModuleCopyTest {
         val collects = CollectionConsentCopy.template(context, CollectionModuleId.DEVICE_LIFECYCLE).whatItCollects
         val text = collects.joinToString("\n")
         assertFalse(text, text.contains("upplemental"))
-        listOf("when the phone starts", "when you open Chronicle", "about every 15 minutes").forEach {
+        listOf("when the device starts", "when you open Chronicle", "about every 15 minutes").forEach {
             assertTrue("device state must say '$it': $text", it in text)
         }
     }
@@ -41,7 +41,7 @@ class PlainModuleCopyTest {
     fun deviceStateSaysWhenItIsRecordedInSpanish() {
         val text = CollectionConsentCopy.template(context, CollectionModuleId.DEVICE_LIFECYCLE).whatItCollects.joinToString("\n")
         assertFalse(text, text.contains("omplementari"))
-        listOf("al encender el teléfono", "al abrir Chronicle", "cada 15 minutos").forEach {
+        listOf("al encender el dispositivo", "al abrir Chronicle", "cada 15 minutos").forEach {
             assertTrue("device state must say '$it': $text", it in text)
         }
     }
