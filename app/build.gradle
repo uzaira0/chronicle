@@ -133,8 +133,8 @@ android {
         applicationId "com.bcm.chronicle"
         minSdk = 26
         targetSdk = 36
-        versionCode 92
-        versionName "2026.11.30-internal.open.4"
+        versionCode 95
+        versionName "2026.12.2-internal.open.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
