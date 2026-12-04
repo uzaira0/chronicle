@@ -342,7 +342,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
 
     @Test fun reconsentBeforeAccessReturnsDoesNotRewriteTheOldRevisionsDecisionEvidence() {
         stopOnPersistenceWorker {
-            fence.accepted(setOf(CollectionModuleId.USAGE_EVENTS, activity, user), initialReview = true)
+            fence.accepted(setOf(CollectionModuleId.USAGE_EVENTS, activity, user))
             assertEquals(1L, db.nextDecisionSeq())
         }
         foreground(System.currentTimeMillis(), "BeforeActivity")

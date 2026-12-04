@@ -98,6 +98,25 @@ class ServerClock internal constructor(
 
     fun serverUpperBoundNow(): Long? = serverTimeBoundsAt(elapsed())?.last
 
+    /** This boot's count, the one a measurement and an elapsed-clock instant are tied to. */
+    internal fun bootCount(): Int = boot()
+
+    /** Whether the server's clock was ever measured. */
+    internal fun measured(): Boolean = prefs.contains(OFFSET)
+
+    /**
+     * The latest server time [elapsedMillis] of boot [bootCount] can have been, from a measurement taken in that boot
+     * before or after it: elapsed time runs at the server's rate across manual wall-clock changes. Null without one.
+     */
+    internal fun serverUpperBoundAt(elapsedMillis: Long, bootCount: Int): Long? {
+        if (bootCount < 0 || elapsedMillis < 0) return null
+        val measurement = prefs.all.takeIf { it[BOOT] == bootCount } ?: return null
+        val anchor = measurement[ELAPSED_ANCHOR] as? Long ?: return null
+        val uncertainty = (measurement[UNCERTAINTY] as? Long)?.takeIf { it >= 0 } ?: return null
+        val serverAtAnchor = measurement[SERVER_AT_ANCHOR] as? Long ?: return null
+        return serverAtAnchor + (elapsedMillis - anchor) + uncertainty
+    }
+
     internal fun wallAgreesWithServer(
         wallMillis: Long = wall(),
         elapsedMillis: Long = elapsed(),

@@ -119,7 +119,7 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
         val module = CollectionModuleId.USAGE_EVENTS
         stopOnPersistenceWorker {
             fence.erase(setOf(module), durableIntent = false, now = 500)
-            fence.accepted(setOf(module), initialReview = false, now = 1_000)
+            fence.accepted(setOf(module), now = 1_000)
         }
         val scope = ResearchPersistenceGate.observationScope(context, module)!!
         val checkpoint = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
@@ -129,7 +129,7 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
         assertFalse(UsageModulePersistence.persist(listOf(row()), 3_000, captured, checkpoint::commitPollTimestamp,
             { db.runInTransaction(it) }))
         assertEquals(2_000L, checkpoint.readPreviousPollTimestamp())
-        stopOnPersistenceWorker { fence.accepted(setOf(module), initialReview = false, now = 4_000) }
+        stopOnPersistenceWorker { fence.accepted(setOf(module), now = 4_000) }
         consent(module, ParticipantDecision.ACCEPTED)
         assertEquals(1_000L, fence.floor(module))
         assertTrue(UsageModulePersistence.persist(listOf(row()), 3_000, captured, checkpoint::commitPollTimestamp,

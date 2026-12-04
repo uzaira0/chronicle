@@ -22,7 +22,17 @@ class ResearchErasureFence(private val context: Context) {
 
     fun generation(module: CollectionModuleId): Long = prefs.getLong("generation:${module.id}", 0)
     fun settingsGeneration(): Long = prefs.getLong("settings_generation", 0)
-    fun floor(module: CollectionModuleId): Long = prefs.getLong("floor:${module.id}", 0)
+
+    /**
+     * The earliest capture time [module] admits, on this phone's current wall clock. After an acceptance it is the
+     * consent instant on the server's clock ([accepted]), converted on every read so a later manual clock change moves
+     * it with the phone; until the server's clock places that instant, the phone's own time at the acceptance.
+     */
+    fun floor(module: CollectionModuleId): Long {
+        val consent = prefs.getLong(CONSENT_SERVER + module.id, Long.MIN_VALUE)
+        return if (consent == Long.MIN_VALUE) prefs.getLong("floor:${module.id}", 0)
+        else ServerClock.of(context).toPhone(Instant.ofEpochMilli(consent))
+    }
     fun pending(): Set<CollectionModuleId> = prefs.getStringSet("pending", emptySet()).orEmpty()
         .mapNotNull(CollectionModuleId::fromIdOrNull).toSet()
 
@@ -70,6 +80,7 @@ class ResearchErasureFence(private val context: Context) {
             if (durableIntent && module !in pending()) editor.putString("pending_owner:${module.id}", ownerKey)
             editor.putLong("generation:${module.id}", generation(module) + 1)
                 .putLong("floor:${module.id}", now)
+                .remove(CONSENT_SERVER + module.id).remove(CONSENT_ELAPSED + module.id).remove(CONSENT_BOOT + module.id)
         }
         states.filter { it.moduleId in modules }.forEach {
             editor.putString("pending_state:${it.moduleId.id}", JsonSerializer.toJson(it))
@@ -170,8 +181,8 @@ class ResearchErasureFence(private val context: Context) {
      * Records when each consent-gated module stops and resumes collecting (study disable, participant
      * hold), the per-module counterpart of [reconcileHaltSuspension]. Sources that read history
      * later (UsageStats) then apply the decision that held when each observation was captured, instead
-     * of the decision at read time. Before a module first collects nothing is recorded: its floor
-     * already governs the initial reviewed history.
+     * of the decision at read time. Before a module first collects nothing is recorded: its floor, the
+     * acceptance, already excludes everything earlier.
      */
     fun reconcileModuleCollection(collecting: Set<CollectionModuleId>, now: Long = System.currentTimeMillis(),
                                   elapsed: Long = SystemClock.elapsedRealtime()) {
@@ -194,19 +205,51 @@ class ResearchErasureFence(private val context: Context) {
     }
 
     /**
-     * Opens each module's capture epoch at [now]. Only the enrollment's [initialReview] of a never-erased module keeps
-     * history captured before it: a field accepted mid-study never attaches to earlier events.
+     * Opens each module's capture epoch at the acceptance, the enrollment's first review included: nothing captured
+     * before the participant accepted is collected (user ruling 2026-12-02). The boundary is the server's time at the
+     * acceptance (deni's clock rule: the synced clock decides consent), taken from this boot's measurement when there is
+     * one and otherwise placed by [resolveConsentBoundaries] once the status poll measures it; [now] is the phone's own
+     * time, the boundary until then.
      */
-    fun accepted(modules: Set<CollectionModuleId>, initialReview: Boolean, now: Long = System.currentTimeMillis()) {
+    fun accepted(modules: Set<CollectionModuleId>, now: Long = System.currentTimeMillis(),
+                 elapsed: Long = SystemClock.elapsedRealtime()) {
+        val clock = ServerClock.of(context)
+        val boot = clock.bootCount()
+        val consentServer = clock.serverUpperBoundAt(elapsed, boot)
         val editor = prefs.edit()
         modules.filter { prefs.getLong("accepted_generation:${it.id}", -1) != generation(it) }.forEach {
-            if (floor(it) > 0 || !initialReview) editor.putLong("floor:${it.id}", now)
-            editor.putLong("accepted_generation:${it.id}", generation(it))
+            editor.putLong("floor:${it.id}", now).putLong(CONSENT_ELAPSED + it.id, elapsed).putInt(CONSENT_BOOT + it.id, boot)
+                .putLong("accepted_generation:${it.id}", generation(it))
+            if (consentServer == null) editor.remove(CONSENT_SERVER + it.id) else editor.putLong(CONSENT_SERVER + it.id, consentServer)
         }
         checkLocalStoreWrite(editor.commit()) { "Unable to commit consent epoch" }
     }
 
-    /** Initial reviewed history remains available; subsequent enrollment changes retire it. */
+    /**
+     * Under the stop, after the status poll measured the server's clock: places each acceptance still timed only on this
+     * phone on the server's clock. A measurement from the acceptance's boot places it through elapsed time, exactly
+     * across any wall-clock change; one from a later boot can only assume the wall clock did not move since, as the
+     * phone-time boundary already does, and a phone time ahead of now proves it moved, so it stays as it is.
+     */
+    fun resolveConsentBoundaries(now: Long = System.currentTimeMillis()) {
+        val clock = ServerClock.of(context)
+        if (!clock.measured()) return
+        val editor = prefs.edit()
+        var resolved = false
+        CollectionModuleId.values().filter { prefs.contains(CONSENT_ELAPSED + it.id) && !prefs.contains(CONSENT_SERVER + it.id) }
+            .forEach { module ->
+                val phone = prefs.getLong("floor:${module.id}", 0)
+                val server = clock.serverUpperBoundAt(prefs.getLong(CONSENT_ELAPSED + module.id, -1),
+                    prefs.getInt(CONSENT_BOOT + module.id, -1))
+                    ?: phone.takeIf { it in 1..now }?.let { clock.toServer(it).toEpochMilli() }
+                    ?: return@forEach
+                editor.putLong(CONSENT_SERVER + module.id, server)
+                resolved = true
+            }
+        if (resolved) checkLocalStoreWrite(editor.commit()) { "Unable to commit the consent boundary" }
+    }
+
+    /** Opens new module epochs for [owner]; each module's floor is its acceptance ([accepted]), set when it is accepted. */
     fun installEnrollment(owner: UploadServerEntity): Boolean {
         val key = enrollmentKey(owner)
         if (prefs.getString("installed_enrollment", null) == key) return false
@@ -255,6 +298,10 @@ class ResearchErasureFence(private val context: Context) {
         private const val STOPPED_AT = "stopped_at:"
         private const val STOPPED_ELAPSED = "stopped_elapsed:"
         private const val STOPS = "stops:"
+        // The acceptance on the server's clock, and the elapsed instant and boot that place it before one is measured.
+        private const val CONSENT_SERVER = "consent_server:"
+        private const val CONSENT_ELAPSED = "consent_elapsed:"
+        private const val CONSENT_BOOT = "consent_boot:"
         interface Observer { fun eraseResearchObservations() }
         private val observers = WeakHashMap<Observer, Set<CollectionModuleId>>()
         fun registerObserver(observer: Observer, modules: Set<CollectionModuleId>) {

@@ -87,10 +87,11 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
         assertFalse(prefs.all.values.any { it.toString().contains(expected.participantId) })
     }
 
-    @Test fun initialConsentRetainsReviewedHealthHistoryAndEnrollmentInstallationIsIdempotent() {
+    @Test fun initialConsentReadsNoHealthHistoryBeforeTheAcceptanceAndEnrollmentInstallationIsIdempotent() {
+        val acceptedAt = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)
         stopOnPersistenceWorker {
             assertTrue(fence.installEnrollment(owner))
-            fence.accepted(setOf(CollectionModuleId.HEALTH_CONNECT), initialReview = true)
+            fence.accepted(setOf(CollectionModuleId.HEALTH_CONNECT), now = acceptedAt)
         }
         val generation = fence.generation(CollectionModuleId.HEALTH_CONNECT)
         stopOnPersistenceWorker { assertFalse(fence.installEnrollment(owner)) }
@@ -100,7 +101,8 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
         val client = healthConnectTestClient(permissions = {
             setOf(HealthPermission.getReadPermission(StepsRecord::class), ModulePermissions.HEALTH_CONNECT_BACKGROUND_READ)
         }) { request ->
-            assertEquals(now - TimeUnit.DAYS.toMillis(1), requireNotNull(request.timeRangeFilter.startTime).toEpochMilli())
+            // The day of history before the acceptance is the participant's own; the first read starts at consent.
+            assertEquals(acceptedAt, requireNotNull(request.timeRangeFilter.startTime).toEpochMilli())
             emptyList()
         }
         val source = AndroidHealthMetricSource(context, clientProvider = { client }, nowMillis = { now })

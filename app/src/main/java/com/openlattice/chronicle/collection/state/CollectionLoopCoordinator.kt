@@ -630,8 +630,8 @@ class CollectionLoopCoordinator(context: Context) {
             else fence.settingsChanged()
             DistributionRestrictedRuntime.retireDirectBootSensors(appContext,
                 result.deactivated.mapNotNull { SensorCollectionModules.sensorTypeOf(it)?.name }.toSet())
-            // Only the enrollment review admits history captured before the acceptance.
-            fence.accepted(result.activated, initialReview = trigger == ConsentTrigger.ENROLLMENT)
+            // No decision admits history captured before the acceptance, the enrollment review included.
+            fence.accepted(result.activated)
             // The decision, its sequence number and its acknowledgment commit together, so a crash cannot leave the
             // server untold, and every row captured afterwards carries the new sequence (B7).
             val db = ChronicleDb.getInstance(appContext)

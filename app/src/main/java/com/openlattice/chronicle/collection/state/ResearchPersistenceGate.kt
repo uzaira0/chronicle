@@ -446,6 +446,8 @@ object ResearchPersistenceGate {
             val previous = settings.getParticipationStatus()
             val changed = previous != status
             applyPublishedWindows(context, fence, windows, hardStop)
+            // The poll just measured the server's clock: an acceptance timed only on this phone gets its server time.
+            fence.resolveConsentBoundaries()
             settings.setParticipationStatus(status)
             if (status != ParticipationStatus.ENROLLED) {
                 synchronized(REMINDER_SCHEDULE_LOCK) {
