@@ -331,8 +331,9 @@ android {
                 systemProperty 'robolectric.pixelCopyRenderMode', 'hardware'
                 // Pin locale data for date assertions and native screenshot number formatting.
                 systemProperty 'java.locale.providers', 'CLDR'
-                // Gradle's 512m default runs Robolectric's cached SDK resources out of heap.
-                maxHeapSize = '2g'
+                // Gradle's 512m default runs Robolectric's cached SDK resources out of heap; 2g ran out at 1,981
+                // tests, when CollectedRequestBatcherTest holds several copies of a 64 MiB maximum upload body.
+                maxHeapSize = '3g'
                 // Robolectric reaches into these JDK internals; JDK 17+ needs them opened.
                 jvmArgs '--add-opens=java.base/java.io=ALL-UNNAMED',
                         '--add-opens=java.base/java.lang=ALL-UNNAMED',
