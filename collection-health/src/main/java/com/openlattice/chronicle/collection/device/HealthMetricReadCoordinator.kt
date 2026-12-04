@@ -46,9 +46,8 @@ public class HealthMetricReadCoordinator(
             val scope = consentScope()
             val previous = checkpoint.read()
             val cursor = previous?.let(checkpoint::inCurrentClockFrame)
-            // A cursor ahead of an unconfirmed wall waits for the wall instead of reading backwards.
-            val aheadOfWall = cursor != null && cursor > nowMillis && !wallConfirmed
-            if (cursor == nowMillis || aheadOfWall) return emptyList()
+            if (cursor == nowMillis) return emptyList()
+            if (cursor != null && cursor > nowMillis && !wallConfirmed) return emptyList()
             val startMillis = maxOf(scope?.floorMillis ?: Long.MIN_VALUE,
                 cursor?.takeIf { it < nowMillis }?.minus(overlapMillis) ?: (nowMillis - defaultBackfillMillis))
             if (startMillis >= nowMillis) return emptyList()
