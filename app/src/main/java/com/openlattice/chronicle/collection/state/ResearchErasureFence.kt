@@ -89,27 +89,8 @@ class ResearchErasureFence(private val context: Context) {
         if (halted == prefs.contains(SUSPENDED_AT)) return
         val editor = prefs.edit()
         if (halted) editor.openStop(SUSPENDED_AT, SUSPENDED_ELAPSED, now, elapsed)
-        else editor.closeStop(SUSPENDED_AT, SUSPENDED_ELAPSED, SUSPENSIONS, now, elapsed)
+        else editor.closeStop(prefs, SUSPENDED_AT, SUSPENDED_ELAPSED, SUSPENSIONS, now, elapsed)
         checkLocalStoreWrite(editor.commit())
-    }
-
-    /**
-     * Closes the stop [openStop] began and appends it to [intervalsKey]. The elapsed clock bounds the stop in
-     * both wall-clock frames, so a clock set back (or forward) during it still excludes what was captured inside it.
-     */
-    private fun SharedPreferences.Editor.closeStop(atKey: String, elapsedKey: String, intervalsKey: String,
-                                                   now: Long, elapsed: Long) {
-        val startedAt = prefs.getLong(atKey, Long.MIN_VALUE)
-        remove(atKey).remove(elapsedKey)
-        if (startedAt == Long.MIN_VALUE) return
-        // A backward correction D during a stop of length P excludes up to 2·min(D, P) of legitimate
-        // data, split across both sides of the stop; wall-clock stamps cannot say which frame they came from.
-        // A reboot during the stop resets elapsed time, leaving only [startedAt, now); if the clock was also
-        // set back so that now < startedAt at resume, nothing is recorded.
-        val stoppedFor = (elapsed - prefs.getLong(elapsedKey, Long.MAX_VALUE)).coerceAtLeast(0)
-        val closed = listOf(startedAt to maxOf(now, startedAt + stoppedFor), now - stoppedFor to now)
-            .filter { (start, end) -> start < end }.map { (start, end) -> "$start:$end" }
-        putStringSet(intervalsKey, prefs.getStringSet(intervalsKey, emptySet()).orEmpty() + closed)
     }
 
     val suspendedIntervals: List<LongRange>
@@ -199,7 +180,7 @@ class ResearchErasureFence(private val context: Context) {
         if (ids == was) return
         val editor = prefs.edit().putStringSet(COLLECTING, ids)
         (was - ids).forEach { editor.openStop(STOPPED_AT + it, STOPPED_ELAPSED + it, now, elapsed) }
-        (ids - was).forEach { editor.closeStop(STOPPED_AT + it, STOPPED_ELAPSED + it, STOPS + it, now, elapsed) }
+        (ids - was).forEach { editor.closeStop(prefs, STOPPED_AT + it, STOPPED_ELAPSED + it, STOPS + it, now, elapsed) }
         checkLocalStoreWrite(editor.commit()) { "Unable to commit module collection intervals" }
     }
 
@@ -289,3 +270,22 @@ class ResearchErasureFence(private val context: Context) {
 
 private fun SharedPreferences.Editor.openStop(atKey: String, elapsedKey: String, now: Long, elapsed: Long) =
     putLong(atKey, now).putLong(elapsedKey, elapsed)
+
+/**
+ * Closes the stop [openStop] began and appends it to [intervalsKey], reading both from [stops]. The elapsed clock bounds the
+ * stop in both wall-clock frames, so a clock set back (or forward) during it still excludes what was captured inside it.
+ */
+private fun SharedPreferences.Editor.closeStop(stops: SharedPreferences, atKey: String, elapsedKey: String, intervalsKey: String,
+                                               now: Long, elapsed: Long) {
+    val startedAt = stops.getLong(atKey, Long.MIN_VALUE)
+    remove(atKey).remove(elapsedKey)
+    if (startedAt == Long.MIN_VALUE) return
+    // A backward correction D during a stop of length P excludes up to 2·min(D, P) of legitimate
+    // data, split across both sides of the stop; wall-clock stamps cannot say which frame they came from.
+    // A reboot during the stop resets elapsed time, leaving only [startedAt, now); if the clock was also
+    // set back so that now < startedAt at resume, nothing is recorded.
+    val stoppedFor = (elapsed - stops.getLong(elapsedKey, Long.MAX_VALUE)).coerceAtLeast(0)
+    val closed = listOf(startedAt to maxOf(now, startedAt + stoppedFor), now - stoppedFor to now)
+        .filter { (start, end) -> start < end }.map { (start, end) -> "$start:$end" }
+    putStringSet(intervalsKey, stops.getStringSet(intervalsKey, emptySet()).orEmpty() + closed)
+}
