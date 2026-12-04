@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkManager
 import androidx.work.WorkInfo
 import androidx.work.impl.WorkManagerImpl
+import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
 import com.openlattice.chronicle.collection.CollectionModuleId
@@ -18,10 +19,12 @@ import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.receivers.lifecycle.BootRecoveryWorker
 import com.openlattice.chronicle.receivers.lifecycle.StartOnBoot
 import com.openlattice.chronicle.services.sync.CHRONICLE_SYNC_WORK_NAME
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
+import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.ChronicleDb
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CompletableFuture
@@ -84,6 +87,20 @@ class EnrolledWorkBootTest {
             assertTrue("Boot omitted enrolled work $name",
                 wm.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).any { !it.state.isFinished })
         }
+    }
+
+    @Test fun bootEnforcesADurableRequiredDeclineBeforeSchedulingAnyCollection() {
+        val db = ChronicleDb.getInstance(context)
+        // Simulate process death after the durable decision, before its in-process stop finished.
+        val usage = checkNotNull(db.collectionModuleStateDao().get(CollectionModuleId.USAGE_EVENTS.id))
+        db.collectionModuleStateDao().upsert(usage.copy(requiredApplied = true, decision = ParticipantDecision.DECLINED.name))
+        db.queueEntryData().insertEntry(QueueEntry(1, 2, byteArrayOf(1, 2)))
+
+        assertEquals(androidx.work.ListenableWorker.Result.success(), BootRecoveryWorker(context, auditWorkerParameters()).doWork())
+
+        assertTrue(db.queueEntryData().getNextEntries(1).isEmpty())
+        assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.USAGE_EVENTS))
+        EnrolledWork.collectionWorkNames().forEach { assertTrue(it, live(it).isEmpty()) }
     }
 
     @Test fun settingsLiftTheHaltEvenWhenSyncWasAlreadyRecreated() {

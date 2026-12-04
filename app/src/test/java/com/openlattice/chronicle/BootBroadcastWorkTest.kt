@@ -10,12 +10,17 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
+import com.openlattice.chronicle.receivers.lifecycle.BootRecoveryWorker
 import com.openlattice.chronicle.receivers.lifecycle.StartOnBoot
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
+import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.enrollment.ENROLLMENT_REFRESH_WORK_NAME
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,7 +41,7 @@ import org.w3c.dom.Element
  * split workers are gone.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class)
+@Config(application = Application::class, shadows = [EnrollmentTestStores.LifecycleModules::class])
 class BootBroadcastWorkTest {
     @get:Rule val workManagerRule = WorkManagerRule()
     private val context: Context = ApplicationProvider.getApplicationContext()
@@ -79,11 +84,23 @@ class BootBroadcastWorkTest {
 
     private fun live(name: String) = work.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).filterNot { it.state.isFinished }
 
-    private fun deliver(action: String) {
+    private fun unlockMonitorStarts() = generateSequence { shadowOf(context as Application).nextStartedService }
+        .filter { it.component?.className == DeviceUnlockMonitoringService::class.java.name }.toList()
+
+    private fun deliver(action: String, expectedExpedited: Boolean = true) {
         context.sendBroadcast(Intent(action).setPackage(context.packageName))
         shadowOf(Looper.getMainLooper()).idle()
         if (action != Intent.ACTION_TIME_CHANGED) {
             shadowOf(checkNotNull(shadowOf(boot).originalPendingResult)).future.get(10, TimeUnit.SECONDS)
+            val recovery = live(BootRecoveryWorker.WORK_NAME).single()
+            onPersistenceWorker {
+                val spec = androidx.work.impl.WorkManagerImpl.getInstance(context).workDatabase.workSpecDao()
+                    .getWorkSpec(recovery.id.toString())!!
+                assertEquals(expectedExpedited, spec.expedited)
+                assertEquals(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST, spec.outOfQuotaPolicy)
+                assertEquals(androidx.work.ListenableWorker.Result.success(),
+                    BootRecoveryWorker(context, auditWorkerParameters()).doWork())
+            }
         }
     }
 
@@ -95,6 +112,58 @@ class BootBroadcastWorkTest {
             assertEquals(name, TimeUnit.MINUTES.toMillis(minutes), periodicity.repeatIntervalMillis)
         }
         for (name in EnrolledWorkBootTest.RETIRED_SPLIT_WORK) assertEquals("retired $name", emptyList<WorkInfo>(), live(name))
+    }
+
+    @Test @Config(sdk = [31, 34])
+    fun aBootBroadcastStartsUnlockMonitoringBeforeFinishing() {
+        EnrollmentTestStores.leaveEnrollmentUnpublished(context)
+        val startsAtFinish = CompletableFuture<List<Intent>>()
+        context.sendBroadcast(Intent(Intent.ACTION_BOOT_COMPLETED).setPackage(context.packageName))
+        shadowOf(Looper.getMainLooper()).idle()
+        val finished = shadowOf(checkNotNull(shadowOf(boot).originalPendingResult)).future
+        finished.addListener({
+            startsAtFinish.complete(unlockMonitorStarts())
+        }, { it.run() })
+
+        assertEquals("unlock monitoring starts while the broadcast still holds its exemption", 1,
+            startsAtFinish.get(10, TimeUnit.SECONDS).size)
+        assertEquals(1, live(BootRecoveryWorker.WORK_NAME).size)
+    }
+
+    @Test @Config(sdk = [31, 34])
+    fun anUpdateBroadcastFinishesWhileDatabaseInitializationIsBlocked() {
+        EnrollmentTestStores.leaveEnrollmentUnpublished(context)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        ResearchPersistenceGate.executeAsync {
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        assertTrue(entered.await(10, TimeUnit.SECONDS))
+        var finished: java.util.concurrent.Future<*>? = null
+        try {
+            context.sendBroadcast(Intent(Intent.ACTION_MY_PACKAGE_REPLACED).setPackage(context.packageName))
+            shadowOf(Looper.getMainLooper()).idle()
+            finished = shadowOf(checkNotNull(shadowOf(boot).originalPendingResult)).future
+            finished.get(1, TimeUnit.SECONDS)
+            assertTrue("no unlock monitor before authorization settles", unlockMonitorStarts().isEmpty())
+            assertEquals(1, live(BootRecoveryWorker.WORK_NAME).size)
+        } finally {
+            release.countDown()
+            finished?.get(10, TimeUnit.SECONDS)
+            onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
+        }
+        onPersistenceWorker {
+            assertEquals(androidx.work.ListenableWorker.Result.success(),
+                BootRecoveryWorker(context, auditWorkerParameters()).doWork())
+        }
+        assertEquals("the worker still recovers unlock monitoring after initialization", 1, unlockMonitorStarts().size)
+    }
+
+    @Test @Config(sdk = [26, 30])
+    fun preAndroid12BootRecoveryRunsWithoutAForegroundService() {
+        deliver(Intent.ACTION_MY_PACKAGE_REPLACED, expectedExpedited = false)
+        assertOneLiveScheduleEach()
     }
 
     @Test fun bootUpdateAndClockChangeLeaveOneLivePilotScheduleEach() {
