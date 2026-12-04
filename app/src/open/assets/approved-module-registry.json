@@ -175,6 +175,15 @@
       "deletion": {"discard": "clear_sensor_type_queue_ram_buffer_direct_boot_buffer_and_dead_letters", "hold": "retain_pending_queue_and_stop_collection", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
+      "id": "sensor_step_counter",
+      "fields": ["id", "sensor", "timestamp", "timezone", "x", "y", "z", "w", "accuracy", "values"],
+      "permissions": ["android.permission.ACTIVITY_RECOGNITION", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"],
+      "retention": {"local": "until_delivery_explicit_erasure_or_uninstall", "server": "study_policy"},
+      "destinations": ["active_enrollment_https_origin"],
+      "upload": {"family": "sensor", "authentication": "per_device_api_key", "retry": "immutable_batches_with_per_sample_receipts"},
+      "deletion": {"discard": "clear_sensor_type_queue_ram_buffer_direct_boot_buffer_and_dead_letters", "hold": "retain_pending_queue_and_stop_collection", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+    },
+    {
       "id": "connectivity_state",
       "fields": ["id", "connected", "eventType", "metered", "timestamp", "timezone", "transport", "validated"],
       "permissions": ["android.permission.ACCESS_NETWORK_STATE"],

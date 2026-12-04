@@ -63,7 +63,7 @@ A phone takes part in one study at a time. Only the data types the study turns o
 WHAT A STUDY CAN COLLECT (only if the study asks and you agree)
 
 - App use: which apps you open, when, and for how long; when the screen turns on and off and when the phone restarts; which app sent a notification and when you saw it (never what the notification said). Optionally, the name of the screen open inside an app. How much data each app sends and receives over Wi-Fi or mobile data.
-- Motion and phone sensors: accelerometer, gyroscope, magnetometer, light and proximity sensors and similar, at the rate the study sets. This runs with an ongoing notification so you can always see it.
+- Motion and phone sensors: accelerometer, gyroscope, magnetometer, light and proximity sensors and similar, at the rate the study sets, and the step counter once you allow Android's physical activity permission. This runs with an ongoing notification so you can always see it.
 - Phone details: brand, model and Android version; battery level; Wi-Fi or mobile connection type; settings such as dark mode, font size, Do Not Disturb and volume; storage; and whether location services are switched on (never your location).
 - Who is using the phone: if the study turns this on, Chronicle shows a question after you unlock the phone, and you tap whether you or someone else is using it. Only your answer and its time are recorded. Chronicle does not use the camera, your face, your fingerprint or your voice to tell who you are.
 - Reminders: notifications from the study that open its questionnaire.
@@ -72,7 +72,7 @@ Data is encrypted on the phone and sent only to the server of the study you join
 
 NEVER COLLECTED
 
-Your location, contacts, call or text logs, messages, what you type, what you read or watch inside apps, notification text, screenshots, photos, video, microphone audio, websites or searches, health records, step counts, advertising identifiers or financial information. Chronicle has no advertising, analytics or tracking software, and does not sell data or use it for advertising. Each study's consent must name its institution and research team and explain how long data is kept. Publishing Chronicle does not give the publisher access to any study's data.
+Your location, contacts, call or text logs, messages, what you type, what you read or watch inside apps, notification text, screenshots, photos, video, microphone audio, websites or searches, health records, advertising identifiers or financial information. Chronicle has no advertising, analytics or tracking software, and does not sell data or use it for advertising. Each study's consent must name its institution and research team and explain how long data is kept. Publishing Chronicle does not give the publisher access to any study's data.
 
 LEAVING A STUDY
 

@@ -24,7 +24,7 @@ WHAT A STUDY CAN COLLECT (only when requested and accepted)
   optionally the in-app screen name. Per-app bytes sent and received over Wi-Fi or cellular.
 - Motion and device sensors (accelerometer, gyroscope, magnetometer, gravity, rotation, light,
   proximity, significant motion, tilt, orientation) at the study's sampling rate up to 200 Hz, in a foreground
-  service with an ongoing notification.
+  service with an ongoing notification. The step counter, after Android's physical activity permission.
 - Device telemetry: device brand, model and Android version at enrollment, which sensors the
   device has, reboots, battery, connectivity type, settings such as dark mode, font size, Do
   Not Disturb, volume, storage, and whether location services are on (not a location).
@@ -39,7 +39,7 @@ is erased or Chronicle is uninstalled.
 
 NOT COLLECTED
 
-Health Connect or other health records, sleep or physical-activity recognition, step counts, media
+Health Connect or other health records, sleep or physical-activity recognition, media
 titles, audio status, interaction events, Notification Activity module records, app contents, typed
 text, messages, notification content, screenshots, websites or searches,
 location, contacts, call or SMS logs, photos, video, microphone audio, advertising identifiers or

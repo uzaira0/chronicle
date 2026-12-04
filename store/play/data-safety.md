@@ -9,7 +9,9 @@ server is "collected" even when encrypted and used only for research.
 
 Owner rulings 2026-11-04: Chronicle does not collect Play's **User IDs** (identifiers of an
 identifiable person, such as an account name) or **Fitness info** (exercise or physical activity);
-raw sensor samples and the study's participant reference are not declared as either. It does collect
+raw sensor samples and the study's participant reference are not declared as either. Version 95 adds the
+step counter (`sensor_step_counter`, cumulative steps since boot from the platform sensor); whether its
+samples change the Fitness info answer is the owner's decision. It does collect
 **Other user-generated content**. It does not collect **Other app performance data**. The
 Console form follows the upstream declaration for the remaining types.
 

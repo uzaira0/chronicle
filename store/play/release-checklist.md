@@ -8,10 +8,11 @@ evidence only. Current qualification evidence: `privacy.properties`, `verify-pla
 This checklist covers Chronicle Internal Testing of the open variant: exact-server enrollment,
 informed consent, the modules in `app/src/open/assets/approved-module-registry.json` (app usage
 and in-app activity class, device lifecycle and settings, battery, connectivity and app network
-usage, unlock-based user identification, 11 hardware sensors up to 200 Hz, upload diagnostics,
+usage, unlock-based user identification, 12 hardware sensors up to 200 Hz (the step counter after
+Android's physical activity permission), upload diagnostics,
 questionnaire reminders),
 reliable upload, and in-app Withdraw from study (stops collection and sends a withdrawal request; the
-study team keeps or erases earlier data according to the study's withdrawal policy). Interaction events, notification activity, audio, Health Connect, sleep, activity recognition and step counter are excluded;
+study team keeps or erases earlier data according to the study's withdrawal policy). Interaction events, notification activity, audio, Health Connect, sleep and activity recognition are excluded;
 a study enabling one is refused at enrollment.
 
 ## Merged source and diagnostic artifact

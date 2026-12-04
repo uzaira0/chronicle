@@ -31,7 +31,7 @@ class OpenPlayRegistryContractTest {
         CollectionModuleId.CONNECTIVITY_STATE,
         CollectionModuleId.DEVICE_SETTINGS,
         CollectionModuleId.APP_NETWORK_USAGE,
-    ) + (SensorCollectionModules.sensorModuleIds - CollectionModuleId.SENSOR_STEP_COUNTER)
+    ) + SensorCollectionModules.sensorModuleIds
 
     private val modules = AndroidDataCollectionSetting().effectiveModules().keys
     private val environment = CapabilityEnvironment(

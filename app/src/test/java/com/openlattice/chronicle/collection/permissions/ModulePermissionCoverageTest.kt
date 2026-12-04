@@ -173,8 +173,9 @@ class ModulePermissionCoverageTest {
         val undecided = module.copy(decision = ParticipantDecision.UNDECIDED)
         assertTrue(activeModulePermissionStatus(listOf(undecided), environment)
             .missingRuntime.isEmpty())
-        val excluded = activeModulePermissionStatus(listOf(module), environment.copy(distribution = DistributionChannel.OPEN))
-        assertTrue("Open's registry excludes step-counter collection, so it must not request access", excluded.missingRuntime.isEmpty())
+        // Open approves the step counter from version 95 (OpenStepCounterAccessTest); Amazon's registry still excludes it.
+        val excluded = activeModulePermissionStatus(listOf(module), environment.copy(distribution = DistributionChannel.AMAZON))
+        assertTrue("Amazon's registry excludes step-counter collection, so it must not request access", excluded.missingRuntime.isEmpty())
         assertTrue(excluded.runtimeAccessModules.isEmpty())
     }
 

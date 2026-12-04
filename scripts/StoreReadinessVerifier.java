@@ -69,8 +69,9 @@ public final class StoreReadinessVerifier {
                 "Play versionCode does not match the submission policy");
             require(policy.getProperty("version_name").equals(manifestElement.getAttributeNS(ANDROID, "versionName")),
                 "Play versionName does not match the submission policy");
+            // android.permission.ACTIVITY_RECOGNITION is allowed from version 95: the approved step counter needs it.
+            // The Google Activity Recognition API (the GMS permission) stays research-only.
             for (String forbidden : Set.of(
-                    "android.permission.ACTIVITY_RECOGNITION",
                     "com.google.android.gms.permission.ACTIVITY_RECOGNITION",
                     "android.permission.HIGH_SAMPLING_RATE_SENSORS",
                     "android.permission.BIND_ACCESSIBILITY_SERVICE",

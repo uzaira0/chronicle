@@ -6,9 +6,11 @@
   communities**. Chronicle is participant-facing software used by qualified researchers to collect
   consented research data under the applicable Institutional Review Board, Ethics Committee, or
   equivalent determination.
-- This release does not collect Health Connect records, sleep, or physical-activity recognition and
-  requests none of their permissions. It can collect motion and device sensor samples when a study
-  requests them. It does not diagnose, treat, or give medical advice.
+- This release does not collect Health Connect records, sleep, or physical-activity recognition (the
+  Google Activity Recognition API) and requests none of their permissions. It can collect motion and
+  device sensor samples when a study requests them, the step counter among them; reading the step
+  counter needs Android's physical activity permission (ACTIVITY_RECOGNITION), which it requests only
+  for a study that enables it. It does not diagnose, treat, or give medical advice.
 - Every study must maintain its applicable review-board determination and participant consent
   covering the research nature, purpose, duration, procedures, foreseeable risks, expected
   benefits, confidentiality and sharing, participant contact, and withdrawal process. Proof must be

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- The step counter sensor (sensor_step_counter in the approved registry) needs this runtime permission
+         on API 29+; the platform sensor needs no Google Play services. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
 
     <application android:networkSecurityConfig="@xml/open_network_security_config" />
 </manifest>
