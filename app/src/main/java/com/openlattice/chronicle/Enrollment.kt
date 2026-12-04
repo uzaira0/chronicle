@@ -5,6 +5,7 @@ import com.openlattice.chronicle.security.InvitedServerCa
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -79,10 +80,27 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     private lateinit var form: EnrollmentForm
     private var screen: EnrollmentScreen = EnrollmentScreen.Editing()
 
+    /** The participant's start screen check: recovery of an earlier attempt, then the pending invitation. */
+    private var startupCheckRunning = false
+
     private fun render(state: EnrollmentScreen) {
         screen = state
-        form.render(state)
+        form.render(when {
+            wizard.linkRefused -> state.withMessage(R.string.enrollment_finish_current_first)
+            state is EnrollmentScreen.Editing && state.message == null && wizard.accessCode == null ->
+                state.withMessage(R.string.enrollment_link_required)
+            else -> state
+        })
     }
+
+    /**
+     * Only an enrollment attempt that has begun refuses a new link: one under review or in the consent wizard, one
+     * being submitted, or a recovery cancellation. Every other screen hands the link to the startup check.
+     */
+    private val attemptInProgress: Boolean
+        get() = wizard.step is WizardStep.Reviewed || wizard.pendingReview != null ||
+            wizard.submissionState.value is EnrollmentScreen.Submitting ||
+            (screen as? EnrollmentScreen.Recovery)?.kind == RecoveryKind.CANCELLING
 
     /**
      * Context held across the disclosure / orientation wizard launches so the result callback can
@@ -96,8 +114,15 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         val submissionState = MutableLiveData<EnrollmentScreen?>()
         var pendingReview: EnrollmentInvitation? = null
         val reviewResult = MutableLiveData<EnrollmentReview?>()
-        /** The link's credential from the moment it is stripped until handleIntent adopts it. */
-        var detachedAccessCode: String? = null
+        /**
+         * The newest link not yet prefilled, held from the moment its credential is stripped from the Intent: the
+         * Activity's Intent never carries the credential again, so nothing else may be read for it.
+         */
+        var pendingInvitation: PendingInvitation? = null
+        /** The launch Intent is read once per ViewModel: a recreated screen's Intent is the stripped one. */
+        private var launchIntentHeld = false
+        /** A link arrived during an attempt in progress and was not used; the participant has not acted since. */
+        var linkRefused = false
         val accessCode: String?
             get() = when (val current = step) {
                 WizardStep.Idle -> null
@@ -105,10 +130,27 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
                 is WizardStep.Reviewed -> current.invitation.accessCode
             }
 
+        fun takePendingInvitation(): PendingInvitation? = pendingInvitation.also { pendingInvitation = null }
+
+        fun holdLaunchIntent(launch: Intent) {
+            if (launchIntentHeld) return
+            launchIntentHeld = true
+            holdInvitation(launch)
+        }
+
+        /** Strips the credential at once; a link replaces the pending invitation, so the newest link wins. */
+        fun holdInvitation(source: Intent) {
+            val accessCode = detachEnrollmentCredential(source)
+            if (source.isInvitation) {
+                pendingInvitation = PendingInvitation(checkNotNull(source.data), accessCode)
+                linkRefused = false
+            }
+        }
+
+        /** Ends the attempt. A pending invitation is not part of it and stays until it is handled. */
         fun clear() {
             invitationTrustGeneration = null
             step = WizardStep.Idle
-            detachedAccessCode = null
             pendingReview = null
             reviewResult.postValue(null)
         }
@@ -126,6 +168,8 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         }
     }
     private lateinit var wizard: WizardState
+
+    internal class PendingInvitation(val link: Uri, val accessCode: String?)
 
     private val orientationLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -149,15 +193,15 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         }
         setContentView(R.layout.activity_enrollment)
 
-        form = EnrollmentForm(this, onSubmit = { if (screen is EnrollmentScreen.Recovery) retryRecovery() else reviewThenEnroll() }, onDone = {
+        form = EnrollmentForm(this, onSubmit = {
+            wizard.linkRefused = false
+            if (screen is EnrollmentScreen.Recovery) retryRecovery() else reviewThenEnroll()
+        }, onDone = {
+            wizard.linkRefused = false
             if ((screen as? EnrollmentScreen.Recovery)?.kind?.canCancel == true) cancelPendingEnrollmentRecovery() else handleOnClickDone()
         })
 
-        wizard.submissionState.observe(this) { state ->
-            if (state == null) return@observe
-            if (state !is EnrollmentScreen.Submitting) wizard.clear()
-            render(state)
-        }
+        wizard.submissionState.observe(this, ::onSubmissionState)
         wizard.reviewResult.observe(this) { review ->
             if (review == null) return@observe
             val invitation = wizard.pendingReview ?: return@observe
@@ -166,25 +210,29 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
             onInvitationReviewed(invitation, review)
         }
 
+        wizard.holdLaunchIntent(intent)
         // Enrollment must load the study's configuration and show its per-module consent before
         // asking for sensitive OS access. Usage Access is requested later from Data Sharing, and
         // only when an accepted, active module actually needs it.
         if (wizard.submissionState.value != null) {
             render(checkNotNull(wizard.submissionState.value))
-        } else if (savedInstanceState != null && wizard.step != WizardStep.Idle) {
-            // Configuration change: the stripped Intent no longer carries the credential, so do not
-            // re-handle it. The retained invitation / wizard state stays, and the launchers deliver
+        } else if (savedInstanceState != null && wizard.step != WizardStep.Idle && wizard.pendingInvitation == null) {
+            // Configuration change: the retained invitation / wizard state stays, and the launchers deliver
             // the pending disclosure or orientation result to this new instance.
             render(if (wizard.pendingReview != null) EnrollmentScreen.Reviewing()
                 else if (wizard.step is WizardStep.Reviewed) EnrollmentScreen.Reviewing(loading = false)
                 else EnrollmentScreen.Editing())
         } else {
-            // A recreation before handleIntent ran finds the credential already stripped.
-            resumeIssuedEnrollmentOrHandleIntent(
-                intent,
-                detachEnrollmentCredential(intent) ?: wizard.detachedAccessCode.takeIf { savedInstanceState != null },
-            )
+            // The previous screen's check, if any, posted to a destroyed screen; its pending invitation is still held.
+            runStartupCheck()
         }
+    }
+
+    private fun onSubmissionState(state: EnrollmentScreen?) {
+        if (state == null) return
+        if (state !is EnrollmentScreen.Submitting) wizard.clear()
+        render(state)
+        if (state is EnrollmentScreen.Editing) handlePendingInvitation()
     }
 
     /** Coming back to a recovery screen retries it, as opening the app does. */
@@ -194,53 +242,56 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     }
 
     private fun retryRecovery() {
-        if ((screen as? EnrollmentScreen.Recovery)?.kind?.canRetry == true) {
-            resumeIssuedEnrollmentOrHandleIntent(intent, wizard.detachedAccessCode)
-        }
+        if ((screen as? EnrollmentScreen.Recovery)?.kind?.canRetry == true) runStartupCheck()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val detachedAccessCode = detachEnrollmentCredential(intent)
-        if (wizard.step is WizardStep.Reviewed || screen.isBusy) {
-            render(screen.withMessage(R.string.enrollment_finish_current_first))
+        if (attemptInProgress) {
+            detachEnrollmentCredential(intent)
+            if (intent.isInvitation) {
+                wizard.linkRefused = true
+                render(screen)
+            }
             return
         }
-        resumeIssuedEnrollmentOrHandleIntent(intent, detachedAccessCode)
+        wizard.holdInvitation(intent)
+        // A running check reads the pending invitation when it ends.
+        if (!startupCheckRunning) runStartupCheck()
     }
 
-    private fun resumeIssuedEnrollmentOrHandleIntent(
-        sourceIntent: Intent,
-        detachedAccessCode: String? = detachEnrollmentCredential(sourceIntent),
-    ) {
-        wizard.detachedAccessCode = detachedAccessCode
-        val invitationOpened = sourceIntent.action == Intent.ACTION_VIEW && sourceIntent.data != null
+    private fun runStartupCheck() {
+        startupCheckRunning = true
+        wizard.submissionState.value = null
         render(EnrollmentScreen.Reviewing(message = screen.message))
         executor.execute {
             val recovery = EnrollmentRecoveryManager.resumeIfNeeded(applicationContext)
             val enrollmentAlreadyComplete = recovery == EnrollmentRecoveryResult.NONE &&
                 runCatching { EnrollmentSettings(applicationContext).hasConfiguredEnrollmentOrThrow() }.getOrDefault(false)
             val enrolled = enrollmentAlreadyComplete || recovery == EnrollmentRecoveryResult.COMPLETED
-            val existingMessage = if (invitationOpened && enrolled) existingInvitationMessage(applicationContext, sourceIntent) else null
+            val configured = if (enrolled) configuredEnrollment(applicationContext) else null
             postIfCurrent {
+                startupCheckRunning = false
                 when (recovery) {
                     EnrollmentRecoveryResult.NONE, EnrollmentRecoveryResult.COMPLETED -> if (enrolled) {
-                        showEnrollmentResult(existingMessage ?: R.string.device_enroll_success)
+                        val opened = wizard.takePendingInvitation()
+                        showEnrollmentResult(if (opened == null) R.string.device_enroll_success
+                            else existingInvitationMessage(configured, opened.link))
                     } else {
                         render(EnrollmentScreen.Editing())
-                        handleIntent(sourceIntent, detachedAccessCode)
+                        handlePendingInvitation()
                     }
                     EnrollmentRecoveryResult.RETRY_REQUIRED,
                     EnrollmentRecoveryResult.STATUS_UNAVAILABLE -> showIssuedEnrollmentRecoveryRetry(recovery)
                     EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED ->
-                        showPendingEnrollmentRecoveryRetry()
+                        render(EnrollmentScreen.Recovery(RecoveryKind.PENDING))
                     EnrollmentRecoveryResult.TERMINAL_FAILURE,
                     EnrollmentRecoveryResult.CANCELLED,
                     EnrollmentRecoveryResult.STUDY_CHANGED,
                     EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
                     EnrollmentRecoveryResult.SERVER_REFUSED -> {
                         wizard.clear()
-                        handleIntent(sourceIntent, detachedAccessCode)
+                        handlePendingInvitation()
                         render(EnrollmentScreen.Editing(recoveryEndMessage(recovery) ?: R.string.enrollment_recovery_unrecoverable))
                     }
                 }
@@ -248,12 +299,12 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         }
     }
 
-    private fun handleIntent(intent: Intent, detachedAccessCode: String?) {
+    private fun handlePendingInvitation() {
+        val invitation = wizard.pendingInvitation ?: return
         wizard.submissionState.value = null
-        val uri = intent.data
-        if (intent.action != Intent.ACTION_VIEW || uri == null) return
-        when (val link = parseEnrollmentLink(uri.toString(), detachedAccessCode)) {
+        when (val link = parseEnrollmentLink(invitation.link.toString(), invitation.accessCode)) {
             is EnrollmentLink.Invalid -> {
+                wizard.pendingInvitation = null
                 endInvitation(link.message)
             }
             is EnrollmentLink.Prefill -> {
@@ -261,8 +312,12 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
                 render(EnrollmentScreen.Reviewing())
                 executor.execute {
                     try {
-                        wizard.invitationTrustGeneration = InvitedServerCa.replace(applicationContext, link.serverUrl, link.serverCa)
+                        val trustGeneration = InvitedServerCa.replace(applicationContext, link.serverUrl, link.serverCa)
                         postIfCurrent {
+                            // A newer link arrived meanwhile and started its own check, which prefills that link.
+                            if (wizard.pendingInvitation !== invitation) return@postIfCurrent
+                            wizard.pendingInvitation = null
+                            wizard.invitationTrustGeneration = trustGeneration
                             wizard.step = link.accessCode?.let(WizardStep::Invited) ?: WizardStep.Idle
                             form.prefill(link)
                             render(EnrollmentScreen.Editing(screen.message))
@@ -284,22 +339,13 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     }
 
     private fun cancelPendingEnrollmentRecovery() {
-        render(EnrollmentScreen.Recovery(RecoveryKind.CANCELLING,
-            screen.message ?: R.string.enrollment_pending_retry))
+        wizard.submissionState.value = EnrollmentScreen.Recovery(RecoveryKind.CANCELLING,
+            screen.message ?: R.string.enrollment_pending_retry)
         executor.execute {
             val cancelled = EnrollmentRecoveryManager.cancelPendingAttempt(applicationContext)
-            postIfCurrent {
-                if (cancelled) {
-                    wizard.clear()
-                }
-                render(if (cancelled) EnrollmentScreen.Editing(R.string.enrollment_attempt_cancelled)
-                    else EnrollmentScreen.Recovery(RecoveryKind.CANCELLATION_FAILED))
-            }
+            wizard.submissionState.postValue(if (cancelled) EnrollmentScreen.Editing(R.string.enrollment_attempt_cancelled)
+                else EnrollmentScreen.Recovery(RecoveryKind.CANCELLATION_FAILED))
         }
-    }
-
-    private fun showPendingEnrollmentRecoveryRetry() {
-        render(EnrollmentScreen.Recovery(RecoveryKind.PENDING))
     }
 
     private fun showIssuedEnrollmentRecoveryRetry(result: EnrollmentRecoveryResult = EnrollmentRecoveryResult.RETRY_REQUIRED) {
@@ -359,6 +405,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     }
 
     private fun onDisclosureResult(resultCode: Int) {
+        wizard.linkRefused = false
         val reviewed = wizard.step as? WizardStep.Reviewed
         if (resultCode != RESULT_OK || reviewed == null) {
             endInvitation(R.string.enrollment_cancelled_nothing_collected)
@@ -383,6 +430,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
      * decline, which the wizard returns as RESULT_CANCELED) → abort, nothing enrolled.
      */
     private fun onOrientationResult(resultCode: Int, data: Intent?) {
+        wizard.linkRefused = false
         if (resultCode != RESULT_OK || wizard.step !is WizardStep.Reviewed) {
             endInvitation(R.string.enrollment_cancelled_nothing_collected)
             return
@@ -592,12 +640,17 @@ private fun detachEnrollmentCredential(intent: Intent): String? {
     return accessCode
 }
 
-/** Explains why a reopened invitation cannot enroll this already-enrolled device. Reads the database. */
-private fun existingInvitationMessage(context: Context, sourceIntent: Intent): Int {
-    val existing = runCatching {
-        ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()
-    }.getOrNull() ?: return R.string.server_load_failed
-    val invitation = sourceIntent.data?.let { parseEnrollmentLink(it.toString(), null) } as? EnrollmentLink.Prefill
+private val Intent.isInvitation: Boolean get() = action == Intent.ACTION_VIEW && data != null
+
+/** Reads the database; null when it cannot be read. */
+private fun configuredEnrollment(context: Context): UploadServerEntity? = runCatching {
+    ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()
+}.getOrNull()
+
+/** Explains why a reopened invitation cannot enroll this already-enrolled device. */
+private fun existingInvitationMessage(existing: UploadServerEntity?, link: Uri): Int {
+    if (existing == null) return R.string.server_load_failed
+    val invitation = parseEnrollmentLink(link.toString(), null) as? EnrollmentLink.Prefill
     return existingEnrollmentMessage(
         existing, invitation?.serverUrl, invitation?.studyId, invitation?.participantId,
     )

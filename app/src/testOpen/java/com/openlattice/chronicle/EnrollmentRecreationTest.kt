@@ -83,9 +83,12 @@ class EnrollmentRecreationTest {
         ActivityScenario.launch<Enrollment>(
             Intent(context, Enrollment::class.java).setAction(Intent.ACTION_VIEW).setData(link),
         ).use { scenario ->
-            // Retained synchronously, before the background recovery check reaches handleIntent.
+            // Retained synchronously: pending until the background trust check prefills it, then on the wizard step.
+            // Which of the two holds it here depends on whether that check has finished, so either may.
             scenario.onActivity { activity ->
-                assertEquals(accessCode, ViewModelProvider(activity)[Enrollment.WizardState::class.java].detachedAccessCode)
+                val wizard = ViewModelProvider(activity)[Enrollment.WizardState::class.java]
+                assertEquals(accessCode, wizard.pendingInvitation?.accessCode ?: wizard.accessCode)
+                assertEquals(null, activity.intent.data?.fragment)
             }
             scenario.recreate()
             settle()
