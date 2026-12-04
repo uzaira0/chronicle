@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.device.healthCheckpointScopeKey
 import com.openlattice.chronicle.collection.device.healthCheckpointEndKey
 import com.openlattice.chronicle.collection.device.healthConnectTestFeatures
@@ -92,6 +93,7 @@ class AndroidSweepReview5RecoveryTest {
     }
 
     @Before fun setUp() = worker {
+        AuditStores.grantPrivateReceiverPermission(context)
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         val prefs = context.getSharedPreferences("sweep-review5-recovery", Context.MODE_PRIVATE)
         prefs.edit().clear().putString(STUDY_ID, "11111111-1111-1111-1111-111111111111")

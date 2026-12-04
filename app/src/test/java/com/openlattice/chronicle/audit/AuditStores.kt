@@ -60,6 +60,14 @@ object AuditStores {
         EnrollmentTestStores.install(context, enrolled, manifestOverrides)
     }
 
+    /**
+     * The signature permission AndroidX Core declares for private dynamic receivers, which Android grants this app at
+     * install and Robolectric does not. Below Android 13 registerPrivateReceiver requires it; the sensor service's burst
+     * alarm receiver is one, so a test that starts the real service there grants it first.
+     */
+    fun grantPrivateReceiverPermission(context: Context) = shadowOf(context.applicationContext as Application)
+        .grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+
     internal fun enroll(
         context: Context,
         db: ChronicleDb,

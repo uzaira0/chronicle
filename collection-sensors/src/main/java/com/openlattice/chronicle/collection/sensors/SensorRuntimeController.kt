@@ -126,6 +126,15 @@ public class SensorRuntimeController(
 
         /** Base max-report-latency in microseconds (multiplied in degraded mode). */
         private const val BASE_MAX_REPORT_LATENCY_US = 5_000_000
+
+        /** Seconds a burst's wake lock outlives its active phase, for the flush; the lock's timeout, not its hold. */
+        public const val BURST_WAKE_MARGIN_SECONDS: Long = 15L
+
+        /**
+         * The shortest idle gap left to a wakeup alarm. Android rations an app's allow-while-idle alarms
+         * (`AlarmManager.setAndAllowWhileIdle`; 72 an hour on API 36, one per 50 s on average); a shorter gap stays awake.
+         */
+        public const val MIN_WAKEUP_DELAY_SECONDS: Long = 60L
     }
 
     private val buffer = ArrayBlockingQueue<SensorSampleEntry>(MAX_BUFFERED_SAMPLES)
@@ -450,22 +459,43 @@ public class SensorRuntimeController(
         val admitted = try { collectionGate(sensorType) && prepareCollection() && shouldCollect() }
         catch (error: Exception) {
             Log.w(TAG, "Sensor admission failed; active phase will retry", error)
-            scheduler.schedule(STORAGE_RETRY_DELAY_SECONDS) { if (!scheduler.isShutdown()) scheduleCycle(sensorType) }
+            scheduleNextCycle(sensorType, STORAGE_RETRY_DELAY_SECONDS)
             return
         }
         if (admitted) {
+            // The CPU stays awake for the burst's active seconds only; its end and flush run inside them.
+            val awake = scheduler.keepAwake(activeSeconds + BURST_WAKE_MARGIN_SECONDS)
             startCollecting(sensorType, mode)
             scheduler.schedule(activeSeconds) {
-                stopCollecting(sensorType)
-                flushBuffer()
-                scheduler.schedule(idleSeconds) {
-                    if (!scheduler.isShutdown()) scheduleCycle(sensorType)
+                try {
+                    stopCollecting(sensorType)
+                    flushBuffer()
+                    scheduleNextCycle(sensorType, idleSeconds)
+                } finally {
+                    awake.close()
                 }
             }
         } else {
             // A skipped active phase retries after a full period, including full-duty sensors.
-            scheduler.schedule(periodSeconds * mode.multiplier) {
-                if (!scheduler.isShutdown()) scheduleCycle(sensorType)
+            scheduleNextCycle(sensorType, periodSeconds * mode.multiplier)
+        }
+    }
+
+    /**
+     * The next burst starts on a wakeup alarm, so sleep and Doze cannot stop the duty cycle. A gap shorter than Android
+     * dispatches allow-while-idle alarms is bridged awake instead, so a full-duty sensor keeps its cadence.
+     */
+    private fun scheduleNextCycle(sensorType: AndroidSensorType, delaySeconds: Long) {
+        val next = { if (!scheduler.isShutdown()) scheduleCycle(sensorType) }
+        if (delaySeconds >= MIN_WAKEUP_DELAY_SECONDS) {
+            scheduler.scheduleWakeup(delaySeconds, next)
+        } else {
+            val bridge = scheduler.keepAwake(delaySeconds + BURST_WAKE_MARGIN_SECONDS)
+            try {
+                scheduler.schedule(delaySeconds) { try { next() } finally { bridge.close() } }
+            } catch (error: RuntimeException) {
+                bridge.close()
+                throw error
             }
         }
     }

@@ -24,7 +24,7 @@ import com.openlattice.chronicle.collection.directboot.DirectBootDrainWorker
 import com.openlattice.chronicle.collection.directboot.DirectBootSampleBuffer
 import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
-import com.openlattice.chronicle.collection.sensors.ExecutorSensorRuntimeScheduler
+import com.openlattice.chronicle.collection.sensors.WakingSensorRuntimeScheduler
 import com.openlattice.chronicle.collection.sensors.SensorGateway
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeSettings
@@ -75,7 +75,7 @@ private val TAG = HardwareSensorService::class.java.simpleName
  * Everything the controller owns it owns through seams: [SensorGateway] (SensorManager /
  * BatteryManager / PowerManager), [SensorSampleSink] (the sanctioned `sensor_samples`
  * writer), [SensorSettingsRuntimeSettings] (the duty-cycle config) and
- * [ExecutorSensorRuntimeScheduler] (the duty-cycle scheduler). Every collected sample is
+ * [WakingSensorRuntimeScheduler] (the duty-cycle scheduler). Every collected sample is
  * written through the sink.
  *
  * `startService`/`stopService` are the entry points.
@@ -409,7 +409,7 @@ class HardwareSensorService @JvmOverloads constructor(
                 override fun dutyCyclePeriodSeconds(sensor: AndroidSensorType) = snapshot.config(sensor).dutyCyclePeriodSeconds
             },
             sink = directBootSink(buffer),
-            scheduler = ExecutorSensorRuntimeScheduler(),
+            scheduler = WakingSensorRuntimeScheduler(applicationContext),
             collectionGate = { sensorType -> sensorType in collectable },
             reportLoss = { code, count -> Log.w(TAG, "$count direct-boot sensor sample(s) affected: $code") },
             zeroWrittenIsCountedLoss = true,
@@ -612,7 +612,7 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
             db.sensorSampleDao(),
             persistenceGuard = ResearchPersistenceGate.guard(appContext),
         ),
-        scheduler = ExecutorSensorRuntimeScheduler(),
+        scheduler = WakingSensorRuntimeScheduler(appContext),
         // Per-sensor collection gate (design §7, per-sensor consent redesign): even if a
         // legacy path started this service, no sample for a given sensor is persisted until
         // that sensor's module is server-enabled AND acknowledged on-device. Fail-closed.

@@ -69,6 +69,7 @@ class SensorServiceBoundaryRegressionTest {
     private lateinit var prefs: SharedPreferences
     private val lock = ReentrantReadWriteLock(true)
     @Before fun setUp() {
+        AuditStores.grantPrivateReceiverPermission(context)
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         prefs = context.getSharedPreferences("sensor-service-boundary", Context.MODE_PRIVATE)
         prefs.edit().clear().putString(STUDY_ID, "11111111-1111-1111-1111-111111111111")

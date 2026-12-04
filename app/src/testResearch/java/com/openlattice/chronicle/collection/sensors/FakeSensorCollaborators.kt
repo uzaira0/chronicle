@@ -151,6 +151,26 @@ class ManualSensorRuntimeScheduler(
         scheduled.addLast(delaySeconds to task)
     }
 
+    /** The delay of every wakeup alarm requested, in order; each also queues in [scheduled]. */
+    val wakeupDelays = mutableListOf<Long>()
+    /** The timeout of every wake lock taken, in order. */
+    val awakeTimeouts = mutableListOf<Long>()
+    /** Wake locks taken and not yet closed. */
+    var heldAwake = 0
+
+    override fun scheduleWakeup(delaySeconds: Long, task: () -> Unit) {
+        if (shutdown) return
+        wakeupDelays += delaySeconds
+        scheduled.addLast(delaySeconds to task)
+    }
+
+    override fun keepAwake(timeoutSeconds: Long): AutoCloseable {
+        awakeTimeouts += timeoutSeconds
+        heldAwake++
+        var open = true
+        return AutoCloseable { if (open) { open = false; heldAwake-- } }
+    }
+
     override fun execute(task: () -> Unit) {
         if (shutdown) return
         executeCount++

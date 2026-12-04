@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.audit.AuditStores
 import android.app.Application
 import android.content.Context
 import android.database.sqlite.SQLiteException
@@ -59,6 +60,7 @@ class AndroidSweepReview6RegressionTest {
     }
 
     @Before fun setUp() = worker {
+        AuditStores.grantPrivateReceiverPermission(context)
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         val prefs = context.getSharedPreferences("sweep-review6", Context.MODE_PRIVATE)
         prefs.edit().clear().putString(STUDY_ID, "11111111-1111-1111-1111-111111111111")
