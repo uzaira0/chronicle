@@ -310,6 +310,16 @@ public class SensorRuntimeController(
         }
         val origin = observationAdmission(sensorType)
         if (!origin.isCurrent()) return@sampleLease
+        val missing = gateway.missingPermissions(sensorType)
+        if (missing.isNotEmpty()) {
+            // Retrying cannot help until the participant grants access; granting it restarts the service, which re-arms.
+            clearPersistentRetry(sensorType)
+            Log.w(TAG, "Persistent sensor ${sensorType.name} waits for Android access: $missing")
+            // Reported once this lease is released: the report writes a diagnostic of its own.
+            try { scheduler.execute { gateway.reportAccessMissing(sensorType, missing) } }
+            catch (error: RejectedExecutionException) { Log.w(TAG, "Access report skipped after scheduler shutdown", error) }
+            return@sampleLease
+        }
         if (gateway.registerPersistentSensor(sensorType, settings.samplingRateHz(sensorType))) {
             persistentOrigins[sensorType] = origin
             armedPersistent.add(sensorType)

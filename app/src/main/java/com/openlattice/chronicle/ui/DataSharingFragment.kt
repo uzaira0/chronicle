@@ -174,6 +174,11 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
     private fun onCollectionPermissionResult() {
         moduleReview.permissionRequestInFlight = false
         moduleReview.permissionFollowUpPending = true
+        // A grant takes effect now: the sensor service re-arms a sensor that waited for it (the step counter).
+        val appContext = requireContext().applicationContext
+        lifecycleScope.launch(storageFailureHandler()) {
+            withContext(Dispatchers.IO) { CollectionLoopCoordinator(appContext).updateSensorService() }
+        }
         continuePermissionFollowUp()
     }
 

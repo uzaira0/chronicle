@@ -40,6 +40,18 @@ class SensorPlatformGateTest {
         } finally { gateway.unregisterAll() }
     }
 
+    @Test @Config(sdk = [36])
+    fun onlyAStepCounterTheDeviceHasWaitsForActivityRecognition() {
+        shadowOf(app).denyPermissions(Manifest.permission.ACTIVITY_RECOGNITION)
+        val gateway = gateway()
+        // No step counter: no grant could arm one, so the participant is not asked for access.
+        assertEquals(emptySet<String>(), gateway.missingPermissions(AndroidSensorType.stepCounter))
+        shadowOf(manager).addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_STEP_COUNTER).build())
+        assertEquals(setOf(Manifest.permission.ACTIVITY_RECOGNITION), gateway.missingPermissions(AndroidSensorType.stepCounter))
+        shadowOf(app).grantPermissions(Manifest.permission.ACTIVITY_RECOGNITION)
+        assertEquals(emptySet<String>(), gateway.missingPermissions(AndroidSensorType.stepCounter))
+    }
+
     @Test @Config(sdk = [30, Build.VERSION_CODES.S, 36])
     fun the200HzStudyCeilingRegistersWithoutHighRatePermission() {
         shadowOf(manager).addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())

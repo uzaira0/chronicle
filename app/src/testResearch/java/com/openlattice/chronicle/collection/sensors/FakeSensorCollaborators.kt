@@ -24,6 +24,8 @@ class FakeSensorGateway : SensorGateway {
 
     var powerSaveMode = false
     var batteryPercent = 100
+    /** Android access each sensor still lacks (the step counter's activity recognition). */
+    val missing = mutableMapOf<AndroidSensorType, Set<String>>()
 
     val registeredContinuous = mutableListOf<AndroidSensorType>()
     /** Per-sensor sampling period a continuous sensor was registered at (proves per-sensor Hz). */
@@ -50,6 +52,15 @@ class FakeSensorGateway : SensorGateway {
     }
 
     override fun isPowerSaveMode(): Boolean = powerSaveMode
+
+    override fun missingPermissions(sensorType: AndroidSensorType): Set<String> = missing[sensorType].orEmpty()
+
+    /** Every [reportAccessMissing], in order. */
+    val accessReports = mutableListOf<Pair<AndroidSensorType, Set<String>>>()
+
+    override fun reportAccessMissing(sensorType: AndroidSensorType, permissions: Set<String>) {
+        accessReports += sensorType to permissions
+    }
 
     override fun batteryLevelPercent(): Int = batteryPercent
 

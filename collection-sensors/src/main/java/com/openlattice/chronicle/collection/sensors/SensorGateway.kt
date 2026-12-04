@@ -123,6 +123,21 @@ public interface SensorGateway {
     ): Boolean
 
     /**
+     * The Android runtime permissions [sensorType] needs on this device that this app does not hold (the step counter
+     * needs activity recognition from Android 10). A sensor with any is not registered: Android would refuse it until
+     * access is granted. A sensor the device lacks needs none: no grant could arm it, and the availability report
+     * already tells the study it is missing.
+     */
+    public fun missingPermissions(sensorType: AndroidSensorType): Set<String> = emptySet()
+
+    /**
+     * [sensorType] was accepted but stays unarmed until the participant grants [permissions] ([missingPermissions]). Called
+     * on the scheduler thread outside the sample lease: the app records missing collection access, which reaches the study
+     * and the dashboard.
+     */
+    public fun reportAccessMissing(sensorType: AndroidSensorType, permissions: Set<String>) {}
+
+    /**
      * Unregisters only the **continuous** (duty-cycled) listeners, leaving persistent
      * sensors armed. Called at the end of each duty-cycle active phase so streaming sensors
      * stop while event sensors keep listening.
@@ -160,6 +175,7 @@ public class AndroidSensorGateway(
     context: Context,
     private val listener: SensorGateway.SampleListener,
     private val captureAdmission: (AndroidSensorType) -> CollectionPersistenceGuard = { CollectionPersistenceGuard.ALLOW },
+    private val onAccessMissing: (AndroidSensorType, Set<String>) -> Unit = { _, _ -> },
 ) : SensorGateway {
 
     private val appContext = context.applicationContext
@@ -295,10 +311,17 @@ public class AndroidSensorGateway(
             }
         }
 
+    override fun missingPermissions(sensorType: AndroidSensorType): Set<String> {
+        if (sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(sensorType)) == null) return emptySet()
+        return ModulePermissions.runtimePermissionsFor(listOf(SensorCollectionModules.moduleFor(sensorType)), Build.VERSION.SDK_INT)
+            .filterTo(linkedSetOf()) { appContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    }
+
+    override fun reportAccessMissing(sensorType: AndroidSensorType, permissions: Set<String>): Unit =
+        onAccessMissing(sensorType, permissions)
+
     private fun registerIfPermitted(sensorType: AndroidSensorType, register: () -> Boolean): Boolean {
-        val required = ModulePermissions.runtimePermissionsFor(
-            listOf(SensorCollectionModules.moduleFor(sensorType)), Build.VERSION.SDK_INT)
-        if (required.any { appContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) return false
+        if (missingPermissions(sensorType).isNotEmpty()) return false
         return try {
             register()
         } catch (error: SecurityException) {

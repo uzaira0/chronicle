@@ -601,6 +601,9 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
             }
         },
         captureAdmission = { ResearchPersistenceGate.captureObservation(appContext, SensorCollectionModules.moduleFor(it)) },
+        // The step counter without activity recognition: a COLLECTION_ACCESS_MISSING diagnostic for the study, and the
+        // dashboard's access card, instead of three silent registration retries.
+        onAccessMissing = { _, _ -> recordCollectionAccessLoss(appContext) },
     )
     built = SensorRuntimeController(
         gateway = gateway,
