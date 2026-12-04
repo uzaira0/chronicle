@@ -6,11 +6,16 @@ import com.squareup.moshi.JsonWriter
 import com.squareup.moshi.Types
 import java.io.IOException
 import java.lang.reflect.Type
+import java.util.zip.Deflater
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.Buffer
 import okio.BufferedSink
 import okio.ByteString
+import okio.DeflaterSink
 import okio.ForwardingSink
 import okio.buffer
 
@@ -64,3 +69,26 @@ class CollectedUploadBody<T> private constructor(private val bytes: ByteString) 
 }
 
 private class BodyBudgetExceeded : IOException()
+
+/**
+ * Sends every collected upload deflated (`Content-Encoding: deflate`, the zlib format of RFC 9110). The server's mobile
+ * filter inflates it, bounded by the request budget, before authentication or any handler reads the body, so the JSON a
+ * handler sees is [CollectedUploadBody]'s exact bytes. Enrolled uploads authenticate with the device key; no signature
+ * covers their body.
+ */
+internal object DeflateCollectedUploads : Interceptor {
+    const val CONTENT_ENCODING = "Content-Encoding"
+    const val DEFLATE = "deflate"
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val body = request.body as? CollectedUploadBody<*> ?: return chain.proceed(request)
+        if (request.header(CONTENT_ENCODING) != null) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().header(CONTENT_ENCODING, DEFLATE)
+            .method(request.method, deflate(body).toRequestBody(body.contentType())).build())
+    }
+
+    /** The bytes that travel for [body]. */
+    fun deflate(body: CollectedUploadBody<*>): ByteString =
+        Buffer().also { output -> DeflaterSink(output, Deflater()).buffer().use { body.writeTo(it) } }.readByteString()
+}

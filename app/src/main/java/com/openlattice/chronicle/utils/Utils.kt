@@ -19,6 +19,7 @@ import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.security.ResponseSizeLimitInterceptor
 import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
+import com.openlattice.chronicle.services.upload.DeflateCollectedUploads
 import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.notifications.UNLOCK_MONITORING_CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.NotificationDetails
@@ -245,6 +246,8 @@ object Utils {
                         .build()
                 )
             }
+            // Collected uploads go deflated; the server inflates them before reading.
+            .addInterceptor(DeflateCollectedUploads)
             // The server's release, which decides when rows it refused by name are sent again.
             .addInterceptor { chain ->
                 chain.proceed(chain.request()).also { ServerRelease.observe(trustedBaseUrl, it.header(ServerRelease.HEADER)) }
