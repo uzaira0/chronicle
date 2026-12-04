@@ -72,7 +72,7 @@ public class UsageEventsCollectionModule(
      * `startEpochMs` is the earliest admitted recovery time after a confirmed wall-clock rewind**: the usage module owns its own cursor
      * (the `usage_poll_checkpoints` row), so the window's start cannot override it.
      * [CollectionWindow.endEpochMs] is the current poll timestamp
-     * (the begin time of the next poll). An unavailable read or unresolved reboot clock leaves the checkpoint unchanged.
+     * (the begin time of the next poll). An unavailable read leaves the checkpoint unchanged.
      *
      * @throws Exception propagated verbatim from [UsageEventPoller.poll] — a
      *   `UsageStatsManager` failure is surfaced, never
@@ -87,7 +87,7 @@ public class UsageEventsCollectionModule(
         return try {
             // A concurrent flush can pass this poll's end, but cannot put its cursor ahead of the live clock.
             val future = previous > current && previous > wallMillis()
-            val start = checkpointStore.pollStart(previous, current, window.startEpochMs, future) ?: return null
+            val start = checkpointStore.pollStart(previous, current, window.startEpochMs, future)
             val events = poller.poll(start, current, users) ?: return null
             Log.i(TAG, "usage events poll collected ${events.size} event(s)")
             UsagePollOutcome(events, currentPollTimestamp = current, previousPollTimestamp = previous, clockRewound = start < previous)

@@ -6,7 +6,7 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.hasUsageSettingPermission
 import com.openlattice.chronicle.serialization.JsonSerializer
-import com.openlattice.chronicle.services.upload.withClientEventId
+import com.openlattice.chronicle.services.upload.withClientEventIds
 import com.openlattice.chronicle.storage.QueueEntry
 
 internal const val TAG = "UsageMonitoringWorker"
@@ -35,11 +35,7 @@ internal fun buildUsageQueueEntries(
     nextId: () -> Long
 ): List<QueueEntry> {
     var writeTimestamp = firstWriteTimestamp
-    return queueEntry.chunked(1000).map { chunk ->
-        QueueEntry(
-            writeTimestamp++,
-            nextId(),
-            JsonSerializer.serializeQueueEntry(ChronicleData(chunk.map(::withClientEventId)))
-        )
+    return withClientEventIds(queueEntry).chunked(1000).map { chunk ->
+        QueueEntry(writeTimestamp++, nextId(), JsonSerializer.serializeQueueEntry(ChronicleData(chunk)))
     }
 }

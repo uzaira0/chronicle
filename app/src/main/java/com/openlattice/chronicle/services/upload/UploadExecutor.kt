@@ -60,7 +60,9 @@ class UploadExecutor(
                     .associate { it.rowId to (it.settingsVersion to it.decisionSeq) }
                 val revision = rows.takeWhile { captures[it.queueKey] == captures[rows.first().queueKey] }
                 cursor = revision.last()
-                revision.flatMap(::items).takeIf { it.isNotEmpty() }?.let { return it }
+                // A replayed event repeats its queued ID, and one body names an ID once: a repeat waits for the next run.
+                revision.flatMap(::items).distinctBy { (it.sample as? ExtractedUsageEvent)?.clientEventId ?: it }
+                    .takeIf { it.isNotEmpty() }?.let { return it }
             }
         }
 
@@ -71,7 +73,7 @@ class UploadExecutor(
             }
             // Rows queued before client event IDs existed get theirs once, persisted before the first send.
             if (samples.any { it is ExtractedUsageEvent && it.clientEventId == null }) {
-                db.updateUsageData(row, JsonSerializer.serializeQueueEntry(samples.map(::withClientEventId)))
+                db.updateUsageData(row, JsonSerializer.serializeQueueEntry(withClientEventIds(samples)))
                 return reread(row)
             }
             return samples.withIndex().filterNot { (_, sample) -> held(sample) }.map { UsageItem(row, it.index, it.value) }

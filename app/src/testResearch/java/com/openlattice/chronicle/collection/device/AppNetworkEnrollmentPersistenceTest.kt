@@ -34,6 +34,7 @@ import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManage
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalWorker
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
+import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.lang.reflect.Proxy
@@ -70,7 +71,6 @@ class AppNetworkEnrollmentPersistenceTest {
     private val gate = ReentrantReadWriteLock(true)
     private lateinit var db: ChronicleDb
     private lateinit var source: AndroidAppNetworkUsageSource
-    private var wallConfirmed = false
     private var wallOverride: Long? = null
     private val checkpoint get() = context.getSharedPreferences("chronicle_app_network_usage", Context.MODE_PRIVATE)
     private val study = "11111111-1111-1111-1111-111111111111"
@@ -96,7 +96,8 @@ class AppNetworkEnrollmentPersistenceTest {
             override fun getSystemService(name: String): Any? =
                 if (name == Context.NETWORK_STATS_SERVICE) ReflectionHelpers.newInstance(NetworkStatsManager::class.java)
                 else super.getSystemService(name)
-        }, wallAgreesWithServer = { _, _ -> wallConfirmed }, wallMillis = { wallOverride ?: System.currentTimeMillis() })
+        }, wallAgreesWithServer = { wall, elapsed -> ServerClock.of(context).wallAgreesWithServer(wall, elapsed) },
+            wallMillis = { wallOverride ?: System.currentTimeMillis() })
         EnrollmentTestStores.api = Proxy.newProxyInstance(ChronicleStudyApi::class.java.classLoader,
             arrayOf(ChronicleStudyApi::class.java)) { _, method, _ ->
             check(method.name == "withdrawCurrentEnrollment")
@@ -321,7 +322,7 @@ class AppNetworkEnrollmentPersistenceTest {
         assertEquals(first, StatsManager.windows)
     }
 
-    @Test fun offlineRewindStillReadsTrafficWhenTheOldCursorIsBehindNow() {
+    @Test fun offlineRewindReadsOnlyTrafficAfterTheCommittedCursor() {
         val day = TimeUnit.DAYS.toMillis(1)
         val now = System.currentTimeMillis()
         db.uploadServerDao().update(server.copy(createdAt = Instant.ofEpochMilli(now - 10 * day).toString()))
@@ -336,39 +337,22 @@ class AppNetworkEnrollmentPersistenceTest {
 
         source.read()
         assertEquals(2, StatsManager.windows.size)
-        assertTrue(StatsManager.windows.all { (from, to) -> to - from >= 3 * day })
+        assertTrue(StatsManager.windows.all { (from, to) -> from == now - day && to > from })
     }
 
-    @Test fun confirmedClockRewindRecoversTrafficAndPreservesTheSamePendingWindowAcrossRetry() {
-        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 4)
-        source.read()
-        source.acknowledgeRead()
-        val corrected = System.currentTimeMillis()
-        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 5)
-        wallConfirmed = true
-        checkpoint.edit().putLong("last_end_millis", corrected + TimeUnit.DAYS.toMillis(1)).commit()
-        StatsManager.windows.clear()
+    /**
+     * Without fresh server evidence, keep the committed wall-clock cursor instead of replaying acknowledged traffic.
+     */
+    @Test fun anUnconfirmedClockRewindAfterRestartNeverRereadsCountedTraffic() =
+        assertRewindRetainsNetworkCursor(enrollmentInFuture = false)
 
-        source.read()
-        val windows = StatsManager.windows.toList()
-        assertEquals(2, windows.size)
-        assertTrue(windows.all { (from, to) -> from >= Instant.parse(server.createdAt).toEpochMilli() && from < to })
-        source.rejectRead()
-        StatsManager.windows.clear()
-        source.read()
-        assertEquals(windows, StatsManager.windows)
-        source.acknowledgeRead()
-        assertEquals(windows.first().second, checkpoint.getLong("last_end_millis", -1))
-        assertFalse(checkpoint.contains("pending_end_millis"))
-    }
-
-    @Test fun earlierClockAfterRestartKeepsNetworkCursorAndResumesAtIt() =
-        assertColdBootRetainsNetworkCursor(enrollmentInFuture = false)
+    @Test fun aClockRewindWithinOneBootUsesElapsedTimeWithoutServerConfirmation() =
+        assertConfirmedRewind(4, confirmed = false)
 
     @Test fun earlierClockBeforeEnrollmentDoesNotAcknowledgeAnEmptyWindow() =
-        assertColdBootRetainsNetworkCursor(enrollmentInFuture = true)
+        assertRewindRetainsNetworkCursor(enrollmentInFuture = true)
 
-    private fun assertColdBootRetainsNetworkCursor(enrollmentInFuture: Boolean) {
+    private fun assertRewindRetainsNetworkCursor(enrollmentInFuture: Boolean) {
         val day = TimeUnit.DAYS.toMillis(1)
         val wall = System.currentTimeMillis()
         if (enrollmentInFuture) {
@@ -378,7 +362,7 @@ class AppNetworkEnrollmentPersistenceTest {
         source.read()
         val cursor = wall + 2 * day
         checkpoint.edit().remove("pending_end_millis").putLong("last_end_millis", cursor)
-            .putLong("last_elapsed_millis", 60_000).putInt("last_boot", 4).commit()
+            .putLong("last_elapsed_millis", 0).putInt("last_boot", 4).commit()
         android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 5)
         StatsManager.windows.clear()
 
@@ -397,6 +381,52 @@ class AppNetworkEnrollmentPersistenceTest {
         assertEquals(StatsManager.windows.first().second, checkpoint.getLong("last_end_millis", -1))
     }
 
+
+    @Test fun aConfirmedRebootRewindStartsANewWindowWithoutReplayingAcknowledgedTraffic() = assertConfirmedRewind(5)
+
+    @Test fun aConfirmedClockRewindWithinOneBootDoesNotStallCollection() = assertConfirmedRewind(4)
+
+    private fun assertConfirmedRewind(bootCount: Int, confirmed: Boolean = true) {
+        val wall = System.currentTimeMillis()
+        source.read()
+        source.acknowledgeRead()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(40))
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        val displaced = wall + TimeUnit.DAYS.toMillis(365)
+        checkpoint.edit().putLong("last_end_millis", displaced).putInt("last_boot", 4)
+            .putLong("last_elapsed_millis", elapsed - 20_000).commit()
+        android.provider.Settings.Global.putInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, bootCount)
+        if (confirmed) ServerClock.of(context).measure(Instant.ofEpochMilli(wall), elapsed, elapsed)
+        wallOverride = wall
+        StatsManager.windows.clear()
+
+        source.read()
+        val start = if (bootCount == 4) wall - 20_000 else wall - elapsed
+        assertEquals(listOf(start to wall, start to wall), StatsManager.windows)
+        assertEquals("recovery only commits after durable queueing", displaced, checkpoint.getLong("last_end_millis", -1))
+        source.acknowledgeRead()
+        assertEquals(wall, checkpoint.getLong("last_end_millis", -1))
+        StatsManager.windows.clear()
+        wallOverride = wall + 60_000
+        source.read()
+        assertEquals(listOf(wall to wall + 60_000, wall to wall + 60_000), StatsManager.windows)
+    }
+
+    @Test fun aRebootRewindRetainsTheExactUnacknowledgedWindowUntilItIsQueued() {
+        source.read()
+        val original = StatsManager.windows.toList()
+        source.rejectRead()
+        val end = checkpoint.getLong("pending_end_millis", -1)
+        checkpoint.edit().putLong("last_end_millis", end + TimeUnit.DAYS.toMillis(365)).commit()
+        wallOverride = end - 1
+        StatsManager.windows.clear()
+
+        source.read()
+
+        assertEquals(original, StatsManager.windows)
+        source.acknowledgeRead()
+        assertEquals(end, checkpoint.getLong("last_end_millis", -1))
+    }
 
     @Implements(NetworkStatsManager::class)
     class StatsManager {

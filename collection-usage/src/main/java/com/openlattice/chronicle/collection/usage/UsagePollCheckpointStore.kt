@@ -14,8 +14,11 @@ public interface UsagePollCheckpointStore {
     /** The persisted previous-poll cursor, or `null` if no checkpoint has been committed yet. */
     public fun readPreviousPollTimestamp(): Long?
 
-    /** Earliest admitted time to query, or null while the clock evidence cannot identify a safe window. */
-    public fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long? = if (future) floor else previous
+    /**
+     * Earliest admitted time to query. Collection never waits for clock evidence: a capture whose time stays uncertain
+     * is judged at upload, where it is held only while it may lie in a pause.
+     */
+    public fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long = if (future) floor else previous
 
     /** Whether wall time advanced beyond the elapsed interval from this boot's checkpoint. */
     public fun clockAdvanced(previous: Long, now: Long): Boolean = false
@@ -37,6 +40,7 @@ public class DaoUsagePollCheckpointStore(
     private val boot: Int = -1,
     private val serverTimeBoundsAtPoll: LongRange? = null,
 ) : UsagePollCheckpointStore {
+    private var recoveringWithoutClockEvidence = false
 
     private fun key(): String = "$USAGE_EVENTS_SENSOR_CHECKPOINT:$scope"
 
@@ -46,11 +50,13 @@ public class DaoUsagePollCheckpointStore(
     }
 
     /** Remember the first accepted start before acquisition, even if its batch is later refused. */
-    public fun readOrRememberStart(fallback: () -> Long): Long = readPreviousPollTimestamp() ?: fallback().also {
-        dao.upsert(UsagePollCheckpointEntity(key(), it.coerceAtLeast(acceptanceFloor)))
-    }
+    public fun readOrRememberStart(fallback: () -> Long): Long =
+        readPreviousPollTimestamp() ?: fallback().also {
+            dao.upsert(UsagePollCheckpointEntity(key(), it.coerceAtLeast(acceptanceFloor)))
+        }
 
-    override fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long? {
+    override fun pollStart(previous: Long, now: Long, floor: Long, future: Boolean): Long {
+        recoveringWithoutClockEvidence = false
         if (previous > now && !future) return previous
         val elapsed = elapsedSinceCheckpoint()
         val start = if (elapsed != null) {
@@ -62,18 +68,24 @@ public class DaoUsagePollCheckpointStore(
             val current = serverTimeBoundsAtPoll?.takeIf {
                 !it.isEmpty() && it.first >= now - USAGE_CLOCK_STEP_MILLIS && it.last <= now + USAGE_CLOCK_STEP_MILLIS
             }
-            // An ordinary offline reboot may continue from the wall cursor. Recover a suspect interval only with
-            // current clock evidence, and use the widest defensible interval without assuming that Android reindexed.
+            val displaced = future || oldWallDisplaced
+            recoveringWithoutClockEvidence = current == null && displaced
+            // Without current evidence, recover the whole admitted interval and retain the displaced checkpoint.
+            // The queue's absent capture-clock evidence leaves uncertain times to the shared upload-window rule.
             when {
-                current == null && (future || oldWallDisplaced) -> return null
-                current != null && prior != null && (future || oldWallDisplaced) ->
+                current != null && prior != null && displaced ->
                     earlierStart(previous, now - (current.last - prior.first))
-                !future -> previous
-                floor > 0 -> floor
-                else -> now - USAGE_EVENTS_POLL_INTERVAL
+                !displaced -> previous
+                else -> recoveryStart(now, floor)
             }
         }
         return maxOf(floor, start)
+    }
+
+    private fun recoveryStart(now: Long, floor: Long): Long {
+        // A bound ahead of now cannot exclude corrected-time history after a wall-clock rewind.
+        val recoveryFloor = previousServerBounds()?.first?.takeIf { it <= now } ?: floor
+        return if (recoveryFloor > 0) recoveryFloor else now - USAGE_EVENTS_POLL_INTERVAL
     }
 
     private fun earlierStart(previous: Long, mapped: Long): Long =
@@ -97,6 +109,7 @@ public class DaoUsagePollCheckpointStore(
     }
 
     override fun commitPollTimestamp(currentPollTimestamp: Long) {
+        if (recoveringWithoutClockEvidence) return
         dao.upsert(UsagePollCheckpointEntity(key(), currentPollTimestamp))
         dao.upsert(UsagePollCheckpointEntity("${key()}:elapsed", elapsedAtPollStart))
         dao.upsert(UsagePollCheckpointEntity("${key()}:boot", boot.toLong()))

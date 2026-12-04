@@ -11,6 +11,7 @@ import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.mapUsageSamplesForUpload
 import com.openlattice.chronicle.services.usage.buildUsageQueueEntries
+import com.openlattice.chronicle.storage.UsagePollCheckpointEntity
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import org.junit.After
@@ -40,6 +41,7 @@ class UsageClockCheckpointTest {
     private var visible = false
     private var occurrences = 1
     private var reads = 0
+    private var readStart = 0L
     private val provider = object : UsageEventPoller {
         override fun poll(
             previousPollTimestamp: Long,
@@ -47,6 +49,7 @@ class UsageClockCheckpointTest {
             users: NavigableMap<Long, String>,
         ): ChronicleData {
             reads++
+            readStart = previousPollTimestamp
             val timestamp = event.timestamp.toInstant().toEpochMilli()
             val records = if (visible && timestamp in previousPollTimestamp until currentPollTimestamp) {
                 List(occurrences) { event }
@@ -180,23 +183,33 @@ class UsageClockCheckpointTest {
         assertEquals(now, checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
     }
 
-    @Test fun unconfirmedWallAfterRebootDoesNotConsumeTheOldCursorOrQueueWrongDatedHistory() {
-        checkpoints(minute, bounds = (cursor - 5)..(cursor + 5)).commitPollTimestamp(cursor)
-        val wrongWall = cursor - 2 * day
-        event = event.copy(timestamp = Instant.ofEpochMilli(wrongWall - minute / 2).atOffset(ZoneOffset.UTC))
+    /**
+     * U1: a reboot whose wall the server has not yet confirmed keeps collecting (the upload decides what to hold), and the
+     * replay from the consent floor gives each re-read event the id it was queued with, so the server stores it once.
+     */
+    @Test fun anUnconfirmedWallAfterRebootKeepsCollectingAndItsReplayReusesEachEventId() {
+        event = event.copy(timestamp = Instant.ofEpochMilli(floor + minute).atOffset(ZoneOffset.UTC))
         visible = true
+        poll(cursor, minute, bounds = (cursor - 5)..(cursor + 5))
+        val first = queued().single()
 
+        val wrongWall = cursor - day
         poll(wrongWall, 2 * minute, boot + 1)
-        assertEquals(0, reads)
-        assertTrue(queued().isEmpty())
-        assertEquals(cursor, checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
 
-        // The provider now reports a usable observation after the old cursor.
-        event = event.copy(timestamp = Instant.ofEpochMilli(cursor + minute / 2).atOffset(ZoneOffset.UTC))
-        val corrected = cursor + minute
-        poll(corrected, 3 * minute, boot + 1, bounds = (corrected - 5)..(corrected + 5))
-        assertEquals(listOf(event.timestamp), queued().map { it.timestamp })
-        assertEquals(corrected, checkpoints(3 * minute, boot + 1).readPreviousPollTimestamp())
+        assertEquals(2, reads)
+        assertEquals(listOf(first.clientEventId, first.clientEventId), queued().map { it.clientEventId })
+        assertEquals("keep the previous boot's recovery evidence until a fresh measurement", cursor,
+            checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
+    }
+
+    @Test fun aReplayKeepsItsIdentityWhenReadTimeLabelsChange() {
+        event = event.copy(timestamp = Instant.ofEpochMilli(floor + minute).atOffset(ZoneOffset.UTC))
+        visible = true
+        poll(cursor, minute, bounds = (cursor - 5)..(cursor + 5))
+        val first = queued().single()
+        event = event.copy(user = "another device user", applicationLabel = "Renamed app", timezone = "America/Santiago")
+        poll(cursor - day, 2 * minute, boot + 1)
+        assertEquals(listOf(first.clientEventId, first.clientEventId), queued().map { it.clientEventId })
     }
 
     @Test fun aConfirmedRebootRecoversStillQueryableHistoryBeforeAKnownFastCursor() {
@@ -214,6 +227,102 @@ class UsageClockCheckpointTest {
         assertEquals(now, checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
     }
 
+    @Test fun offlineRebootAfterAFastClockRecoversHistoryBeforeTheDisplacedCursor() {
+        val realPrior = cursor - 60 * minute
+        checkpoints(minute, bounds = realPrior..realPrior).commitPollTimestamp(cursor)
+        event = event.copy(timestamp = Instant.ofEpochMilli(realPrior + 5 * minute).atOffset(ZoneOffset.UTC))
+        visible = true
+
+        // The corrected wall has now passed the old cursor, without a fresh server measurement.
+        poll(cursor + minute, 2 * minute, boot + 1)
+
+        assertEquals(listOf(event.timestamp), queued().map { it.timestamp })
+        assertEquals(realPrior, readStart)
+        val evidence = db.uploadQueueEvidenceDao().get("USAGE", db.queueEntryData().keysFrom(0)).single()
+        assertEquals(null, evidence.captureClockEpoch)
+        assertEquals("retain the displaced checkpoint until clock evidence permits recovery", cursor,
+            checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
+    }
+
+    @Test fun theFirstBuild94ReadNeverReplaysLegacyAcknowledgedHistory() {
+        val dao = db.usagePollCheckpointDao()
+        // Build <=92 already uploaded this event under a random id, then committed this cursor.
+        dao.upsert(UsagePollCheckpointEntity("usage_events:enrollment:1", cursor))
+        event = event.copy(timestamp = Instant.ofEpochMilli(cursor - minute).atOffset(ZoneOffset.UTC))
+        visible = true
+        poll(cursor + minute, minute)
+
+        assertTrue("an upgrade cannot recreate acknowledged random-id events with new ids", queued().isEmpty())
+        assertEquals(cursor, readStart)
+    }
+
+    @Test fun anOfflineRebootAfterAnUpgradeUsesTheCurrentCursorsTrustedBound() {
+        checkpoints(-1, -1).commitPollTimestamp(cursor)
+        val trusted = cursor + minute - 60 * minute
+        poll(cursor + minute, minute, bounds = trusted..trusted)
+        db.close()
+        db = openDatabase()
+        event = event.copy(timestamp = Instant.ofEpochMilli(cursor - 30 * minute).atOffset(ZoneOffset.UTC))
+        visible = true
+
+        poll(cursor + minute / 2, 2 * minute, boot + 1)
+
+        assertEquals(listOf(event.timestamp), queued().map { it.timestamp })
+        assertEquals(trusted, readStart)
+    }
+
+    @Test fun anUpgradeUnderAFastClockKeepsCollectingAfterTheCorrection() {
+        // The legacy checkpoint has no usable boot or elapsed evidence.
+        checkpoints(-1, -1).commitPollTimestamp(cursor)
+        poll(cursor + minute, minute)
+
+        val correctedCheckpoint = cursor + minute - 60 * minute
+        event = event.copy(timestamp = Instant.ofEpochMilli(correctedCheckpoint + minute / 2).atOffset(ZoneOffset.UTC))
+        visible = true
+        val corrected = correctedCheckpoint + minute
+        poll(corrected, 2 * minute)
+
+        val first = event.timestamp
+        assertEquals(listOf(first), queued().map { it.timestamp })
+        assertEquals(correctedCheckpoint, readStart)
+        assertEquals(corrected, checkpoints(2 * minute).readPreviousPollTimestamp())
+
+        val next = corrected + 15 * minute
+        event = event.copy(timestamp = Instant.ofEpochMilli(next - minute / 2).atOffset(ZoneOffset.UTC))
+        poll(next, 17 * minute)
+
+        assertEquals(listOf(first, event.timestamp), queued().map { it.timestamp })
+        assertEquals(corrected, readStart)
+        assertEquals(next, checkpoints(17 * minute).readPreviousPollTimestamp())
+    }
+
+    @Test fun aNoEvidenceRewindWithoutTrustedBoundsRecoversFromConsent() {
+        checkpoints(-1, -1).commitPollTimestamp(cursor)
+        val upgraded = checkpoints(minute)
+        upgraded.readOrRememberStart { floor }
+        upgraded.commitPollTimestamp(cursor + minute)
+
+        assertEquals(floor, checkpoints(2 * minute, boot + 1)
+            .pollStart(cursor + minute, cursor - minute / 2, floor, true))
+    }
+
+    @Test fun aDisplacedBuild93CursorWithoutTrustedBoundsRecoversFromConsent() {
+        checkpoints(minute).commitPollTimestamp(cursor)
+
+        poll(cursor - minute, 2 * minute, boot + 1)
+
+        assertEquals(floor, readStart)
+    }
+
+    @Test fun aDisplacedBuild93CursorUsesTheNewestTrustedBound() {
+        val prior = cursor - 60 * minute
+        checkpoints(minute, bounds = prior..prior).commitPollTimestamp(cursor)
+
+        poll(cursor - minute, 2 * minute)
+
+        assertEquals(cursor - 2 * minute, readStart)
+    }
+
     private fun openDatabase() = Room.databaseBuilder(context, ChronicleDb::class.java, databaseName)
         .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
 
@@ -221,7 +330,9 @@ class UsageClockCheckpointTest {
         DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), "enrollment:1", floor, elapsed, bootCount, bounds)
 
     private fun poll(now: Long, elapsed: Long, bootCount: Int = boot, liveWall: Long = now, bounds: LongRange? = null) {
-        val module = UsageEventsCollectionModule(provider, checkpoints(elapsed, bootCount, bounds), { floor }, wallMillis = { liveWall })
+        val checkpoint = checkpoints(elapsed, bootCount, bounds)
+        val initialStart = checkpoint.readOrRememberStart { floor }
+        val module = UsageEventsCollectionModule(provider, checkpoint, { initialStart }, wallMillis = { liveWall })
         val outcome = module.pollWindow(TreeMap(), CollectionWindow(floor, now)) ?: return
         assertTrue(UsageModulePersistence.persist(
             entries = buildUsageQueueEntries(outcome.events, now) { 1L },

@@ -104,7 +104,6 @@ public class AndroidAppNetworkUsageSource(
         )
     }
 
-    @Suppress("DEPRECATION") // ConnectivityManager.TYPE_* are the args NetworkStatsManager.querySummary takes.
     @Synchronized
     override fun read(): List<AppNetworkUsageReading> {
         pendingEndMillis = null
@@ -115,12 +114,28 @@ public class AndroidAppNetworkUsageSource(
             return emptyList()
         }
         val enrollment = enrollment()
-        val window = readWindow(enrollment) ?: return emptyList()
+        if (initializeCheckpoint(enrollment)) return emptyList()
+        return queryWindow(enrollment)
+    }
+
+    @Suppress("DEPRECATION") // ConnectivityManager.TYPE_* are the args NetworkStatsManager.querySummary takes.
+    private fun queryWindow(enrollment: ObservationScope): List<AppNetworkUsageReading> {
+        val (scope, enrollmentStart) = enrollment
+        val resetAt = prefs.getLong(KEY_RESET_AT, -1L)
+        val floor = maxOf(enrollmentStart, resetAt)
+        val previous = prefs.getLong(KEY_LAST_END, enrollmentStart)
+        val pending = prefs.getLong(KEY_PENDING_END, -1L)
+        val elapsed = SystemClock.elapsedRealtime()
+        val wall = wallMillis()
+        val boot = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val now = if (pending >= 0L) pending else wall
+        val start = windowStart(floor, previous, pending, now, elapsed, boot)
+            ?: return emptyList()
         val nsm = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
             ?: error("NetworkStatsManager unavailable")
-        if (!window.resumed) {
-            checkLocalStoreWrite(prefs.edit().putLong(KEY_PENDING_END, window.end).putLong(KEY_PENDING_START, window.start)
-                .putLong(KEY_PENDING_ELAPSED, window.elapsed).putInt(KEY_PENDING_BOOT, window.boot).commit()) {
+        if (pending < 0L) {
+            checkLocalStoreWrite(prefs.edit().putLong(KEY_PENDING_END, now).putLong(KEY_PENDING_START, start)
+                .putLong(KEY_PENDING_ELAPSED, elapsed).putInt(KEY_PENDING_BOOT, boot).commit()) {
                 "app network pending-window commit failed"
             }
         }
@@ -129,7 +144,7 @@ public class AndroidAppNetworkUsageSource(
         // Traffic inside a collection pause is not queried; the checkpoint still advances past it. Window edges
         // rely on Android's bucket interpolation: Android 11+ prorates a bucket that straddles a window edge, while
         // API 26-29 adds the active (open) bucket in full to every window it intersects. No API-level fix exists.
-        for ((from, to) in enrollment.admittedWindows(window.start, window.end)) {
+        for ((from, to) in enrollment.admittedWindows(start, now)) {
             out += querySummary(nsm, ConnectivityManager.TYPE_WIFI, NetworkUsageType.WIFI, from, to)
             out += querySummary(nsm, ConnectivityManager.TYPE_MOBILE, NetworkUsageType.CELLULAR, from, to)
         }
@@ -137,32 +152,20 @@ public class AndroidAppNetworkUsageSource(
         if (!UsageAccess.isGranted(appContext)) return emptyList()
 
         // The module advances this only after every returned row is durably queued.
-        pendingEndMillis = window.end
-        pendingEnrollment = enrollment.key
+        pendingEndMillis = now
+        pendingEnrollment = scope
         return out
     }
 
-    /** The window a read covers; [resumed] when it is the persisted pending window of an unacknowledged read. */
-    private class ReadWindow(val start: Long, val end: Long, val elapsed: Long, val boot: Int, val resumed: Boolean)
-
-    /** Null when nothing may be read now: an erasure reset, a wall before the floor or rewound by a cold boot, or an empty window. */
-    private fun readWindow(enrollment: ObservationScope): ReadWindow? {
-        val floor = checkpointFloor(enrollment) ?: return null
-        val previous = prefs.getLong(KEY_LAST_END, enrollment.floorMillis)
-        val pending = prefs.getLong(KEY_PENDING_END, -1L)
-        val elapsed = SystemClock.elapsedRealtime()
-        val wall = wallMillis()
-        val boot = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    private fun windowStart(floor: Long, previous: Long, pending: Long, now: Long, elapsed: Long, boot: Int): Long? {
         val lastElapsed = prefs.getLong(KEY_LAST_ELAPSED, -1)
         val sameBoot = boot >= 0 && boot == prefs.getInt(KEY_LAST_BOOT, -1) && lastElapsed in 0..elapsed
-        if (wall <= floor || wallRewound(previous, wall, sameBoot, elapsed)) return null
-
-        val now = if (pending >= 0L) pending else wall
+        // An unacknowledged read always retries its original window, including across a clock correction.
+        if (pending < 0L && (now <= floor || wallRewound(previous, now, sameBoot, elapsed))) return null
         val start = when {
             pending >= 0L -> maxOf(floor, prefs.getLong(KEY_PENDING_START, if (previous > pending) floor else previous))
-            sameBoot -> maxOf(floor, minOf(previous, now - (elapsed - lastElapsed)))
-            previous <= now -> maxOf(previous, floor)
-            else -> floor
+            previous > now -> maxOf(floor, now - if (sameBoot) elapsed - lastElapsed else elapsed)
+            else -> maxOf(previous, floor)
         }
         if (start >= now) {
             if (pending >= 0L) checkLocalStoreWrite(prefs.edit().clearPendingWindow().commit()) {
@@ -170,15 +173,14 @@ public class AndroidAppNetworkUsageSource(
             }
             return null
         }
-        return ReadWindow(start, now, elapsed, boot, pending >= 0L)
+        return start
     }
 
-    /** A cold boot can reset the wall while the committed network window is still correct. */
     private fun wallRewound(previous: Long, wall: Long, sameBoot: Boolean, elapsed: Long): Boolean =
         previous > wall && !sameBoot && !wallAgreesWithServer(wall, elapsed)
 
-    /** Re-keys the checkpoint to [enrollment]; null when an erasure reset just restarted it at the current wall. */
-    private fun checkpointFloor(enrollment: ObservationScope): Long? {
+    /** An erased or replaced enrollment starts a fresh checkpoint before any platform query. */
+    private fun initializeCheckpoint(enrollment: ObservationScope): Boolean {
         val (scope, enrollmentStart) = enrollment
         if (prefs.getString(KEY_ENROLLMENT, null) != scope) {
             checkLocalStoreWrite(prefs.edit().remove(KEY_LAST_END).remove(KEY_LAST_ELAPSED).remove(KEY_LAST_BOOT)
@@ -190,9 +192,9 @@ public class AndroidAppNetworkUsageSource(
         if (consentEpoch() == null && resetAt >= enrollmentStart && !prefs.contains(KEY_LAST_END)) {
             val baseline = maxOf(wallMillis(), enrollmentStart)
             checkLocalStoreWrite(prefs.edit().putLong(KEY_LAST_END, baseline).clearPendingWindow().commit())
-            return null
+            return true
         }
-        return maxOf(enrollmentStart, resetAt)
+        return false
     }
 
     @Synchronized

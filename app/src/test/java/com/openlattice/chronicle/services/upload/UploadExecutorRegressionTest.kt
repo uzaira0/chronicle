@@ -115,10 +115,12 @@ abstract class UsageUploadFixture {
     /** The server's answer to a defect in a row; any other 400 is about the request. */
     protected val rowRejectedBody = """{"code":"${UploadLimits.UPLOAD_ROW_REJECTED_CODE}","message":"refused"}"""
 
+    /** Row [id] holds one distinct event: an event's ID derives from its content, so equal events are one event. */
     protected fun validEntry(id: Long, activityClass: String? = null) = QueueEntry(1_000L + id, id, JsonSerializer.serializeQueueEntry(listOf(
         ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
             appPackageName = "a.b.c", interactionType = "Activity Resumed",
-            timestamp = OffsetDateTime.parse("2026-09-24T10:00:00Z"), timezone = "UTC", user = "u", applicationLabel = "abc",
+            timestamp = OffsetDateTime.parse("2026-09-24T10:00:00Z").plusNanos((id - 1) * 1_000_000L), timezone = "UTC",
+            user = "u", applicationLabel = "abc",
             activityClass = activityClass,
         ),
     )))

@@ -78,12 +78,12 @@ class UsageEventsCollectionModuleTest {
             { 0L }, wallMillis = { 13 * day })
         restarted.pollWindow(TreeMap(), CollectionWindow(0, 13 * day))
         assertTrue(poller.lastPreviousPollTimestamp!! <= 10 * day)
+        // Without clock evidence the poll still collects; the upload decides what an uncertain time holds.
         for ((scope, boot) in listOf("a" to 4, "b" to 3)) {
-            assertNull(DaoUsagePollCheckpointStore(dao, scope, 0, 5 * day, boot)
-                .pollStart(12 * day, 7 * day, 0, true))
-            assertEquals(7 * day - 900_000L,
-                DaoUsagePollCheckpointStore(dao, scope, 0, 5 * day, boot, (7 * day)..(7 * day))
+            for (bounds in listOf(null, (7 * day)..(7 * day))) {
+                assertEquals(7 * day - 900_000L, DaoUsagePollCheckpointStore(dao, scope, 0, 5 * day, boot, bounds)
                     .pollStart(12 * day, 7 * day, 0, true))
+            }
         }
     }
 
