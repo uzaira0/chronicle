@@ -25,12 +25,21 @@ import com.openlattice.chronicle.services.enrollment.enqueueEnrollmentStatusRefr
 import com.openlattice.chronicle.services.notifications.restoreReminderAlarmsAsync
 import com.openlattice.chronicle.services.lifecycle.DeviceStateSampler
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
+import com.openlattice.chronicle.time.UsageClockFrameTracker
+import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 val TAG = StartOnBoot::class.java.simpleName
 class StartOnBoot : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
+        // UsageStats moves its stored history by each wall-clock step and takes a new reference at boot: record both
+        // as they happen, so a step made after the last usage poll of a boot still moves the cursor in the next one.
+        if (context != null) {
+            // A failed write is read again at the next usage poll of this boot.
+            try { UsageClockFrameTracker.of(context).observe() }
+            catch (error: LocalStoreRecoveryRequiredException) { Log.e(TAG, "Unable to record the usage clock frame", error) }
+        }
         // A manual clock change re-measures the server clock (ServerClock); a time zone change moves no instant.
         if (context != null && intent?.action == ACTION_TIME_CHANGED) {
             enqueueEnrollmentStatusRefresh(context.applicationContext)

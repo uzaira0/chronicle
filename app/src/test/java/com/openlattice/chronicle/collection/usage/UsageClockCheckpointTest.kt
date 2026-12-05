@@ -63,9 +63,14 @@ class UsageClockCheckpointTest {
         context.deleteDatabase(databaseName)
     }
 
-    @Test fun emptyPollAfterForwardClockChangeRecoversLateHistoryAndResumes() {
+    /**
+     * Empty reads right after a forward step keep the cursor; Android moved its history by the step (UsageStatsDatabase
+     * .onTimeChanged), so what it returns later lies past the moved cursor and is read once.
+     */
+    @Test fun emptyPollAfterForwardClockChangeKeepsTheCursorUntilTheMovedHistoryIsRead() {
         checkpoints(minute).commitPollTimestamp(cursor)
         val jumped = cursor + 2 * day
+        event = event.copy(timestamp = Instant.ofEpochMilli(cursor + minute / 2 + 2 * day - minute).atOffset(ZoneOffset.UTC))
 
         poll(jumped, 2 * minute)
         val afterFirstEmptyPoll = checkpoints(2 * minute).readPreviousPollTimestamp()
@@ -76,7 +81,7 @@ class UsageClockCheckpointTest {
         val afterSecondEmptyPoll = checkpoints(3 * minute).readPreviousPollTimestamp()
         assertTrue(queued().isEmpty())
 
-        // The provider's event appears after both empty reads, inside the already queried interval.
+        // The provider's event appears after both empty reads, past the cursor moved by the step.
         visible = true
         val recoveredAt = jumped + 2 * minute
         poll(recoveredAt, 4 * minute)
@@ -110,11 +115,23 @@ class UsageClockCheckpointTest {
         assertTrue(queued().isEmpty())
     }
 
-    @Test fun forwardStepWithStillQueryableUnshiftedHistoryDoesNotSkipTheOriginalWindow() {
+    /**
+     * Android moves stored history by a forward step: an event from before the cursor comes back past the old cursor and
+     * is not read again; one from between the cursor and the step comes back moved and is read once.
+     */
+    @Test fun forwardStepReadsOnlyWhatFollowedTheCursorInTheMovedHistory() {
         checkpoints(minute).commitPollTimestamp(cursor)
-        event = event.copy(timestamp = Instant.ofEpochMilli(cursor + minute / 2).atOffset(ZoneOffset.UTC))
-        visible = true
         val jumped = cursor + 2 * day
+        val step = 2 * day - minute
+        event = event.copy(timestamp = Instant.ofEpochMilli(cursor - minute / 2 + step).atOffset(ZoneOffset.UTC))
+        visible = true
+        poll(jumped, 2 * minute)
+        assertTrue("history from before the cursor is not read again", queued().isEmpty())
+        db.close()
+        db = openDatabase()
+        db.usagePollCheckpointDao().upsert(UsagePollCheckpointEntity("usage_events:enrollment:1", cursor))
+        db.usagePollCheckpointDao().upsert(UsagePollCheckpointEntity("usage_events:enrollment:1:elapsed", minute))
+        event = event.copy(timestamp = Instant.ofEpochMilli(cursor + minute / 2 + step).atOffset(ZoneOffset.UTC))
 
         poll(jumped, 2 * minute)
 
@@ -127,7 +144,8 @@ class UsageClockCheckpointTest {
         checkpoints(minute).commitPollTimestamp(cursor)
         visible = true
         occurrences = 2
-        poll(cursor + 2 * day, 2 * minute)
+        // Two days of ordinary time: the wall and elapsed clocks advanced together.
+        poll(cursor + 2 * day, minute + 2 * day)
         val ids = queued().map { requireNotNull(it.clientEventId) }
         assertEquals(2, ids.size)
         assertEquals(2, ids.toSet().size)
