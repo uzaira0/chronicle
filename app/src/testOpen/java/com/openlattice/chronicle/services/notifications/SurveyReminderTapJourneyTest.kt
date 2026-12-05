@@ -19,8 +19,8 @@ import java.util.concurrent.TimeUnit
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.EnrollmentSettings
@@ -76,7 +76,7 @@ class SurveyReminderTapJourneyTest {
         web.start()
         onPersistenceWorker {
             AuditStores.install(context, enrolled = true,
-                mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = false)))
+                mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = false)))
             server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!!
             ResearchPersistenceGate.resetAfterLocalStoreRecovery()
             ResearchPersistenceGate.initialize(context)

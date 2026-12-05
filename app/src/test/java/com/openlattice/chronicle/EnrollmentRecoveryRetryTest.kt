@@ -21,6 +21,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /** An enrollment left in recovery retries when the participant comes back to the screen, and from its button. */
 @RunWith(RobolectricTestRunner::class)
@@ -37,7 +38,7 @@ class EnrollmentRecoveryRetryTest {
             val preview = EnrollmentTestStores.enrollmentPreview()
             val settings = preview.manifest.collectionSettings
             reserveEnrollment(context, EnrollmentSubmission(preview = preview,
-                partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+                partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
                 serverUrl = preview.manifest.serverOrigin, enrollmentAccessCode = "retry-test-invitation"))
         }
         val requests = AtomicInteger()

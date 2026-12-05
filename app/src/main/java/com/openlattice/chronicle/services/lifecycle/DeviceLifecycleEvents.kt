@@ -13,7 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.lifecycle.DeviceLifecycleModuleHolder
 import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
@@ -49,11 +49,11 @@ private val lifecycleExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECON
 
 /** Broadcast adapters and asynchronous persistence through the lifecycle module. */
 object DeviceLifecycleEventRecorder : ResearchErasureFence.Companion.Observer {
-    init { ResearchErasureFence.registerObserver(this, setOf(CollectionModuleId.DEVICE_LIFECYCLE)) }
+    init { ResearchErasureFence.registerObserver(this, setOf(AndroidCollectionSource.DEVICE_LIFECYCLE)) }
     override fun eraseResearchObservations() { lifecycleExecutor.queue.clear() }
 
     fun recordObserved(context: Context, observations: () -> List<ExtractedUsageEvent>) {
-        val origin = ResearchPersistenceGate.captureObservation(context, CollectionModuleId.DEVICE_LIFECYCLE)
+        val origin = ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.DEVICE_LIFECYCLE)
         if (!origin.isCurrent()) return
         val appContext = context.applicationContext
         val owner = ResearchPersistenceGate.captureOwner(appContext)
@@ -94,16 +94,16 @@ object DeviceLifecycleEventRecorder : ResearchErasureFence.Companion.Observer {
     }
 
     fun recordAsync(context: Context, event: ExtractedUsageEvent?, origin: CollectionPersistenceGuard = ResearchPersistenceGate.captureObservation(
-        context, CollectionModuleId.DEVICE_LIFECYCLE)) {
+        context, AndroidCollectionSource.DEVICE_LIFECYCLE)) {
         if (event == null) return
         recordAsync(context, listOf(event), origin)
     }
 
     fun recordAsync(context: Context, events: List<ExtractedUsageEvent>, origin: CollectionPersistenceGuard =
-        ResearchPersistenceGate.captureObservation(context, CollectionModuleId.DEVICE_LIFECYCLE)) {
+        ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.DEVICE_LIFECYCLE)) {
         if (events.isEmpty()) return
         val appContext = context.applicationContext
-        val floor = ResearchPersistenceGate.observationScope(appContext, CollectionModuleId.DEVICE_LIFECYCLE)?.floorMillis ?: Long.MAX_VALUE
+        val floor = ResearchPersistenceGate.observationScope(appContext, AndroidCollectionSource.DEVICE_LIFECYCLE)?.floorMillis ?: Long.MAX_VALUE
         val admittedEvents = events.filter { it.timestamp.toInstant().toEpochMilli() >= floor }
         val owner = ResearchPersistenceGate.captureOwner(appContext)
         lifecycleExecutor.execute {

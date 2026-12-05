@@ -11,7 +11,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import org.junit.Assert.assertFalse
@@ -26,8 +26,8 @@ class CollectionOrientationActivityDecisionTest {
     fun wizardSaysPositionRequirementAndDataTypeOnce() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val plan = ConsentPlan(
-            required = listOf(CollectionModuleId.USAGE_EVENTS),
-            optional = listOf(CollectionModuleId.BATTERY_TELEMETRY),
+            required = listOf(AndroidCollectionSource.USAGE_EVENTS),
+            optional = listOf(AndroidCollectionSource.BATTERY),
         )
 
         ActivityScenario.launch<CollectionOrientationActivity>(
@@ -51,9 +51,9 @@ class CollectionOrientationActivityDecisionTest {
     @Test
     fun amazonPolicyDoesNotOfferHealthConnectConsent() {
         assertFalse(
-            DistributionModulePolicy.supports(DistributionChannel.AMAZON, CollectionModuleId.HEALTH_CONNECT),
+            DistributionModulePolicy.supports(DistributionChannel.AMAZON, AndroidCollectionSource.HEALTH_CONNECT),
         )
-        assertTrue(CollectionConsentCopy.template(ApplicationProvider.getApplicationContext(), CollectionModuleId.HEALTH_CONNECT)
+        assertTrue(CollectionConsentCopy.template(ApplicationProvider.getApplicationContext(), AndroidCollectionSource.HEALTH_CONNECT)
             .whatItCollects.isEmpty())
     }
 }

@@ -22,7 +22,7 @@ import com.openlattice.chronicle.services.notifications.postNotificationIfPermit
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 
 private const val ACCESS_TAG = "AccessLossDiagnostics"
@@ -42,8 +42,8 @@ internal fun missingAccessFamilies(status: PermissionStatus): Set<LocalUploadMod
     if (status.needHealthConnect) add(LocalUploadModuleFamily.HEALTH)
     status.runtimeAccessModules.forEach { module ->
         when (module) {
-            CollectionModuleId.ACTIVITY_RECOGNITION -> add(LocalUploadModuleFamily.ACTIVITY_RECOGNITION)
-            CollectionModuleId.SLEEP -> add(LocalUploadModuleFamily.SLEEP)
+            AndroidCollectionSource.ACTIVITY_RECOGNITION -> add(LocalUploadModuleFamily.ACTIVITY_RECOGNITION)
+            AndroidCollectionSource.SLEEP_SEGMENTS -> add(LocalUploadModuleFamily.SLEEP)
             else -> add(LocalUploadModuleFamily.SENSOR)
         }
     }

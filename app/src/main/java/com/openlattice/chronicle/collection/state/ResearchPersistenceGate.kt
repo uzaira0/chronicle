@@ -11,7 +11,7 @@ import android.database.SQLException
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.sink.UsageEventSink
@@ -56,12 +56,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** The queue of a module whose rows are captured when its observation is admitted. */
-private val CollectionModuleId.snapshotQueue: UploadQueueTable?
+private val AndroidCollectionSource.snapshotQueue: UploadQueueTable?
     get() = when (this) {
-        CollectionModuleId.BATTERY_TELEMETRY -> UploadQueueTable.BATTERY
-        CollectionModuleId.CONNECTIVITY_STATE -> UploadQueueTable.CONNECTIVITY_STATE
-        CollectionModuleId.DEVICE_SETTINGS -> UploadQueueTable.DEVICE_SETTINGS
-        CollectionModuleId.DEVICE_LIFECYCLE -> UploadQueueTable.USAGE
+        AndroidCollectionSource.BATTERY -> UploadQueueTable.BATTERY
+        AndroidCollectionSource.CONNECTIVITY -> UploadQueueTable.CONNECTIVITY_STATE
+        AndroidCollectionSource.DEVICE_SETTINGS -> UploadQueueTable.DEVICE_SETTINGS
+        AndroidCollectionSource.DEVICE_LIFECYCLE -> UploadQueueTable.USAGE
         else -> null
     }
 
@@ -75,7 +75,7 @@ private val CollectionModuleId.snapshotQueue: UploadQueueTable?
  */
 object ResearchPersistenceGate {
     private val capturedObservation = ThreadLocal<ObservationToken?>()
-    private val admittedOrigins = ThreadLocal<Set<CollectionModuleId>>()
+    private val admittedOrigins = ThreadLocal<Set<AndroidCollectionSource>>()
     private const val TAG = "ResearchPersistenceGate"
     @Volatile private var barrier = ResearchPersistenceBarrier()
     private val collectingOwner = ThreadLocal<UploadServerEntity?>()
@@ -143,12 +143,12 @@ object ResearchPersistenceGate {
     }
 
     /** Final combined active-enrollment + module-consent check for a fixed-module sink. */
-    fun guard(context: Context, moduleId: CollectionModuleId): CollectionPersistenceGuard {
+    fun guard(context: Context, moduleId: AndroidCollectionSource): CollectionPersistenceGuard {
         val appContext = context.applicationContext
         return sinkGuard(appContext, moduleId)
     }
 
-    private fun sinkGuard(context: Context, moduleId: CollectionModuleId?): CollectionPersistenceGuard =
+    private fun sinkGuard(context: Context, moduleId: AndroidCollectionSource?): CollectionPersistenceGuard =
         object : CollectionPersistenceGuard {
             override fun persist(persist: () -> Unit): Boolean =
                 persistResult(persist) == CollectionPersistenceResult.PERSISTED
@@ -274,7 +274,7 @@ object ResearchPersistenceGate {
     }
 
     /** Immutable capture; callbacks read only the published snapshot, never Room or the gate. */
-    fun captureObservation(context: Context, moduleId: CollectionModuleId?): CollectionPersistenceGuard {
+    fun captureObservation(context: Context, moduleId: AndroidCollectionSource?): CollectionPersistenceGuard {
         authorizationContext = context.applicationContext
         val snapshot = authorization
         return ObservationToken(context.applicationContext, moduleId, snapshot.ownerKey,
@@ -288,7 +288,7 @@ object ResearchPersistenceGate {
      * enrollment's authenticated manifest is its authority instead. Owner, generation and
      * erasure-fence checks are the same token checks every other observation uses.
      */
-    fun captureStudyEnabledObservation(context: Context, moduleId: CollectionModuleId): CollectionPersistenceGuard {
+    fun captureStudyEnabledObservation(context: Context, moduleId: AndroidCollectionSource): CollectionPersistenceGuard {
         require(moduleId !in CollectionStateMachine.ACK_GATED_MODULES) { "${moduleId.id} is consent-gated" }
         authorizationContext = context.applicationContext
         val snapshot = authorization
@@ -303,7 +303,7 @@ object ResearchPersistenceGate {
 
     private class ObservationToken(
         val context: Context,
-        val module: CollectionModuleId?,
+        val module: AndroidCollectionSource?,
         val ownerKey: String?,
         val generation: Long,
         val accepted: Boolean,
@@ -338,7 +338,7 @@ object ResearchPersistenceGate {
             val owner = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() ?: return false
             val fence = ResearchErasureFence(context)
             return ResearchErasureFence.enrollmentKey(owner) == ownerKey && isSameEnrollment(context, owner) &&
-                generation == (if (module == null) CollectionModuleId.values().sumOf(fence::generation) else fence.generation(module))
+                generation == (if (module == null) AndroidCollectionSource.values().sumOf(fence::generation) else fence.generation(module))
         }
         override fun persist(persist: () -> Unit): Boolean = persistResult(persist) == CollectionPersistenceResult.PERSISTED
         override fun <T> outsideCaptureWindows(rows: List<T>, capturedAt: (T) -> Long?): List<T> =
@@ -348,7 +348,7 @@ object ResearchPersistenceGate {
             capturedObservation.set(this)
             try {
                 if (!validate()) CollectionPersistenceResult.REFUSED
-                else if (module == CollectionModuleId.USAGE_EVENTS) persistGuarded(context, module, persist)
+                else if (module == AndroidCollectionSource.USAGE_EVENTS) persistGuarded(context, module, persist)
                 else {
                     val previous = admittedOrigins.get()
                     admittedOrigins.set(previous.orEmpty() + module?.let(::setOf).orEmpty())
@@ -366,13 +366,13 @@ object ResearchPersistenceGate {
      * from unread history captured while it was on, and never attaches it to history captured after.
      */
     fun usageSink(context: Context): UsageEventSink = withReadLease {
-        val usage = captureObservation(context, CollectionModuleId.USAGE_EVENTS)
+        val usage = captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
         UsageEventSink(
             ChronicleDb.getInstance(context).queueEntryData(), persistenceGuard = usage,
             prepareEntries = { entries ->
-                val scope = observationScope(context, CollectionModuleId.USAGE_EVENTS)
-                val activityScope = observationScope(context, CollectionModuleId.IN_APP_ACTIVITY_CLASS)
-                val userScope = observationScope(context, CollectionModuleId.USER_IDENTIFICATION)
+                val scope = observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+                val activityScope = observationScope(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+                val userScope = observationScope(context, AndroidCollectionSource.USER_IDENTIFICATION)
                 entries.mapNotNull { entry ->
                     val samples = JsonSerializer.deserializeQueueEntry(entry.data).filterNot { sample ->
                         sample is ExtractedUsageEvent && scope?.suspends(sample.timestamp.toInstant().toEpochMilli()) != false
@@ -392,7 +392,7 @@ object ResearchPersistenceGate {
         )
     }
 
-    fun collectsNow(context: Context, module: CollectionModuleId): Boolean {
+    fun collectsNow(context: Context, module: AndroidCollectionSource): Boolean {
         authorizationContext = context.applicationContext
         val current = authorization
         return !persistenceFailureClosed && current.active && module in current.accepted
@@ -406,7 +406,7 @@ object ResearchPersistenceGate {
     }
 
     /** A DE registration already accepted these RAM entries; HOLD does not revoke its epoch. */
-    internal fun guardForRetainedRegistration(context: Context, module: CollectionModuleId, stamp: String?,
+    internal fun guardForRetainedRegistration(context: Context, module: AndroidCollectionSource, stamp: String?,
                                              settingsVersion: Int? = null): CollectionPersistenceGuard {
         val current = authorization
         val generation = current.generations[module] ?: -1L
@@ -414,7 +414,7 @@ object ResearchPersistenceGate {
         return ObservationToken(context.applicationContext, module, current.ownerKey, generation, matches, settingsVersion)
     }
 
-    fun guardForRegistration(context: Context, module: CollectionModuleId, stamp: String?): CollectionPersistenceGuard {
+    fun guardForRegistration(context: Context, module: AndroidCollectionSource, stamp: String?): CollectionPersistenceGuard {
         if (stamp == null || observationScope(context, module)?.key != stamp) {
             return object : CollectionPersistenceGuard {
                 override fun persist(persist: () -> Unit): Boolean = false
@@ -504,14 +504,19 @@ object ResearchPersistenceGate {
         releaseClockHolds(db, published)
     }
 
-    /** Shared source scope; floors survive erasure even after a checkpoint is removed. */
-    fun observationScope(context: Context, module: CollectionModuleId): ObservationScope? {
+    /**
+     * Shared source scope; floors survive erasure even after a checkpoint is removed. The floor and the suspended
+     * intervals are read from the fence on each call, which places them on the phone's clock as it is now: a copy kept
+     * from the last publication stays where the clock was then (4 Dec: two hours behind after a manual step).
+     */
+    fun observationScope(context: Context, module: AndroidCollectionSource): ObservationScope? {
         authorizationContext = context.applicationContext
         val snapshot = authorization
         val key = snapshot.ownerKey ?: return null
         if (!snapshot.active || persistenceFailureClosed) return null
-        return ObservationScope("$key:${snapshot.generations[module] ?: return null}", snapshot.floors[module] ?: 0L,
-            snapshot.suspended[module].orEmpty())
+        val generation = snapshot.generations[module] ?: return null
+        val fence = ResearchErasureFence(context)
+        return ObservationScope("$key:$generation", fence.floor(module), fence.suspendedIntervals(module))
     }
 
     /**
@@ -665,7 +670,7 @@ object ResearchPersistenceGate {
 
     private fun persistGuarded(
         context: Context,
-        moduleId: CollectionModuleId?,
+        moduleId: AndroidCollectionSource?,
         persist: () -> Unit,
     ): CollectionPersistenceResult = barrier.withReadLease {
         val appContext = context.applicationContext
@@ -855,10 +860,8 @@ object ResearchPersistenceGate {
 private data class AuthorizationSnapshot(
     val owner: UploadServerEntity? = null,
     val ownerKey: String? = null,
-    val generations: Map<CollectionModuleId, Long> = emptyMap(),
-    val floors: Map<CollectionModuleId, Long> = emptyMap(),
-    val suspended: Map<CollectionModuleId, List<LongRange>> = emptyMap(),
-    val accepted: Set<CollectionModuleId> = emptySet(),
+    val generations: Map<AndroidCollectionSource, Long> = emptyMap(),
+    val accepted: Set<AndroidCollectionSource> = emptySet(),
     val admission: OwnerAdmission = OwnerAdmission.Refused.NO_OWNER,
     val totalGeneration: Long = 0,
     val enrolled: Boolean = false,
@@ -868,7 +871,7 @@ private data class AuthorizationSnapshot(
 }
 
 /** The modules whose capture the fence counts as running; the settings apply records the same set. */
-internal fun collectingModules(states: Collection<CollectionModuleState>): Set<CollectionModuleId> =
+internal fun collectingModules(states: Collection<CollectionModuleState>): Set<AndroidCollectionSource> =
     states.filter { it.collectsWhenEnrolled && DistributionModulePolicy.supports(it.moduleId) }.mapTo(linkedSetOf()) { it.moduleId }
 
 private fun loadAuthorizationSnapshot(context: Context, matchesEnrollment: (UploadServerEntity) -> Boolean): AuthorizationSnapshot {
@@ -888,13 +891,11 @@ private fun loadAuthorizationSnapshot(context: Context, matchesEnrollment: (Uplo
     val accepted = collectingModules(states.values)
     fence.reconcileHaltSuspension(halted)
     fence.reconcileModuleCollection(accepted)
-    val generations = CollectionModuleId.values().associateWith(fence::generation)
+    val generations = AndroidCollectionSource.values().associateWith(fence::generation)
     return AuthorizationSnapshot(
         owner = owner,
         ownerKey = owner?.let(ResearchErasureFence::enrollmentKey),
         generations = generations,
-        floors = CollectionModuleId.values().associateWith(fence::floor),
-        suspended = CollectionModuleId.values().associateWith(fence::suspendedIntervals),
         accepted = if (active && !halted) accepted else emptySet(),
         admission = admission,
         totalGeneration = generations.values.sum(),

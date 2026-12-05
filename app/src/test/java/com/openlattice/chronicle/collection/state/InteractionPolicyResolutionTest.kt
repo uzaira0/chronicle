@@ -2,10 +2,9 @@ package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.InteractionPolicy
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.settings.ResolvedModuleSetting
 import com.openlattice.chronicle.collection.settings.ResolutionSource
 import com.openlattice.chronicle.preferences.InteractionPolicySnapshot
@@ -28,9 +27,9 @@ class InteractionPolicyResolutionTest {
             captureScrolls = true,
             captureElementPosition = false,
         )
-        val setting = CollectionModuleSetting(enabled = true, interactionPolicy = studyPolicy)
+        val setting = AndroidSourceSetting(enabled = true, interactionPolicy = studyPolicy)
         val resolved = ResolvedModuleSetting(
-            moduleId = CollectionModuleId.INTERACTION_EVENTS,
+            moduleId = AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
             setting = setting,
             source = ResolutionSource.GENERALIZED,
             valid = true,
@@ -39,7 +38,7 @@ class InteractionPolicyResolutionTest {
         assertEquals(
             studyPolicy,
             CollectionLoopCoordinator.interactionPolicyFor(
-                mapOf(CollectionModuleId.INTERACTION_EVENTS to resolved),
+                mapOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION to resolved),
             ),
         )
     }
@@ -47,8 +46,8 @@ class InteractionPolicyResolutionTest {
     @Test
     fun `disabled or absent interaction module uses default policy`() {
         val disabled = ResolvedModuleSetting(
-            moduleId = CollectionModuleId.INTERACTION_EVENTS,
-            setting = CollectionModuleSetting(
+            moduleId = AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+            setting = AndroidSourceSetting(
                 enabled = false,
                 interactionPolicy = InteractionPolicy(captureElementPosition = false),
             ),
@@ -59,7 +58,7 @@ class InteractionPolicyResolutionTest {
         assertEquals(
             InteractionPolicy.DEFAULT,
             CollectionLoopCoordinator.interactionPolicyFor(
-                mapOf(CollectionModuleId.INTERACTION_EVENTS to disabled),
+                mapOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION to disabled),
             ),
         )
         assertEquals(InteractionPolicy.DEFAULT, CollectionLoopCoordinator.interactionPolicyFor(emptyMap()))
@@ -94,18 +93,18 @@ class InteractionPolicyResolutionTest {
             dutyCycleActiveSeconds = 11,
             dutyCyclePeriodSeconds = 61,
         )
-        val sensorModule = SensorCollectionModules.moduleFor(sensorType)
+        val sensorModule = AndroidCollectionSource.forSensor(sensorType)
         val interactionPolicy = InteractionPolicy(captureElementPosition = false)
         val resolved = mapOf(
             sensorModule to ResolvedModuleSetting(
                 moduleId = sensorModule,
-                setting = CollectionModuleSetting(enabled = true, sensorPolicy = sensorPolicy),
+                setting = AndroidSourceSetting(enabled = true, sensorPolicy = sensorPolicy),
                 source = ResolutionSource.GENERALIZED,
                 valid = true,
             ),
-            CollectionModuleId.INTERACTION_EVENTS to ResolvedModuleSetting(
-                moduleId = CollectionModuleId.INTERACTION_EVENTS,
-                setting = CollectionModuleSetting(enabled = true, interactionPolicy = interactionPolicy),
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION to ResolvedModuleSetting(
+                moduleId = AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+                setting = AndroidSourceSetting(enabled = true, interactionPolicy = interactionPolicy),
                 source = ResolutionSource.GENERALIZED,
                 valid = true,
             ),

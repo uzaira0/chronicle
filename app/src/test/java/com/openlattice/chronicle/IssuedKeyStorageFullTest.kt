@@ -18,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /** A pending enrollment whose issued key the full phone storage refuses to save. */
 @RunWith(RobolectricTestRunner::class)
@@ -32,7 +33,7 @@ class IssuedKeyStorageFullTest {
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,
-            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             serverUrl = preview.manifest.serverOrigin,
             enrollmentAccessCode = "replay-test-invitation",
         ))

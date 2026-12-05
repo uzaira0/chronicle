@@ -16,7 +16,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * The `device_settings` collection module — a **pull-style** module mirroring
+ * The `android_device_settings` collection module — a **pull-style** module mirroring
  * `BatteryTelemetryCollectionModule`. Each [sample] reads a device-settings snapshot through the
  * injected [DeviceSettingsSource] and persists one row. DEVICE_STATE_METADATA-class (default OFF).
  */

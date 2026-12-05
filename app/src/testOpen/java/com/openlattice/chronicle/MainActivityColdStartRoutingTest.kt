@@ -8,7 +8,7 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.PendingAcknowledgmentSnapshot
 import com.openlattice.chronicle.preferences.STUDY_ID
@@ -50,7 +50,7 @@ class MainActivityColdStartRoutingTest {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == STUDY_ID) {
                 observed += db.uploadServerDao().getConfiguredServer()?.studyId == prefs.getString(STUDY_ID, null) &&
-                    db.collectionModuleStateDao().get(CollectionModuleId.USAGE_EVENTS.id)?.serverEnabled == true
+                    db.collectionModuleStateDao().get(AndroidCollectionSource.USAGE_EVENTS.id)?.serverEnabled == true
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -111,7 +111,7 @@ class MainActivityColdStartRoutingTest {
     /** AND-V01: a pending decision found after the participant left must not commit a tab after onSaveInstanceState. */
     @Test @Config(shadows = [HeldPendingDecisionLookup::class, HeldAccessLookup::class])
     fun pendingDecisionFoundAfterStopOpensDataSharingOnlyAfterRestart() = followUpLookupWaitsForRestart(
-        FollowUpLookups.pending, PendingAcknowledgmentSnapshot(setOf(CollectionModuleId.BATTERY_TELEMETRY), "battery:1"))
+        FollowUpLookups.pending, PendingAcknowledgmentSnapshot(setOf(AndroidCollectionSource.BATTERY), "battery:1"))
 
     /**
      * AND-V01: the same for an accepted module found missing its OS access (Usage Access) after the participant left.

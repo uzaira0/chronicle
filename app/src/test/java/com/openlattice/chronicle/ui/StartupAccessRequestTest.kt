@@ -11,8 +11,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -33,20 +33,20 @@ class StartupAccessRequestTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
 
     @Test fun startupRequestsMissingNotificationListenerAccess() {
-        assertStartupDisclosure(CollectionModuleId.NOTIFICATION_ACTIVITY,
+        assertStartupDisclosure(AndroidCollectionSource.NOTIFICATION_ACTIVITY,
             "nad_title_notification")
     }
 
     @Test fun startupRequestsMissingAccessibilityAccess() {
-        assertStartupDisclosure(CollectionModuleId.INTERACTION_EVENTS, "accessibility_disclosure_title")
+        assertStartupDisclosure(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, "accessibility_disclosure_title")
     }
 
     @Test fun startupAccessibilityDisclosureSurvivesRecreation() {
-        assertStartupDisclosure(CollectionModuleId.INTERACTION_EVENTS, "accessibility_disclosure_title", recreate = true)
+        assertStartupDisclosure(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, "accessibility_disclosure_title", recreate = true)
     }
 
-    private fun assertStartupDisclosure(module: CollectionModuleId, titleResource: String, recreate: Boolean = false) {
-        AuditStores.install(app, enrolled = true, manifestOverrides = mapOf(module to CollectionModuleSetting(enabled = true)))
+    private fun assertStartupDisclosure(module: AndroidCollectionSource, titleResource: String, recreate: Boolean = false) {
+        AuditStores.install(app, enrolled = true, manifestOverrides = mapOf(module to AndroidSourceSetting(enabled = true)))
         shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
             app.applicationInfo.uid, app.packageName, AppOpsManager.MODE_ALLOWED)
         val fragment = DataSharingFragment()

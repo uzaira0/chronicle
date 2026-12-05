@@ -5,21 +5,22 @@ import org.junit.Assert.assertThrows
 import com.openlattice.chronicle.data.ParticipationStatus
 
 import com.openlattice.chronicle.api.EnrollmentResponse
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.BatteryChargingState
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.HealthConnectRecordType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidFlavour
 import com.squareup.moshi.JsonDataException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
+import com.openlattice.chronicle.collection.CollectionSettings
 
 /**
  * The server decodes these enums through Jackson @JsonValue ids. v49 swapped the Retrofit
@@ -38,28 +39,31 @@ class ChronicleJsonWireFormatTest {
     }
 
 
-    private val ackAdapter = ChronicleJson.moshi.adapter(CollectionAcknowledgment::class.java)
-    private val moduleIdAdapter = ChronicleJson.moshi.adapter(CollectionModuleId::class.java)
+    private val ackAdapter = ChronicleJson.moshi.adapter(AndroidCollectionAcknowledgment::class.java)
+    private val moduleIdAdapter = ChronicleJson.moshi.adapter(AndroidCollectionSource::class.java)
     private val batteryStateAdapter = ChronicleJson.moshi.adapter(BatteryChargingState::class.java)
 
     @Test
-    fun collectionAckSerializesModuleIdsAsWireIds() {
+    fun collectionAckSerializesSourceIdsAndTheFlavour() {
         val json = ackAdapter.toJson(
-            CollectionAcknowledgment(
-                acknowledgedModules = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.SENSOR_ACCELEROMETER),
-                declinedModules = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-                unavailableModules = setOf(CollectionModuleId.SENSOR_GYROSCOPE),
+            AndroidCollectionAcknowledgment(
+                flavour = AndroidFlavour.research,
+                acknowledgedSources = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.SENSOR_ACCELEROMETER),
+                declinedSources = setOf(AndroidCollectionSource.BATTERY),
+                unavailableSources = setOf(AndroidCollectionSource.SENSOR_GYROSCOPE),
                 acknowledgedAt = OffsetDateTime.parse("2026-07-15T00:00:00Z"),
+                settingsVersion = 4,
+                decisionSeq = 2,
             )
         )
 
-        assertTrue(json.contains("\"usage_events\""))
-        assertTrue(json.contains("\"sensor_accelerometer\""))
-        assertTrue(json.contains("\"battery_telemetry\""))
-        assertTrue(json.contains("\"unavailableModules\":[\"sensor_gyroscope\"]"))
-        assertFalse(json.contains("USAGE_EVENTS"))
-        assertFalse(json.contains("SENSOR_ACCELEROMETER"))
-        assertFalse(json.contains("BATTERY_TELEMETRY"))
+        assertEquals(
+            """{"flavour":"research","acknowledgedSources":["android_usage_events","android_sensor_accelerometer"],""" +
+                """"acknowledgedAt":"2026-07-15T00:00Z","declinedSources":["android_battery"],""" +
+                """"unavailableSources":["android_sensor_gyroscope"],"trigger":"ENROLLMENT","settingsVersion":4,""" +
+                """"decisionSeq":2}""",
+            json,
+        )
     }
 
     @Test
@@ -83,8 +87,10 @@ class ChronicleJsonWireFormatTest {
 
     @Test
     fun protocolEnumsAcceptOnlyCurrentWireIds() {
-        assertEquals(CollectionModuleId.USAGE_EVENTS, moduleIdAdapter.fromJson("\"usage_events\""))
+        assertEquals(AndroidCollectionSource.USAGE_EVENTS, moduleIdAdapter.fromJson("\"android_usage_events\""))
         assertThrows(JsonDataException::class.java) { moduleIdAdapter.fromJson("\"USAGE_EVENTS\"") }
+        // The pre-source ids are not wire ids any more.
+        assertThrows(JsonDataException::class.java) { moduleIdAdapter.fromJson("\"usage_events\"") }
         assertThrows(JsonDataException::class.java) {
             ChronicleJson.adapter<HealthConnectRecordType>(HealthConnectRecordType::class.java).fromJson("\"STEPS\"")
         }
@@ -99,11 +105,11 @@ class ChronicleJsonWireFormatTest {
 
     @Test
     fun retiredModuleSettingFieldsFromAnOlderServerAreIgnored() {
-        val setting = ChronicleJson.moshi.adapter(CollectionModuleSetting::class.java).fromJson(
+        val setting = ChronicleJson.moshi.adapter(AndroidSourceSetting::class.java).fromJson(
             """{"enabled":false,"disableDisposition":"discard_and_stop","uploadCadence":{"intervalSeconds":60},""" +
                 """"batteryPolicy":{"minLevelPercent":30},"networkPolicy":{"requireUnmetered":true}}""",
         )
-        assertEquals(CollectionModuleSetting(enabled = false), setting)
+        assertEquals(AndroidSourceSetting(enabled = false), setting)
     }
 
     @Test
@@ -119,15 +125,43 @@ class ChronicleJsonWireFormatTest {
         }
     }
 
-    /** A newer server's module this build does not know is skipped; versions it leaves null take their defaults. */
+    private val settingsAdapter = ChronicleJson.moshi.adapter(AndroidCollectionSettings::class.java)
+
+    /**
+     * The android projection as `GET .../settings/collection/android` serves it. A source id this build does not know
+     * (a newer server's source, or an iOS id) and a field it does not know are skipped.
+     */
     @Test
-    fun aNewerServersUnknownModuleIsSkippedAndNullVersionsTakeTheirDefaults() {
-        val settings = ChronicleJson.moshi.adapter(AndroidDataCollectionSetting::class.java).fromJson(
-            """{"modules":{"future_module":{"enabled":true},"usage_events":{"enabled":true}},"version":null,"settingsVersion":null}""",
+    fun androidProjectionSkipsUnknownAndForeignSourceIds() {
+        val settings = settingsAdapter.fromJson(
+            """{"platform":"android","version":3,"settingsVersion":4,"newerTopLevelField":true,"sources":{""" +
+                """"android_future_source":{"enabled":true},"ios_battery":{"enabled":true},""" +
+                """"usage_events":{"enabled":true},""" +
+                """"android_usage_events":{"enabled":true,"futureField":1}}}""",
         )!!
-        assertEquals(mapOf(CollectionModuleId.USAGE_EVENTS to CollectionModuleSetting(enabled = true)), settings.modules)
-        assertEquals(AndroidDataCollectionSetting.CURRENT_VERSION, settings.version)
-        assertEquals(AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION, settings.settingsVersion)
+        assertEquals(mapOf(AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true)), settings.sources)
+        assertEquals(CollectionSettings.CURRENT_VERSION, settings.version)
+        assertEquals(4, settings.settingsVersion)
+        assertEquals(settings, settingsAdapter.fromJson(settingsAdapter.toJson(settings)))
+    }
+
+    /** Only version 3 of the android projection is read; any other shape fails the fetch instead of guessing. */
+    @Test
+    fun androidProjectionRejectsOtherVersionsPlatformsAndShapes() {
+        val rejected = listOf(
+            // the version-2 AndroidDataCollectionSetting shape
+            """{"modules":{"usage_events":{"enabled":true}},"version":2,"settingsVersion":4}""",
+            """{"platform":"android","version":2,"settingsVersion":4,"sources":{}}""",
+            """{"platform":"android","settingsVersion":4,"sources":{}}""",
+            """{"platform":"ios","version":3,"settingsVersion":4,"sources":{}}""",
+            """{"version":3,"settingsVersion":4,"sources":{}}""",
+            """{"platform":"android","version":3,"sources":{}}""",
+            """{"platform":"android","version":3,"settingsVersion":0,"sources":{}}""",
+            """{"platform":"android","version":3,"settingsVersion":4}""",
+        )
+        rejected.forEach { json ->
+            assertThrows(json, JsonDataException::class.java) { settingsAdapter.fromJson(json) }
+        }
     }
 
     /** An enrollment answer without a hard-stop generation decodes with none; a negative one is refused. */

@@ -12,7 +12,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
@@ -132,7 +132,7 @@ class ServerDeleteWithdrawalTest {
             lastOccurredAt = "2026-09-28T00:00:00Z", httpStatus = null, errorType = null,
         ))
         db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
-            id = "quarantined", sourceTable = CollectionModuleId.AUDIO_CONTENT.id, sourceId = "bad",
+            id = "quarantined", sourceTable = AndroidCollectionSource.AUDIO_CONTENT.id, sourceId = "bad",
             studyId = studyId, participantId = "p1", randomDeviceId = "d1",
             rawData = "sample".toByteArray(), reason = "SAMPLE_QUARANTINED",
             createdAt = "2026-09-28T00:00:00Z",
@@ -146,7 +146,7 @@ class ServerDeleteWithdrawalTest {
         assertEquals("key-1", db.uploadServerDao().getById(id)?.apiKey)
         assertNull("withdrawal clears pending diagnostics at once", db.uploadDiagnosticDao().get("before"))
         assertNotNull("the local quarantine never uploads and stays for support",
-            db.localDataQuarantineDao().get(CollectionModuleId.AUDIO_CONTENT.id, "bad"))
+            db.localDataQuarantineDao().get(AndroidCollectionSource.AUDIO_CONTENT.id, "bad"))
         capturedStore.recordOperationalOnce("late", LocalUploadModuleFamily.APP_RUNTIME,
             LocalOperationalIssue.APP_CRASH, OffsetDateTime.parse("2026-09-28T01:00:00Z"))
         assertNull(db.uploadDiagnosticDao().get("late"))
@@ -156,7 +156,7 @@ class ServerDeleteWithdrawalTest {
         LocalUploadDiagnosticsStore.of(context).clear()
         db.clearAllTables()
         WithdrawalStateStore(context).setState(WithdrawalState.COMPLETE)
-        assertNull(db.localDataQuarantineDao().get(CollectionModuleId.AUDIO_CONTENT.id, "bad"))
+        assertNull(db.localDataQuarantineDao().get(AndroidCollectionSource.AUDIO_CONTENT.id, "bad"))
     }
 
     @Test fun partialWithdrawalNeverClaimsNothingChanged() {

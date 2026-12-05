@@ -13,6 +13,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.openlattice.chronicle.collection.state.LocalSourceIdMigration
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import android.content.pm.PackageManager
 import android.os.Build
@@ -25,13 +26,13 @@ import com.google.android.gms.location.DetectedActivity
 import com.google.android.gms.location.SleepSegmentRequest
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailabilityLight
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.CaptureRegistrationStatus
 
 /**
- * Drives Play Services registration for the push modules `sleep` and `activity_recognition`. A
+ * Drives Play Services registration for the push sources `android_sleep_segments` and `android_activity_recognition`. A
  * single shared PendingIntent feeds [SleepActivityReceiver]. [ensureRegistration] is idempotent and
  * is called each collection-worker run: it requests updates for a module when the participant has
  * consented to it and removes them when not. A device without Play Services (e.g. Fire OS) simply
@@ -70,8 +71,8 @@ public object SleepActivityCaptureController {
     public fun ensureRegistration(context: Context) = ensureRegistration(context, ::isAvailable) { module, intent ->
         val client = ActivityRecognition.getClient(context.applicationContext)
         when (module) {
-            CollectionModuleId.ACTIVITY_RECOGNITION -> client.requestActivityTransitionUpdates(transitionRequest(), intent)
-            CollectionModuleId.SLEEP -> client.requestSleepSegmentUpdates(intent, SleepSegmentRequest.getDefaultSleepSegmentRequest())
+            AndroidCollectionSource.ACTIVITY_RECOGNITION -> client.requestActivityTransitionUpdates(transitionRequest(), intent)
+            AndroidCollectionSource.SLEEP_SEGMENTS -> client.requestSleepSegmentUpdates(intent, SleepSegmentRequest.getDefaultSleepSegmentRequest())
             else -> error("Unsupported activity registration module")
         }
     }
@@ -79,12 +80,12 @@ public object SleepActivityCaptureController {
     internal fun ensureRegistration(
         context: Context,
         available: (Context) -> Boolean,
-        request: (CollectionModuleId, PendingIntent) -> Task<Void>,
+        request: (AndroidCollectionSource, PendingIntent) -> Task<Void>,
     ) = ResearchPersistenceGate.withReadLease {
         val appContext = context.applicationContext
         if (!available(appContext)) {
             val owner = ResearchPersistenceGate.captureOwner(appContext)
-            for (module in listOf(CollectionModuleId.ACTIVITY_RECOGNITION, CollectionModuleId.SLEEP)) {
+            for (module in listOf(AndroidCollectionSource.ACTIVITY_RECOGNITION, AndroidCollectionSource.SLEEP_SEGMENTS)) {
                 if (CollectionGate.collects(appContext, module)) {
                     CaptureRegistrationStatus.recordOutcome(appContext, owner, module, false)
                 }
@@ -93,7 +94,7 @@ public object SleepActivityCaptureController {
             return@withReadLease
         }
         val hasPermission = hasActivityRecognitionPermission(appContext)
-        for (module in listOf(CollectionModuleId.ACTIVITY_RECOGNITION, CollectionModuleId.SLEEP)) {
+        for (module in listOf(AndroidCollectionSource.ACTIVITY_RECOGNITION, AndroidCollectionSource.SLEEP_SEGMENTS)) {
             if (CollectionGate.collects(appContext, module) && hasPermission) {
                 if (!register(appContext, module, request)) return@withReadLease
             } else eraseRegistration(appContext, module)
@@ -102,13 +103,13 @@ public object SleepActivityCaptureController {
 
     private fun register(
         context: Context,
-        module: CollectionModuleId,
-        request: (CollectionModuleId, PendingIntent) -> Task<Void>,
+        module: AndroidCollectionSource,
+        request: (AndroidCollectionSource, PendingIntent) -> Task<Void>,
     ): Boolean {
         val pendingIntent = registrationIntent(context, module) ?: return false
         val origin = ResearchPersistenceGate.captureObservation(context, module)
         val owner = ResearchPersistenceGate.captureOwner(context)
-        val activity = module == CollectionModuleId.ACTIVITY_RECOGNITION
+        val activity = module == AndroidCollectionSource.ACTIVITY_RECOGNITION
         val requestName = if (activity) "requestActivityTransitionUpdates" else "requestSleepSegmentUpdates"
         val label = if (activity) "activity transition" else "sleep"
         fun completed(success: Boolean) = ResearchPersistenceGate.executeAsync {
@@ -133,28 +134,30 @@ public object SleepActivityCaptureController {
     /** Removes both registrations (used on withdrawal / disable). */
     public fun unregisterAll(context: Context) {
         val appContext = context.applicationContext
-        eraseRegistration(appContext, CollectionModuleId.SLEEP)
-        eraseRegistration(appContext, CollectionModuleId.ACTIVITY_RECOGNITION)
+        eraseRegistration(appContext, AndroidCollectionSource.SLEEP_SEGMENTS)
+        eraseRegistration(appContext, AndroidCollectionSource.ACTIVITY_RECOGNITION)
 
     }
 
-    public fun eraseRegistration(context: Context, module: CollectionModuleId) {
+    public fun eraseRegistration(context: Context, module: AndroidCollectionSource) {
+        LocalSourceIdMigration.ensure(context)
         val prefs = context.getSharedPreferences(ACTIVITY_REGISTRATION_PREFS, Context.MODE_PRIVATE)
         val scope = prefs.getString(module.id, null) ?: return
         val pending = pendingIntent(context, module, scope, PendingIntent.FLAG_NO_CREATE)
         if (pending != null) {
             val client = ActivityRecognition.getClient(context)
-            if (module == CollectionModuleId.SLEEP) removeSleepUpdatesSafely(context, client, pending)
+            if (module == AndroidCollectionSource.SLEEP_SEGMENTS) removeSleepUpdatesSafely(context, client, pending)
             else removeActivityTransitionUpdatesSafely(context, client, pending)
             pending.cancel()
         }
         checkLocalStoreWrite(prefs.edit().remove(module.id).commit())
     }
 
-    private fun registrationIntent(context: Context, module: CollectionModuleId): PendingIntent? {
+    private fun registrationIntent(context: Context, module: AndroidCollectionSource): PendingIntent? {
         val origin = ResearchPersistenceGate.captureObservation(context, module)
         if (!origin.isCurrent()) return null
         val scope = ResearchPersistenceGate.observationScope(context, module)?.key ?: return null
+        LocalSourceIdMigration.ensure(context)
         val prefs = context.getSharedPreferences(ACTIVITY_REGISTRATION_PREFS, Context.MODE_PRIVATE)
         if (prefs.getString(module.id, null) != scope) {
             eraseRegistration(context, module)
@@ -174,15 +177,15 @@ public object SleepActivityCaptureController {
     ) {
         val owner = ResearchPersistenceGate.captureOwner(context)
         if (!hasActivityRecognitionPermission(context)) {
-            recordRemovalFailure(context, owner, CollectionModuleId.ACTIVITY_RECOGNITION)
+            recordRemovalFailure(context, owner, AndroidCollectionSource.ACTIVITY_RECOGNITION)
             return
         }
         try {
             client.removeActivityTransitionUpdates(pendingIntent).addOnFailureListener {
-                recordRemovalFailure(context, owner, CollectionModuleId.ACTIVITY_RECOGNITION)
+                recordRemovalFailure(context, owner, AndroidCollectionSource.ACTIVITY_RECOGNITION)
             }
         } catch (e: SecurityException) {
-            recordRemovalFailure(context, owner, CollectionModuleId.ACTIVITY_RECOGNITION)
+            recordRemovalFailure(context, owner, AndroidCollectionSource.ACTIVITY_RECOGNITION)
             Log.w(TAG, "removeActivityTransitionUpdates suppressed (ACTIVITY_RECOGNITION not granted): ${e.javaClass.simpleName}")
         }
     }
@@ -194,17 +197,17 @@ public object SleepActivityCaptureController {
     ) {
         val owner = ResearchPersistenceGate.captureOwner(context)
         runCatching { client.removeSleepSegmentUpdates(pendingIntent).addOnFailureListener {
-            recordRemovalFailure(context, owner, CollectionModuleId.SLEEP)
+            recordRemovalFailure(context, owner, AndroidCollectionSource.SLEEP_SEGMENTS)
         } }.onFailure {
-            recordRemovalFailure(context, owner, CollectionModuleId.SLEEP)
+            recordRemovalFailure(context, owner, AndroidCollectionSource.SLEEP_SEGMENTS)
             Log.w(TAG, "removeSleepSegmentUpdates failed: ${it.javaClass.simpleName}")
         }
     }
 
     private fun recordRemovalFailure(context: Context, owner: UploadServerEntity?,
-                                     module: CollectionModuleId) = ResearchPersistenceGate.executeAsync {
+                                     module: AndroidCollectionSource) = ResearchPersistenceGate.executeAsync {
         recordForExpectedOwner(context, owner,
-            if (module == CollectionModuleId.SLEEP) LocalUploadModuleFamily.SLEEP
+            if (module == AndroidCollectionSource.SLEEP_SEGMENTS) LocalUploadModuleFamily.SLEEP
             else LocalUploadModuleFamily.ACTIVITY_RECOGNITION,
             LocalOperationalIssue.COLLECTION_ACCESS_MISSING, 1)
     }
@@ -228,12 +231,42 @@ public object SleepActivityCaptureController {
     private fun pendingFlags(base: Int): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) base or PendingIntent.FLAG_MUTABLE else base
 
-    private fun pendingIntent(context: Context, module: CollectionModuleId, scope: String, flags: Int): PendingIntent? {
+    private fun pendingIntent(context: Context, module: AndroidCollectionSource, scope: String, flags: Int): PendingIntent? =
+        pendingIntent(context, module.id, REQUEST_CODE + module.ordinal, scope, flags)
+
+    private fun pendingIntent(context: Context, registrationId: String, requestCode: Int, scope: String,
+                              flags: Int): PendingIntent? {
         val intent = Intent(context, SleepActivityReceiver::class.java)
             .setAction(SleepActivityReceiver.ACTION_SLEEP_ACTIVITY)
-            .setData(Uri.parse("chronicle://activity-registration/${module.id}/${Uri.encode(scope)}"))
+            .setData(Uri.parse("chronicle://activity-registration/$registrationId/${Uri.encode(scope)}"))
             .putExtra(ACTIVITY_REGISTRATION_SCOPE_EXTRA, scope)
-            .putExtra(ACTIVITY_REGISTRATION_MODULE_EXTRA, module.id)
-        return PendingIntent.getBroadcast(context, REQUEST_CODE + module.ordinal, intent, pendingFlags(flags))
+            .putExtra(ACTIVITY_REGISTRATION_MODULE_EXTRA, registrationId)
+        return PendingIntent.getBroadcast(context, requestCode, intent, pendingFlags(flags))
     }
+
+    /**
+     * Removes the Play Services registration a build before the per-platform source ids made under [storedId] (`sleep`
+     * or `activity_recognition`), whose deliveries [SleepActivityReceiver] no longer accepts, and forgets its scope, so
+     * the next [ensureRegistration] registers [module] again under its current id. Those builds used request code
+     * [REQUEST_CODE] plus the old enum's ordinal: 24 for `sleep`, 25 for `activity_recognition`.
+     */
+    public fun retireStoredRegistration(context: Context, storedId: String, module: AndroidCollectionSource) {
+        val prefs = context.getSharedPreferences(ACTIVITY_REGISTRATION_PREFS, Context.MODE_PRIVATE)
+        val scope = prefs.getString(storedId, null)
+        val ordinal = RETIRED_REGISTRATION_ORDINALS[storedId]
+        if (scope != null && ordinal != null) {
+            pendingIntent(context, storedId, REQUEST_CODE + ordinal, scope, PendingIntent.FLAG_NO_CREATE)?.let { pending ->
+                runCatching {
+                    val client = ActivityRecognition.getClient(context)
+                    if (module == AndroidCollectionSource.SLEEP_SEGMENTS) removeSleepUpdatesSafely(context, client, pending)
+                    else removeActivityTransitionUpdatesSafely(context, client, pending)
+                }.onFailure { Log.w(TAG, "Retired $storedId registration removal failed: ${it.javaClass.simpleName}") }
+                // Cancelling the PendingIntent also ends delivery when Play Services could not be asked.
+                pending.cancel()
+            }
+        }
+        checkLocalStoreWrite(prefs.edit().remove(storedId).commit())
+    }
+
+    private val RETIRED_REGISTRATION_ORDINALS = mapOf("sleep" to 24, "activity_recognition" to 25)
 }

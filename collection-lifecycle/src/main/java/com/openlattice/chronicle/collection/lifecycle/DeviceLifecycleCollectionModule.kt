@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadLocalRandom
 private const val TAG = "DeviceLifecycleCollectionModule"
 
 /**
- * The device lifecycle data collection module (design §1A.2 `device_lifecycle`,
+ * The device lifecycle data collection module (design §1A.2 `android_device_lifecycle`,
  * refactor plan §8, refactor plan decision #13).
  *
  * Wraps the `DeviceLifecycleEventRecorder` event-building and

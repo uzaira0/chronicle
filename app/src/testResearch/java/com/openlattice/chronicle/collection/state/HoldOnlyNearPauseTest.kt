@@ -6,7 +6,7 @@ import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.data.CaptureWindow
@@ -92,7 +92,7 @@ class HoldOnlyNearPauseTest : ResearchErasureTestFixture() {
             sink.write(listOf(sensor("after-reboot", now), sensor("inside-pause", now - 150 * minute)))
         } is ModuleResult.Ok)
         assertTrue(onPersistenceWorker {
-            ResearchPersistenceGate.captureObservation(context, CollectionModuleId.BATTERY_TELEMETRY)
+            ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.BATTERY)
                 .persist { db.batterySampleDao().insertAll(listOf(battery("battery-after-reboot", now))) }
         })
 

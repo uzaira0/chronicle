@@ -19,7 +19,7 @@ import com.openlattice.chronicle.audit.withStudyApi
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.capability.DistributionChannel
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.INVALID_STUDY_ID
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
@@ -156,7 +156,7 @@ class MainActivityWithdrawalRoutingTest {
         controller.pause().stop().destroy()
         ObservedEnrolledWork.calls = 0
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
         ShadowToast.reset()
         EnrollmentTestStores.openFailure = LocalStoreRecoveryRequiredException(LocalStoreRecoveryReason.KEY_PERSISTENCE_FAILED,
             SQLiteFullException("database or disk is full"))
@@ -165,7 +165,7 @@ class MainActivityWithdrawalRoutingTest {
             awaitDashboardUi { ShadowToast.getTextOfLatestToast() == context.getString(R.string.settings_control_storage_paused) }
             awaitDashboardUi { activity.supportFragmentManager.findFragmentById(R.id.mainFragmentContainer) != null }
             assertFalse(activity.isFinishing)
-            assertFalse("startup failure closes collection", ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+            assertFalse("startup failure closes collection", ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
             assertEquals(0, ObservedEnrolledWork.calls)
             assertTrue(generateSequence { shadowOf(activity).nextStartedActivity }
                 .none { it.component?.className == LocalStoreRecoveryActivity::class.java.name })
@@ -229,11 +229,11 @@ class MainActivityWithdrawalRoutingTest {
 
     @Test fun failedQueuedEnrollmentReadClosesPublishedCollection() {
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
         ChronicleDb.getInstance(context).close()
         EnrollmentSettings(context).isEnrolled()
-        awaitDashboardUi { !ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY) }
-        assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+        awaitDashboardUi { !ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY) }
+        assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
     }
 
     @Test fun pausedEnrollmentColdStartsOnDashboard() {

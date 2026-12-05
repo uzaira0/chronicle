@@ -33,9 +33,8 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.WorkSchedulingStatus
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.device.AndroidHealthMetricSource
 import com.openlattice.chronicle.collection.device.ExpansionCollectionWorker
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
@@ -108,8 +107,8 @@ class AndroidSweepReview5RecoveryTest {
         db.uploadServerDao().insert(UploadServerEntity(name = "study",
             url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant", sourceRandomDeviceId = "device"))
-        db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleId.HEALTH_CONNECT,
-            SensorCollectionModules.moduleFor(AndroidSensorType.accelerometer)).map {
+        db.collectionModuleStateDao().upsertAll(listOf(AndroidCollectionSource.HEALTH_CONNECT,
+            AndroidCollectionSource.forSensor(AndroidSensorType.accelerometer)).map {
             CollectionModuleStateEntity(it.id, true, ParticipantDecision.ACCEPTED.name, 1, false, 1)
         })
         ResearchPersistenceGate.initialize(context)
@@ -183,7 +182,7 @@ class AndroidSweepReview5RecoveryTest {
         val checkpoint = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         checkpoint.edit().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS),
-            ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!.key).commit()
+            ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!.key).commit()
         val permissions = Proxy.newProxyInstance(PermissionController::class.java.classLoader, arrayOf(PermissionController::class.java)) { _, _, _ ->
             setOf(HealthPermission.getReadPermission(StepsRecord::class),
                 ModulePermissions.HEALTH_CONNECT_BACKGROUND_READ)
@@ -216,7 +215,7 @@ class AndroidSweepReview5RecoveryTest {
             result
         } as HealthMetricSampleDao
         val health = HealthMetricCollectionModule(HealthMetricSampleSink(closingDao,
-            persistenceGuard = ResearchPersistenceGate.guard(context, CollectionModuleId.HEALTH_CONNECT)), source,
+            persistenceGuard = ResearchPersistenceGate.guard(context, AndroidCollectionSource.HEALTH_CONNECT)), source,
             enrolled = { true }, persistLease = { it() })
         HealthMetricModuleHolderTestShadow.module = health
         val collector = ExpansionCollectionWorker(context, auditWorkerParameters())
@@ -251,7 +250,7 @@ class AndroidSweepReview5RecoveryTest {
             waitUntil {
                 shadowOf(context.getSystemService(android.hardware.SensorManager::class.java)).listeners.isNotEmpty()
             }
-            assertTrue(ResearchPersistenceGate.collectsNow(context, SensorCollectionModules.moduleFor(AndroidSensorType.accelerometer)))
+            assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(AndroidSensorType.accelerometer)))
         } finally {
             failing.set(false)
             service.onDestroy()

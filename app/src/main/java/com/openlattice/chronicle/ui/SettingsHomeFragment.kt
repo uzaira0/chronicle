@@ -33,7 +33,7 @@ import com.openlattice.chronicle.LicensesActivity
 import com.openlattice.chronicle.PlatformPolicyActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.ServerEnrollmentActivity
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.activePermissionModules
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -240,7 +240,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                     // Re-check the authenticated manifest after the disclosure dialog and under
                     // the same withdrawal barrier as the preference/write transition.
                     studyAuthorized = settings.isUserIdentificationStudyAuthorized() &&
-                        CollectionGate.collects(appContext, CollectionModuleId.USER_IDENTIFICATION)
+                        CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION)
                     if (!studyAuthorized) return@persistIfActive
                     check(
                         EncryptedPrefsHelper.getEncryptedPrefs(appContext)
@@ -355,7 +355,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 val userIdentificationAuthorized =
                     activeEnrollment &&
                         settings.isUserIdentificationStudyAuthorized() &&
-                        CollectionGate.collects(appContext, CollectionModuleId.USER_IDENTIFICATION)
+                        CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION)
                 val userIdentificationPreferenceEnabled =
                     userIdentificationAuthorized && settings.isUserIdentificationEnabled()
                 SettingsRefreshState(
@@ -507,7 +507,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         DeviceSettingsNavigator.open(requireContext(), Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     }
 
-    private fun withNotificationAccessAllowed(onAllowed: (Set<CollectionModuleId>) -> Unit) {
+    private fun withNotificationAccessAllowed(onAllowed: (Set<AndroidCollectionSource>) -> Unit) {
         val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
             val activeModules = withContext(Dispatchers.IO) {
@@ -734,7 +734,7 @@ internal fun notificationAccessMayBeRequested(
 
 internal fun activeNotificationAccessModules(
     moduleStates: Collection<CollectionModuleState>,
-): Set<CollectionModuleId> = activePermissionModules(moduleStates)
+): Set<AndroidCollectionSource> = activePermissionModules(moduleStates)
     .filter { ModulePermissions.needsKind(listOf(it), PermissionKind.NOTIFICATION_LISTENER) }
     .toSet()
 
@@ -746,7 +746,7 @@ private fun identificationFailureMessage(appContext: Context, settings: Enrollme
         !enrolled -> R.string.settings_control_needs_enrollment
         StorageAdmission.isPaused(appContext) -> R.string.settings_control_storage_paused
         !settings.isUserIdentificationStudyAuthorized() ||
-            !CollectionGate.collects(appContext, CollectionModuleId.USER_IDENTIFICATION) ->
+            !CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION) ->
             R.string.settings_identification_unavailable
         else -> R.string.settings_identification_save_failed
     }

@@ -8,7 +8,7 @@ import com.openlattice.chronicle.storage.ActivityRecognitionSampleDao
 import com.openlattice.chronicle.storage.ActivityRecognitionSampleEntry
 
 /**
- * The sanctioned writer for `activity_recognition` samples into the
+ * The sanctioned writer for `android_activity_recognition` samples into the
  * `activity_recognition_samples` table — mirrors [BatterySampleSink]. Duplicate ids
  * de-duplicate via the DAO's `OnConflictStrategy.IGNORE`.
  */

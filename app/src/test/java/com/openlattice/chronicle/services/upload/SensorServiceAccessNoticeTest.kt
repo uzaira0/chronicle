@@ -14,8 +14,8 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -65,7 +65,7 @@ class SensorServiceAccessNoticeTest {
     @Before fun setUp() {
         assumeTrue(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)
         AuditStores.install(app, enrolled = true, manifestOverrides = mapOf(
-            CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = true)))
+            AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(app)
         assertTrue("fixture collects the accepted accelerometer", CollectionLoopCoordinator(app).anySensorCollects())

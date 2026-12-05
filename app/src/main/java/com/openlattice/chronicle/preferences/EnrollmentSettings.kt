@@ -28,7 +28,7 @@ import com.openlattice.chronicle.services.notifications.eraseSurveyArtifacts
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
 import com.openlattice.chronicle.collection.directboot.clearDirectBootSensorBuffer
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.utils.Utils
 import com.openlattice.chronicle.security.InvitedServerCa
@@ -288,9 +288,9 @@ class EnrollmentSettings(private val context: Context) {
             chronicleDb.uploadServerDao().getConfiguredServer(),
             studyId,
             participantId,
-            CollectionModuleId.USER_IDENTIFICATION,
+            AndroidCollectionSource.USER_IDENTIFICATION,
             CollectionLoopStore.of(context)
-                .loadAll()[CollectionModuleId.USER_IDENTIFICATION],
+                .loadAll()[AndroidCollectionSource.USER_IDENTIFICATION],
         )
     } catch (_: RuntimeException) {
         false

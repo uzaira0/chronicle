@@ -2,13 +2,12 @@ package com.openlattice.chronicle.collection.settings
 
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.HealthConnectRecordType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -17,146 +16,142 @@ class CollectionSettingsResolverTest {
 
     private fun resolver() = CollectionSettingsResolver()
 
-    // ---- Tier 3: safe coded defaults -------------------------------------------------
+    // ---- Ontology defaults ------------------------------------------------------------
 
     @Test
-    fun noSettingResolvesEveryActiveModuleToSafeDefault() {
-        val resolved = resolver().resolveAll(generalized = null)
+    fun noSettingResolvesEveryActiveSourceToItsDefault() {
+        val resolved = resolver().resolveAll(settings = null)
 
-        assertEquals(CollectionModuleId.activeModules, resolved.keys)
-        resolved.values.forEach { entry ->
+        assertEquals(AndroidCollectionSource.activeSources, resolved.keys)
+        resolved.forEach { (source, entry) ->
             assertEquals(ResolutionSource.SAFE_DEFAULT, entry.source)
             assertTrue(entry.valid)
+            assertEquals(AndroidSourceSetting.defaultFor(source), entry.setting)
         }
     }
 
     @Test
-    fun privacySensitiveModulesAreNotEnabledImplicitlyByDefault() {
-        val resolved = resolver().resolveAll(generalized = null)
+    fun privacySensitiveSourcesAreNotEnabledImplicitlyByDefault() {
+        val resolved = resolver().resolveAll(settings = null)
 
-        // PHYSICAL_TELEMETRY (every per-sensor module) and LOCAL_PARTICIPANT_LABEL default to disabled.
-        assertFalse(resolved[CollectionModuleId.SENSOR_ACCELEROMETER]!!.enabled)
-        assertFalse(resolved[CollectionModuleId.USER_IDENTIFICATION]!!.enabled)
-        // Non-sensitive operational/metadata modules default enabled.
-        assertTrue(resolved[CollectionModuleId.USAGE_EVENTS]!!.enabled)
-        assertTrue(resolved[CollectionModuleId.DEVICE_LIFECYCLE]!!.enabled)
-        assertTrue(resolved[CollectionModuleId.UPLOAD_TELEMETRY]!!.enabled)
-        assertTrue(resolved[CollectionModuleId.SENSOR_AVAILABILITY]!!.enabled)
+        // PHYSICAL_TELEMETRY (every android_sensor_* source) and LOCAL_PARTICIPANT_LABEL default to disabled.
+        SENSOR_SOURCES.forEach { assertFalse(it.id, resolved.getValue(it).enabled) }
+        assertFalse(resolved.getValue(AndroidCollectionSource.USER_IDENTIFICATION).enabled)
+        // Non-sensitive operational/metadata sources default enabled.
+        assertTrue(resolved.getValue(AndroidCollectionSource.USAGE_EVENTS).enabled)
+        assertTrue(resolved.getValue(AndroidCollectionSource.DEVICE_LIFECYCLE).enabled)
+        assertTrue(resolved.getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled)
+        assertTrue(resolved.getValue(AndroidCollectionSource.SENSOR_AVAILABILITY).enabled)
     }
 
-    // ---- Tier 2: legacy AndroidSensor bridge -----------------------------------------
+    // ---- Explicit entries -------------------------------------------------------------
 
     @Test
-    fun generalizedConfigDisablesOmittedSensors() {
-        // The study has migrated to the per-sensor model: it explicitly lists ONLY the
-        // accelerometer. The device still carries a legacy AndroidSensor setting that also
-        // names the gyroscope (persisted at a prior enrollment). A per-sensor config is
-        // authoritative for EVERY sensor, so the omitted gyroscope must NOT be re-enabled
-        // by the legacy bridge — otherwise a researcher removing a sensor mid-study would be
-        // a no-op on already-enrolled devices. It must fall to the disabled safe default.
-        val generalized = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionDefaults.moduleSetting(
-                    CollectionModuleId.SENSOR_ACCELEROMETER, enabled = true,
-                ),
-            ),
-        )
-        val resolved = resolver().resolveAll(generalized = generalized)
+    fun omittedSensorsStayAtTheirDisabledDefault() {
+        // A study that lists only some sensors leaves every other sensor at its ontology default, which is off: removing
+        // a sensor mid-study turns it off on already-enrolled phones.
+        val kept = setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER, AndroidCollectionSource.SENSOR_LIGHT)
+        val resolved = resolver().resolveAll(settings = androidSettings(kept.associateWith { sourceSetting(it, enabled = true) }))
 
-        val accelerometer = resolved[CollectionModuleId.SENSOR_ACCELEROMETER]!!
-        assertTrue(accelerometer.enabled)
-        assertEquals(ResolutionSource.GENERALIZED, accelerometer.source)
-
-        val gyroscope = resolved[CollectionModuleId.SENSOR_GYROSCOPE]!!
-        assertFalse(
-            "a per-sensor config that omits a sensor means OFF — the legacy bridge must not re-enable it",
-            gyroscope.enabled,
-        )
-        assertEquals(ResolutionSource.SAFE_DEFAULT, gyroscope.source)
-    }
-
-    @Test
-    fun generalizedConfigControlsEverySensor() {
-        // Worst case: a legacy AndroidSensor blob naming EVERY sensor type (e.g. the
-        // device-wide default persisted at a prior enrollment), and a per-sensor study that
-        // enables only a subset. Every sensor the per-sensor config omits MUST resolve disabled
-        // from SAFE_DEFAULT — the legacy bridge may never re-enable an omitted sensor once the
-        // config is per-sensor. This is the master guard for the mid-study sensor-removal bug.
-        val kept = setOf(CollectionModuleId.SENSOR_ACCELEROMETER, CollectionModuleId.SENSOR_LIGHT)
-        val generalized = AndroidDataCollectionSetting(
-            modules = kept.associateWith { CollectionDefaults.moduleSetting(it, enabled = true) },
-        )
-        val resolved = resolver().resolveAll(generalized = generalized)
-
-        SensorCollectionModules.sensorModuleIds.forEach { sensorId ->
-            val r = resolved[sensorId]!!
-            if (sensorId in kept) {
-                assertTrue("kept sensor '$sensorId' must stay enabled from the per-sensor config", r.enabled)
-                assertEquals(ResolutionSource.GENERALIZED, r.source)
+        SENSOR_SOURCES.forEach { sensor ->
+            val entry = resolved.getValue(sensor)
+            if (sensor in kept) {
+                assertTrue("kept sensor ${sensor.id} stays enabled", entry.enabled)
+                assertEquals(ResolutionSource.GENERALIZED, entry.source)
             } else {
-                assertFalse("omitted sensor '$sensorId' must NOT be re-enabled by the legacy bridge", r.enabled)
-                assertEquals(ResolutionSource.SAFE_DEFAULT, r.source)
+                assertFalse("omitted sensor ${sensor.id} is off", entry.enabled)
+                assertEquals(ResolutionSource.SAFE_DEFAULT, entry.source)
             }
         }
     }
 
     @Test
-    fun generalizedSettingTakesPrecedenceOverDefaults() {
-        val generalized = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.USAGE_EVENTS to CollectionDefaults.moduleSetting(
-                    CollectionModuleId.USAGE_EVENTS, enabled = false,
-                ),
-            ),
-        )
-        val resolved = resolver().resolve(CollectionModuleId.USAGE_EVENTS, generalized)
+    fun explicitEntryTakesPrecedenceOverTheDefault() {
+        val settings = androidSettings(mapOf(
+            AndroidCollectionSource.USAGE_EVENTS to sourceSetting(AndroidCollectionSource.USAGE_EVENTS, enabled = false),
+        ))
+        val resolved = resolver().resolve(AndroidCollectionSource.USAGE_EVENTS, settings)
 
         assertEquals(ResolutionSource.GENERALIZED, resolved.source)
-        assertFalse("explicit generalized entry wins", resolved.enabled)
+        assertFalse("the explicit entry wins", resolved.enabled)
     }
 
     @Test
-    fun privacySensitiveModuleMayBeEnabledByExplicitGeneralizedOptIn() {
-        // The rule is "never enabled IMPLICITLY" — an explicit opt-in is allowed.
-        val generalized = AndroidDataCollectionSetting(
-            modules = mapOf(
-                CollectionModuleId.SENSOR_ACCELEROMETER to CollectionDefaults.moduleSetting(
-                    CollectionModuleId.SENSOR_ACCELEROMETER, enabled = true,
-                ),
-            ),
-        )
-        val resolved = resolver().resolve(CollectionModuleId.SENSOR_ACCELEROMETER, generalized)
+    fun privacySensitiveSourceMayBeEnabledByAnExplicitOptIn() {
+        val settings = androidSettings(mapOf(
+            AndroidCollectionSource.SENSOR_ACCELEROMETER to sourceSetting(AndroidCollectionSource.SENSOR_ACCELEROMETER, enabled = true),
+        ))
+        val resolved = resolver().resolve(AndroidCollectionSource.SENSOR_ACCELEROMETER, settings)
 
         assertTrue(resolved.enabled)
         assertEquals(ResolutionSource.GENERALIZED, resolved.source)
+        assertEquals(setOf(AndroidSensorType.accelerometer), resolved.setting.sensorPolicy?.sensors)
     }
 
-    // ---- Malformed settings ----------------------------------------------------------
+    @Test
+    fun explicitEntryGetsTheOptionsItsSourceAcceptsFilledIn() {
+        // A cadence-gated source served without a cadence runs the default cadence, as the server reads it.
+        val battery = AndroidCollectionSource.BATTERY
+        val resolved = resolver().resolve(battery, androidSettings(mapOf(battery to AndroidSourceSetting(enabled = true))))
+
+        assertEquals(AndroidSourceSetting.defaultFor(battery).collectionCadence, resolved.setting.collectionCadence)
+        assertTrue(resolved.valid)
+    }
+
+    // ---- Options and malformed entries ------------------------------------------------
 
     @Test
-    fun malformedSensorPolicyOnWrongModuleIsDisabledNotEnabled() {
-        // sensorPolicy is only valid on hardware_sensors; placing it on usage_events is
-        // a violation — the resolver must disable, not silently propagate enabled.
-        val badSetting = CollectionModuleSetting(
+    fun optionTheSourceDoesNotAcceptIsDroppedNotApplied() {
+        // sensorPolicy belongs to android_sensor_* sources; on android_usage_events it is a field the source does not
+        // take, which a reader ignores. The source still runs as the study asked.
+        val withSensorPolicy = AndroidSourceSetting(
             enabled = true,
             sensorPolicy = AndroidSensorSetting(sensors = setOf(AndroidSensorType.light)),
         )
-        val generalized = AndroidDataCollectionSetting(
-            modules = mapOf(CollectionModuleId.USAGE_EVENTS to badSetting),
-        )
-        val resolved = resolver().resolve(CollectionModuleId.USAGE_EVENTS, generalized)
+        val resolved = resolver().resolve(AndroidCollectionSource.USAGE_EVENTS,
+            androidSettings(mapOf(AndroidCollectionSource.USAGE_EVENTS to withSensorPolicy)))
 
-        assertFalse("invalid setting must never silently enable", resolved.enabled)
+        assertTrue(resolved.enabled)
+        assertTrue(resolved.valid)
+        assertNull(resolved.setting.sensorPolicy)
+        assertEquals(ResolutionSource.GENERALIZED, resolved.source)
+    }
+
+    @Test
+    fun sensorPolicyNamingAnotherSensorDisablesTheSource() {
+        val accelerometer = AndroidCollectionSource.SENSOR_ACCELEROMETER
+        val wrongSensor = AndroidSourceSetting(
+            enabled = true,
+            sensorPolicy = AndroidSensorSetting(sensors = setOf(AndroidSensorType.gyroscope)),
+        )
+        val resolved = resolver().resolve(accelerometer, androidSettings(mapOf(accelerometer to wrongSensor)))
+
+        assertFalse("an invalid entry never silently enables", resolved.enabled)
         assertEquals(ResolutionSource.INVALID_DISABLED, resolved.source)
         assertFalse(resolved.valid)
     }
 
     @Test
-    fun resolveRejectsReservedInactiveModuleId() {
-        for (reserved in CollectionModuleId.entries.filter { !it.active }) {
+    fun enabledHealthConnectWithoutRecordTypesIsDisabled() {
+        val health = AndroidCollectionSource.HEALTH_CONNECT
+        val empty = resolver().resolve(health, androidSettings(mapOf(health to AndroidSourceSetting(enabled = true))))
+        assertEquals(ResolutionSource.INVALID_DISABLED, empty.source)
+        assertFalse(empty.enabled)
+
+        val steps = AndroidSourceSetting(enabled = true, healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS))
+        val withSteps = resolver().resolve(health, androidSettings(mapOf(health to steps)))
+        assertTrue(withSteps.enabled)
+        assertEquals(setOf(HealthConnectRecordType.STEPS), withSteps.setting.healthConnectRecordTypes)
+    }
+
+    // ---- Reserved sources -------------------------------------------------------------
+
+    @Test
+    fun resolveRejectsReservedSources() {
+        for (reserved in AndroidCollectionSource.entries.filter { !it.active }) {
             try {
-                resolver().resolve(reserved, generalized = null)
-                fail("resolve must reject reserved/inactive id '${reserved.id}'")
+                resolver().resolve(reserved, settings = null)
+                fail("resolve must reject reserved source ${reserved.id}")
             } catch (e: IllegalArgumentException) {
                 assertTrue(e.message!!.contains("reserved"))
             }
@@ -164,9 +159,9 @@ class CollectionSettingsResolverTest {
     }
 
     @Test
-    fun resolveAllNeverIncludesReservedModules() {
-        val resolved = resolver().resolveAll(generalized = null)
-        CollectionModuleId.entries.filter { !it.active }.forEach { reserved ->
+    fun resolveAllNeverIncludesReservedSources() {
+        val resolved = resolver().resolveAll(settings = null)
+        AndroidCollectionSource.entries.filter { !it.active }.forEach { reserved ->
             assertFalse(resolved.containsKey(reserved))
         }
     }

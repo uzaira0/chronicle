@@ -28,7 +28,7 @@ import com.openlattice.chronicle.ChronicleApplication
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.WorkSchedulingStatus
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.InteractionPolicy
 import com.openlattice.chronicle.collection.activity.SleepActivityReceiver
@@ -86,7 +86,7 @@ class AndroidSweepReview4RegressionTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private lateinit var db: ChronicleDb
     private lateinit var prefs: SharedPreferences
-    private val module = CollectionModuleId.BATTERY_TELEMETRY
+    private val module = AndroidCollectionSource.BATTERY
     private val mainQueries = AtomicInteger()
 
     private fun <T> worker(action: () -> T): T {
@@ -113,7 +113,7 @@ class AndroidSweepReview4RegressionTest {
         db.uploadServerDao().insert(UploadServerEntity(name = "study",
             url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant-A", sourceRandomDeviceId = "device"))
-        CollectionModuleId.values().filter { it.active }.forEach {
+        AndroidCollectionSource.values().filter { it.active }.forEach {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(it.id, true,
                 ParticipantDecision.ACCEPTED.name, 0, false, 1)))
         }
@@ -238,7 +238,7 @@ class AndroidSweepReview4RegressionTest {
     }
 
     @Test fun coldReceiverRetainsDeliveryUntilInitializationThenChecksRegistration() {
-        val module = CollectionModuleId.ACTIVITY_RECOGNITION
+        val module = AndroidCollectionSource.ACTIVITY_RECOGNITION
         val stamp = ResearchPersistenceGate.observationScope(context, module)!!.key
         coldSnapshot()
         val entered = CountDownLatch(1)

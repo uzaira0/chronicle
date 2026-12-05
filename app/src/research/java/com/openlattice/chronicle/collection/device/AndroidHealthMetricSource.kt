@@ -27,7 +27,7 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -75,7 +75,7 @@ public class AndroidHealthMetricSource(context: Context,
     private val appContext = context.applicationContext
     private val serverClock = ServerClock.of(appContext)
     private fun scope(): ObservationScope? = ResearchPersistenceGate
-        .observationScope(appContext, CollectionModuleId.HEALTH_CONNECT)
+        .observationScope(appContext, AndroidCollectionSource.HEALTH_CONNECT)
     @Volatile private var readScope: ObservationScope? = null
     private var incompletePermissions = false
     private var wallMinusElapsedAtRead = 0L
@@ -191,7 +191,7 @@ public class AndroidHealthMetricSource(context: Context,
         // off the whole worker. A window retired by erasure still has its scope and is refused.
         if (readScope == null) return
         try { ResearchPersistenceGate.withReadLease {
-            val module = CollectionModuleId.HEALTH_CONNECT
+            val module = AndroidCollectionSource.HEALTH_CONNECT
             val origin = ResearchPersistenceGate
                 .guardForRetainedRegistration(appContext, module, readScope?.key)
             if (!origin.persist {

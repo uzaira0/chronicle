@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.CollectionModuleStateDao
 import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import org.junit.Assert.assertEquals
@@ -42,7 +42,7 @@ class CollectionLoopStoreTest {
     @Test fun testSaveThenLoadRoundTrips() {
         val store = CollectionLoopStore(FakeDao())
         val state = CollectionModuleState(
-            moduleId = CollectionModuleId.BATTERY_TELEMETRY,
+            moduleId = AndroidCollectionSource.BATTERY,
             serverEnabled = true,
             decision = ParticipantDecision.DECLINED,
             decidedAtEpochMillis = 42L,
@@ -51,25 +51,25 @@ class CollectionLoopStoreTest {
         )
         store.save(listOf(state))
         val loaded = store.loadAll()
-        assertEquals(state, loaded.getValue(CollectionModuleId.BATTERY_TELEMETRY))
+        assertEquals(state, loaded.getValue(AndroidCollectionSource.BATTERY))
     }
 
     @Test fun testLoadDropsUnknownModuleId() {
         val dao = FakeDao(
             listOf(
-                entity("battery_telemetry", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.BATTERY.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
                 entity("not_a_real_module", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
             ),
         )
         val loaded = CollectionLoopStore(dao).loadAll()
-        assertEquals(setOf(CollectionModuleId.BATTERY_TELEMETRY), loaded.keys)
+        assertEquals(setOf(AndroidCollectionSource.BATTERY), loaded.keys)
     }
 
     @Test fun testUnknownDecisionMapsToUndecided() {
         val dao = FakeDao(
             listOf(
                 CollectionModuleStateEntity(
-                    "battery_telemetry",
+                    AndroidCollectionSource.BATTERY.id,
                     serverEnabled = true,
                     decision = "BOGUS",
                     decidedAtEpochMillis = null,
@@ -78,30 +78,30 @@ class CollectionLoopStoreTest {
                 ),
             ),
         )
-        val state = CollectionLoopStore(dao).loadAll().getValue(CollectionModuleId.BATTERY_TELEMETRY)
+        val state = CollectionLoopStore(dao).loadAll().getValue(AndroidCollectionSource.BATTERY)
         assertEquals(ParticipantDecision.UNDECIDED, state.decision)
     }
 
     @Test fun testCollectsOnlyWhenServerEnabledAndAccepted() {
         val dao = FakeDao(
             listOf(
-                entity("battery_telemetry", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
-                entity("usage_events", serverEnabled = true, decision = ParticipantDecision.UNDECIDED),
-                entity(CollectionModuleId.SENSOR_ACCELEROMETER.id, serverEnabled = true, decision = ParticipantDecision.DECLINED),
-                entity("device_lifecycle", serverEnabled = false, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.BATTERY.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.UNDECIDED),
+                entity(AndroidCollectionSource.SENSOR_ACCELEROMETER.id, serverEnabled = true, decision = ParticipantDecision.DECLINED),
+                entity(AndroidCollectionSource.DEVICE_LIFECYCLE.id, serverEnabled = false, decision = ParticipantDecision.ACCEPTED),
             ),
         )
         val store = CollectionLoopStore(dao)
-        assertTrue(store.collects(CollectionModuleId.BATTERY_TELEMETRY))
-        assertFalse("awaiting decision does not collect", store.collects(CollectionModuleId.USAGE_EVENTS))
-        assertFalse("declined does not collect", store.collects(CollectionModuleId.SENSOR_ACCELEROMETER))
-        assertFalse("server-disabled does not collect", store.collects(CollectionModuleId.DEVICE_LIFECYCLE))
-        assertFalse("absent row does not collect", store.collects(CollectionModuleId.USER_IDENTIFICATION))
+        assertTrue(store.collects(AndroidCollectionSource.BATTERY))
+        assertFalse("awaiting decision does not collect", store.collects(AndroidCollectionSource.USAGE_EVENTS))
+        assertFalse("declined does not collect", store.collects(AndroidCollectionSource.SENSOR_ACCELEROMETER))
+        assertFalse("server-disabled does not collect", store.collects(AndroidCollectionSource.DEVICE_LIFECYCLE))
+        assertFalse("absent row does not collect", store.collects(AndroidCollectionSource.USER_IDENTIFICATION))
     }
 
     /** Every persisted row the gate can read, plus an absent row: it collects only when enabled and accepted. */
     @Test fun testCollectsTruthTable() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         for (enabled in listOf(true, false)) for (required in listOf(true, false))
             for (decision in ParticipantDecision.values().map { it.name } + "UNKNOWN_PERSISTED") {
                 val store = CollectionLoopStore(FakeDao(listOf(CollectionModuleStateEntity(module.id, enabled, decision, null, required, 1))))
@@ -117,17 +117,18 @@ class CollectionLoopStoreTest {
         // module itself does not collect (it isn't accepted). No global halt.
         val dao = FakeDao(
             listOf(
-                entity("battery_telemetry", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
-                entity("usage_events", serverEnabled = true, decision = ParticipantDecision.UNDECIDED, requiredApplied = true),
+                entity(AndroidCollectionSource.BATTERY.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.UNDECIDED,
+                    requiredApplied = true),
             ),
         )
         val store = CollectionLoopStore(dao)
         assertFalse("an undecided required module does not halt collection", store.haltedByDeclinedRequired())
         assertTrue(
             "accepted module keeps collecting during the grace window",
-            store.collects(CollectionModuleId.BATTERY_TELEMETRY),
+            store.collects(AndroidCollectionSource.BATTERY),
         )
-        assertFalse("the undecided required module itself does not collect", store.collects(CollectionModuleId.USAGE_EVENTS))
+        assertFalse("the undecided required module itself does not collect", store.collects(AndroidCollectionSource.USAGE_EVENTS))
     }
 
     @Test fun testDeclinedRequiredModuleHaltsAllCollection() {
@@ -135,17 +136,18 @@ class CollectionLoopStoreTest {
         // collects, not even an already-accepted module.
         val dao = FakeDao(
             listOf(
-                entity("battery_telemetry", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
-                entity("usage_events", serverEnabled = true, decision = ParticipantDecision.DECLINED, requiredApplied = true),
+                entity(AndroidCollectionSource.BATTERY.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.DECLINED,
+                    requiredApplied = true),
             ),
         )
         val store = CollectionLoopStore(dao)
         assertTrue("declining a required module halts collection", store.haltedByDeclinedRequired())
         assertFalse(
             "accepted module does not collect while a required module is declined",
-            store.collects(CollectionModuleId.BATTERY_TELEMETRY),
+            store.collects(AndroidCollectionSource.BATTERY),
         )
-        assertFalse(store.collects(CollectionModuleId.USAGE_EVENTS))
+        assertFalse(store.collects(AndroidCollectionSource.USAGE_EVENTS))
     }
 
     @Test fun testReacceptingDeclinedRequiredModuleLiftsHaltAndResumes() {
@@ -153,24 +155,25 @@ class CollectionLoopStoreTest {
         // lifts and every accepted module resumes (reversible — no reinstall).
         val dao = FakeDao(
             listOf(
-                entity("battery_telemetry", serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
-                entity("usage_events", serverEnabled = true, decision = ParticipantDecision.ACCEPTED, requiredApplied = true),
+                entity(AndroidCollectionSource.BATTERY.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED),
+                entity(AndroidCollectionSource.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED,
+                    requiredApplied = true),
             ),
         )
         val store = CollectionLoopStore(dao)
         assertFalse("no declined required module — not halted", store.haltedByDeclinedRequired())
-        assertTrue(store.collects(CollectionModuleId.BATTERY_TELEMETRY))
-        assertTrue(store.collects(CollectionModuleId.USAGE_EVENTS))
+        assertTrue(store.collects(AndroidCollectionSource.BATTERY))
+        assertTrue(store.collects(AndroidCollectionSource.USAGE_EVENTS))
     }
 
     @Test fun testHaltFollowsTheSharedConsentFixture() {
         // Each reconciled fixture state, stored beside an accepted sibling, halts the store exactly as the models owner says.
         ConsentContractCase.all().forEach { row ->
             val store = CollectionLoopStore(FakeDao(listOf(
-                entity(CollectionModuleId.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED))))
+                entity(AndroidCollectionSource.USAGE_EVENTS.id, serverEnabled = true, decision = ParticipantDecision.ACCEPTED))))
             store.save(listOf(row.reconcile().newState))
             assertEquals(row.name, row.halted, store.haltedByDeclinedRequired())
-            assertEquals(row.name, !row.halted, store.collects(CollectionModuleId.USAGE_EVENTS))
+            assertEquals(row.name, !row.halted, store.collects(AndroidCollectionSource.USAGE_EVENTS))
         }
     }
 }

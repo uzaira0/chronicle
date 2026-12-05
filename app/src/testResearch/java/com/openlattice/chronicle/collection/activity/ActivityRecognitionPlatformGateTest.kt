@@ -6,8 +6,8 @@ import android.content.ComponentName
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -32,8 +32,8 @@ class ActivityRecognitionPlatformGateTest {
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
 
     @Before fun setUp() {
-        AuditStores.install(app, true, mapOf(CollectionModuleId.SLEEP to CollectionModuleSetting(enabled = true),
-            CollectionModuleId.ACTIVITY_RECOGNITION to CollectionModuleSetting(enabled = true)))
+        AuditStores.install(app, true, mapOf(AndroidCollectionSource.SLEEP_SEGMENTS to AndroidSourceSetting(enabled = true),
+            AndroidCollectionSource.ACTIVITY_RECOGNITION to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(app)
     }
@@ -45,8 +45,8 @@ class ActivityRecognitionPlatformGateTest {
         EnrollmentTestStores.prefs = null
     }
 
-    private fun registrations(): Map<CollectionModuleId, PendingIntent> {
-        val requested = linkedMapOf<CollectionModuleId, PendingIntent>()
+    private fun registrations(): Map<AndroidCollectionSource, PendingIntent> {
+        val requested = linkedMapOf<AndroidCollectionSource, PendingIntent>()
         SleepActivityCaptureController.ensureRegistration(app, { true }) { module, intent ->
             requested[module] = intent
             Tasks.forResult(null)
@@ -62,14 +62,14 @@ class ActivityRecognitionPlatformGateTest {
         shadowOf(app).denyPermissions(permission)
         assertTrue(registrations().isEmpty())
         shadowOf(app).grantPermissions(permission)
-        assertEquals(setOf(CollectionModuleId.SLEEP, CollectionModuleId.ACTIVITY_RECOGNITION), registrations().keys)
+        assertEquals(setOf(AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION), registrations().keys)
     }
 
     @Test @Config(sdk = [30, Build.VERSION_CODES.S, 36])
     fun mutableActivityCallbackIsExplicitAndUsesTheAndroid12Flag() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(ModulePermissions.ACTIVITY_RECOGNITION)
-        val pending = registrations().getValue(CollectionModuleId.SLEEP)
+        val pending = registrations().getValue(AndroidCollectionSource.SLEEP_SEGMENTS)
         assertEquals(ComponentName(app, SleepActivityReceiver::class.java), shadowOf(pending).savedIntent.component)
         assertEquals(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S, shadowOf(pending).flags and PendingIntent.FLAG_MUTABLE != 0)
         assertFalse(shadowOf(pending).isImmutable)

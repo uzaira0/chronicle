@@ -2,7 +2,7 @@ package com.openlattice.chronicle.services.withdrawal
 
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.services.upload.serverErrorCode
 import com.openlattice.chronicle.services.upload.uploadHttpStatus
 import android.content.SharedPreferences
@@ -276,7 +276,7 @@ public object ParticipantWithdrawalManager {
         val enrollmentSettings = EnrollmentSettings(appContext)
         val studyId = enrollmentSettings.getStudyId()
         ResearchErasureFence(appContext)
-            .erase(CollectionModuleId.values().toSet(), durableIntent = false)
+            .erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
         CollectionAckRetryQueue.of(appContext).clearForWithdrawal()
         eraseResearchSourceState(appContext)
         diagnostics.clear()
@@ -327,7 +327,7 @@ public object ParticipantWithdrawalManager {
             ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(ResearchPersistenceGate.PrivacyOperationKind.WITHDRAWAL)) {
                 if (stateStore.state() == WithdrawalState.NONE) {
                     ResearchErasureFence(appContext)
-                        .erase(CollectionModuleId.values().toSet(), durableIntent = false)
+                        .erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
                     stateStore.beginWithdrawal()
                     createdRequest = true
                 }

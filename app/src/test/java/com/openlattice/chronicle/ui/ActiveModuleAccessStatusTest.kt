@@ -2,7 +2,7 @@ package com.openlattice.chronicle.ui
 
 import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.state.CollectionModuleState
@@ -14,7 +14,7 @@ import org.junit.Test
 /** The capability rule behind the Overview "access needed" card; UsageAccessShortcutJourneyTest drives the card itself. */
 public class ActiveModuleAccessStatusTest {
     private val activeUsage = CollectionModuleState(
-        moduleId = CollectionModuleId.USAGE_EVENTS,
+        moduleId = AndroidCollectionSource.USAGE_EVENTS,
         serverEnabled = true,
         decision = ParticipantDecision.ACCEPTED,
         decidedAtEpochMillis = 1L,

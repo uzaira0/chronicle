@@ -3,7 +3,7 @@ package com.openlattice.chronicle.storage
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -243,7 +243,7 @@ class EnrollmentReplayDaoTest {
         const val STUDY_ID = "11111111-1111-1111-1111-111111111111"
         const val SOURCE_DEVICE = "22222222-2222-2222-2222-222222222222"
         const val SOURCE_DEVICE_JSON = "{\"device\":\"$SOURCE_DEVICE\",\"model\":\"test\"}"
-        val UNAVAILABLE_MODULES = CollectionModuleId.SENSOR_GYROSCOPE.id
+        val UNAVAILABLE_MODULES = AndroidCollectionSource.SENSOR_GYROSCOPE.id
         const val OWNER = "owner-a"
         const val ATTEMPT = "33333333-3333-3333-3333-333333333333"
         const val ACCESS_CODE = "one-time-code-a"

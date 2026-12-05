@@ -4,7 +4,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.openlattice.chronicle.EnrolledWork
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.PARTICIPATION_STATUS
 import com.openlattice.chronicle.serialization.ChronicleCallException
@@ -63,7 +63,7 @@ class CollectionHardStopTest : ResearchErasureTestFixture() {
             ParticipationStatus.NOT_ENROLLED, emptyList())
     })
 
-    private fun declineRequired(module: CollectionModuleId = CollectionModuleId.USAGE_EVENTS) {
+    private fun declineRequired(module: AndroidCollectionSource = AndroidCollectionSource.USAGE_EVENTS) {
         stopOnPersistenceWorker {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
                 module.id, true, ParticipantDecision.ACCEPTED.name, 0, true, 1)))
@@ -81,7 +81,7 @@ class CollectionHardStopTest : ResearchErasureTestFixture() {
         trigger()
         assertEquals("nothing queued survives the stop", 0, queued())
         assertNull("no upload is admitted", ResearchPersistenceGate.runIfEnrolled(context) { "upload" })
-        assertFalse("nothing collects", ResearchPersistenceGate.captureObservation(context, CollectionModuleId.USAGE_EVENTS)
+        assertFalse("nothing collects", ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
             .persist { db.queueEntryData().insertEntry(row()) })
         assertEquals(0, queued())
         assertEquals("collection and upload work is cancelled", emptyList<WorkInfo>(), live(CHRONICLE_SYNC_WORK_NAME))
@@ -180,7 +180,7 @@ class CollectionHardStopTest : ResearchErasureTestFixture() {
                 ParticipationStatus.ENROLLED, emptyList())
         })
         assertNotNull(ResearchPersistenceGate.runIfActive(context) { "collect" })
-        assertTrue(ResearchPersistenceGate.captureObservation(context, CollectionModuleId.USAGE_EVENTS)
+        assertTrue(ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
             .persist { db.queueEntryData().insertEntry(row()) })
         assertEquals(1, db.queueEntryData().getSize())
         assertTrue(live(CHRONICLE_SYNC_WORK_NAME).isNotEmpty())
@@ -188,7 +188,7 @@ class CollectionHardStopTest : ResearchErasureTestFixture() {
 
     @Test fun reAcceptingTheRequiredModuleResumesCollectionAndItsWork() {
         assertHardStop { declineRequired() }
-        decide(CollectionModuleId.USAGE_EVENTS, accepted = true)
+        decide(AndroidCollectionSource.USAGE_EVENTS, accepted = true)
         assertFalse(CollectionHardStop.applies(context))
         assertNotNull(ResearchPersistenceGate.runIfEnrolled(context) { "upload" })
         assertTrue(live(CHRONICLE_SYNC_WORK_NAME).isNotEmpty())
@@ -240,7 +240,7 @@ class CollectionHardStopTest : ResearchErasureTestFixture() {
     }
 
     @Test fun aRequiredDeclineClearsEveryPilotStore() =
-        assertPilotClearedAndNothingReturns({ declineRequired() }) { decide(CollectionModuleId.USAGE_EVENTS, accepted = true) }
+        assertPilotClearedAndNothingReturns({ declineRequired() }) { decide(AndroidCollectionSource.USAGE_EVENTS, accepted = true) }
 
     @Test fun withdrawalClearsEveryPilotStore() {
         onPersistenceWorker { EnrolledWork.reconcile(context) }

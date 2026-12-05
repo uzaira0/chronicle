@@ -8,7 +8,7 @@ import com.openlattice.chronicle.storage.HealthMetricSampleDao
 import com.openlattice.chronicle.storage.HealthMetricSampleEntry
 
 /**
- * The sanctioned writer for `health_connect` records into the `health_metric_samples`
+ * The sanctioned writer for `android_health_connect` records into the `health_metric_samples`
  * table — mirrors [BatterySampleSink]. Duplicate ids de-duplicate via the DAO's
  * `OnConflictStrategy.IGNORE`.
  */

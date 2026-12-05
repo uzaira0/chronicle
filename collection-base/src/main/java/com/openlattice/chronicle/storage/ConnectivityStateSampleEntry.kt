@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Buffered `connectivity_state` sample (ConnectivityManager / NetworkCapabilities), one row
+ * Buffered `android_connectivity` sample (ConnectivityManager / NetworkCapabilities), one row
  * per AndroidConnectivityStateEvent before upload. DEVICE_STATE_METADATA-class: transport +
  * metered/validated flags only — no SSID/BSSID/IP/cell identifiers.
  */

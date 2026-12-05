@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.services.upload
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.eraseSharedQueueModuleQuarantine
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
@@ -20,7 +20,7 @@ class UploadReviewRegressionTest : UsageUploadFixture() {
         assertEquals(0, db.queueEntryData().getSize())
         var retained: ExtractedUsageEvent? = null
         db.runInTransaction {
-            eraseSharedQueueModuleQuarantine(db, CollectionModuleId.USER_IDENTIFICATION)
+            eraseSharedQueueModuleQuarantine(db, AndroidCollectionSource.USER_IDENTIFICATION)
             db.forEachArchive(UploadQueueTable.USAGE) {
                 retained = JsonSerializer.deserializeQueueEntry(it.rawData).single() as ExtractedUsageEvent
             }
@@ -32,7 +32,7 @@ class UploadReviewRegressionTest : UsageUploadFixture() {
     @Test fun oversizedArchiveRetainsUsageEvidenceWhenIdentificationIsErased() {
         db.queueEntryData().insertEntry(validEntry(1, activityClass = "kept-activity"))
         executor { httpError(java.net.HttpURLConnection.HTTP_ENTITY_TOO_LARGE) }.run()
-        db.runInTransaction { eraseSharedQueueModuleQuarantine(db, CollectionModuleId.USER_IDENTIFICATION) }
+        db.runInTransaction { eraseSharedQueueModuleQuarantine(db, AndroidCollectionSource.USER_IDENTIFICATION) }
         val archive = db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName).single()
         val retained = JsonSerializer.deserializeQueueEntry(archive.rawData).single() as ExtractedUsageEvent
         assertEquals("", retained.user)
@@ -47,7 +47,7 @@ class UploadReviewRegressionTest : UsageUploadFixture() {
         val before = quarantine.forSource(UploadQueueTable.USAGE.tableName).single()
         assertEquals(java.net.HttpURLConnection.HTTP_BAD_REQUEST, before.httpStatus)
 
-        db.runInTransaction { eraseSharedQueueModuleQuarantine(db, CollectionModuleId.USER_IDENTIFICATION) }
+        db.runInTransaction { eraseSharedQueueModuleQuarantine(db, AndroidCollectionSource.USER_IDENTIFICATION) }
 
         val after = quarantine.forSource(UploadQueueTable.USAGE.tableName).single()
         assertEquals(java.net.HttpURLConnection.HTTP_BAD_REQUEST, after.httpStatus)

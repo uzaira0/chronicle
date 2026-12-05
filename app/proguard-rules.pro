@@ -21,6 +21,13 @@
 -dontwarn jakarta.validation.constraints.Pattern
 -dontwarn jakarta.validation.constraints.Size
 
+# The per-platform collection settings classes carry Jackson's @JsonDeserialize (jackson-databind) naming the server's
+# deserializers, which R8 keeps as empty classes because a kept annotation names them. Android excludes
+# jackson-databind and never reads these classes with Jackson (ChronicleJson's Moshi adapters do), so the annotation
+# type and the deserializers' superclass are absent on purpose and nothing on the device loads those classes.
+-dontwarn com.fasterxml.jackson.databind.annotation.JsonDeserialize
+-dontwarn com.fasterxml.jackson.databind.JsonDeserializer
+
 # ── Kotlin runtime & metadata ────────────────────────────────────────────────
 # R8 in AGP 9 aggressively strips Kotlin internals.  Intrinsics contains
 # null-check helpers (checkNotNullParameter, etc.) that the compiler injects
@@ -77,13 +84,26 @@
 -keep class com.openlattice.chronicle.participantaccess.ParticipantFormKind { *; }
 -keep class com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest { *; }
 -keep class com.openlattice.chronicle.participantaccess.ParticipantFormAccessCodeResponse { *; }
--keep class com.openlattice.chronicle.collection.AndroidDataCollectionSetting** { *; }
+# The android projection of a study's collection settings (per-platform collection sources). ChronicleJson's
+# AndroidCollectionSettings adapter reads each source's AndroidSourceSetting reflectively; the projection is a
+# response type and lives in the persisted MobileEnrollmentManifest. AndroidCollectionAcknowledgment is a @Body.
+-keep class com.openlattice.chronicle.collection.AndroidCollectionSettings { *; }
+-keep class com.openlattice.chronicle.collection.AndroidSourceSetting { *; }
+-keep class com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment { *; }
+# kotlin-reflect (Moshi's Kotlin adapter) resolves every supertype by its source name: a renamed sealed interface
+# fails with "Incomplete hierarchy for class AndroidSourceSetting, unresolved classes [...SourceSetting]".
+# scripts/verify-reflective-supertypes.py checks this on the release dex.
+-keep interface com.openlattice.chronicle.collection.SourceSetting { *; }
+-keep interface com.openlattice.chronicle.collection.PlatformCollectionSettings { *; }
+-keep interface com.openlattice.chronicle.collection.PlatformCollectionAcknowledgment { *; }
 -keep class com.openlattice.chronicle.collection.ConsentTrigger { *; }
 -keep class com.openlattice.chronicle.collection.AndroidConnectivityStateEvent { *; }
 -keep class com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent { *; }
 -keep class com.openlattice.chronicle.collection.BatterySample { *; }
 -keep class com.openlattice.chronicle.collection.InteractionPolicy { *; }
--keep class com.openlattice.chronicle.collection.Collection* { *; }
+# Not the server's Jackson readers in the same package: CollectionSourceDeserializer and the CollectionSettings.kt
+# helpers they call need jackson-databind, which Android excludes (build.gradle); Android reads through Moshi.
+-keep class !com.openlattice.chronicle.collection.CollectionSourceDeserializer,!com.openlattice.chronicle.collection.CollectionSettingsKt,com.openlattice.chronicle.collection.Collection* { *; }
 
 # Restricted-module and diagnostic upload bodies (Retrofit @Body, reflective Moshi). Conditional
 # so the play flavor, which must not package the restricted collectors, can still shrink them out.

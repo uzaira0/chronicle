@@ -16,7 +16,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * The `connectivity_state` collection module — a **pull-style** module mirroring
+ * The `android_connectivity` collection module — a **pull-style** module mirroring
  * `BatteryTelemetryCollectionModule`. Each [sample] reads the current connectivity state
  * through the injected [ConnectivityStateSource] and persists one SNAPSHOT row through
  * [ConnectivityStateSampleSink]. DEVICE_STATE_METADATA-class, opt-in (default OFF).

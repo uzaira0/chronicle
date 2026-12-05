@@ -16,7 +16,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.button.MaterialButton
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.collection.state.CollectionOrientationActivity
@@ -44,7 +44,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(ParameterizedRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36])
-class OrientationOnePageTest(private val module: CollectionModuleId, private val required: Boolean) {
+class OrientationOnePageTest(private val module: AndroidCollectionSource, private val required: Boolean) {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test fun stepFitsOneScreenAtDefaultFontAndSaysEachFactOnce() = show(fontScale = 1.0f) { activity, root ->

@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
@@ -17,10 +17,10 @@ import org.robolectric.annotation.Config
  */
 @Config(sdk = [28])
 class UserIdentificationPromptTest : ResearchErasureTestFixture() {
-    private val module = CollectionModuleId.USER_IDENTIFICATION
+    private val module = AndroidCollectionSource.USER_IDENTIFICATION
     private val switchOn get() = EnrollmentSettings(context).isUserIdentificationSwitchOn()
 
-    private fun decide(accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId> = emptySet()) =
+    private fun decide(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource> = emptySet()) =
         withStudyApi { method -> check(method == "reportCollectionAck"); OK() }.use {
             assertTrue(onPersistenceWorker { coordinator.applyDecisions(accepted, declined, ConsentTrigger.PARTICIPANT_TOGGLE) })
         }
@@ -34,7 +34,7 @@ class UserIdentificationPromptTest : ResearchErasureTestFixture() {
 
         // The participant turns the prompt off in Settings; an acceptance that already stands does not undo that.
         prefs.edit().putBoolean(IDENTIFY_USER, false).commit()
-        decide(setOf(module, CollectionModuleId.USAGE_EVENTS))
+        decide(setOf(module, AndroidCollectionSource.USAGE_EVENTS))
         assertFalse(switchOn)
 
         // Declining and accepting again is a new agreement, so the prompt comes back.

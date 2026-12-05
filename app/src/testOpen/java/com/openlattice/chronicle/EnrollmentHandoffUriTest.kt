@@ -8,6 +8,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.textfield.TextInputEditText
 import com.openlattice.chronicle.audit.studyApi
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.ui.awaitDashboardUi
 import java.io.File
 import java.util.Base64
@@ -82,7 +83,9 @@ class EnrollmentHandoffUriTest {
         var previews = 0
         try { EnrollmentTestStores.installApi(studyApi { method, args ->
             check(method == "getEnrollmentPreview") { method }
-            assertEquals(listOf(preview.manifest.studyId, preview.manifest.participantId, accessCode), args!!.toList())
+            // The preview asks for the android projection of the study's collection settings only.
+            assertEquals(listOf(preview.manifest.studyId, preview.manifest.participantId, accessCode, CollectionPlatform.android),
+                args!!.toList())
             previews++
             preview
         }).use {

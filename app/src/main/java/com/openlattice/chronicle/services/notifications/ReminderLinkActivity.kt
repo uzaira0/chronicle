@@ -15,7 +15,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.constants.NotificationType
 import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest
@@ -158,7 +158,7 @@ class ReminderLinkActivity : ComponentActivity() {
         const val AUTHORIZATION_WAIT_MS = 5_000L
 
         fun currentScope(context: Context) =
-            ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)?.key
+            ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)?.key
     }
 }
 

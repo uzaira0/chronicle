@@ -8,9 +8,8 @@ import androidx.work.WorkInfo
 import androidx.work.impl.WorkManagerImpl
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.CollectionHardStop
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
@@ -42,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
@@ -92,14 +92,14 @@ class EnrolledWorkBootTest {
     @Test fun bootEnforcesADurableRequiredDeclineBeforeSchedulingAnyCollection() {
         val db = ChronicleDb.getInstance(context)
         // Simulate process death after the durable decision, before its in-process stop finished.
-        val usage = checkNotNull(db.collectionModuleStateDao().get(CollectionModuleId.USAGE_EVENTS.id))
+        val usage = checkNotNull(db.collectionModuleStateDao().get(AndroidCollectionSource.USAGE_EVENTS.id))
         db.collectionModuleStateDao().upsert(usage.copy(requiredApplied = true, decision = ParticipantDecision.DECLINED.name))
         db.queueEntryData().insertEntry(QueueEntry(1, 2, byteArrayOf(1, 2)))
 
         assertEquals(androidx.work.ListenableWorker.Result.success(), BootRecoveryWorker(context, auditWorkerParameters()).doWork())
 
         assertTrue(db.queueEntryData().getNextEntries(1).isEmpty())
-        assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.USAGE_EVENTS))
+        assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.USAGE_EVENTS))
         EnrolledWork.collectionWorkNames().forEach { assertTrue(it, live(it).isEmpty()) }
     }
 
@@ -107,29 +107,29 @@ class EnrolledWorkBootTest {
         declineRequired()
         EnrolledWork.rescheduleSync(context)
         assertTrue(live(CHRONICLE_SYNC_WORK_NAME).isNotEmpty())
-        applySettings(CollectionModuleSetting(enabled = true, required = false))
+        applySettings(AndroidSourceSetting(enabled = true, required = false))
         assertResumed()
     }
 
     @Test fun disablingTheDeclinedModuleRestoresEveryPeriodicSchedule() {
         declineRequired()
-        applySettings(CollectionModuleSetting(enabled = false))
+        applySettings(AndroidSourceSetting(enabled = false))
         assertResumed()
     }
 
     @Test fun retryingAnAppliedRevisionRepairsMissingWorkEvenWhenSyncIsLive() {
         declineRequired()
-        applySettings(CollectionModuleSetting(enabled = true, required = false))
+        applySettings(AndroidSourceSetting(enabled = true, required = false))
         val missing = PILOT_PERIODIC_WORK.keys - CHRONICLE_SYNC_WORK_NAME
         missing.forEach { work.cancelUniqueWork(it).result.get(10, TimeUnit.SECONDS) }
         assertTrue(live(CHRONICLE_SYNC_WORK_NAME).isNotEmpty())
-        applySettings(CollectionModuleSetting(enabled = true, required = false))
+        applySettings(AndroidSourceSetting(enabled = true, required = false))
         assertResumed()
     }
 
     @Test fun settingsNeverRestoreCollectionWhileARequiredDeclineRemains() {
         declineRequired()
-        applySettings(CollectionModuleSetting(enabled = true, required = true))
+        applySettings(AndroidSourceSetting(enabled = true, required = true))
         assertTrue(CollectionHardStop.applies(context))
         EnrolledWork.collectionWorkNames().forEach { assertTrue(it, live(it).isEmpty()) }
     }
@@ -145,7 +145,7 @@ class EnrolledWorkBootTest {
         refreshes.values.flatten().forEach { refresh ->
             work.workDatabase.workSpecDao().setState(WorkInfo.State.SUCCEEDED, refresh.id.toString())
         }
-        applySettings(CollectionModuleSetting(enabled = true, required = false))
+        applySettings(AndroidSourceSetting(enabled = true, required = false))
         refreshes.forEach { (name, completed) ->
             assertEquals(name, completed.map { it.id }, work.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).map { it.id })
             assertTrue(name, live(name).isEmpty())
@@ -190,20 +190,20 @@ class EnrolledWorkBootTest {
         EnrolledWork.reconcile(context)
         ResearchPersistenceGate.stop {
             store.save(store.loadAll().values.map { state ->
-                if (state.moduleId == CollectionModuleId.USAGE_EVENTS) state.copy(decision = ParticipantDecision.DECLINED) else state
+                if (state.moduleId == AndroidCollectionSource.USAGE_EVENTS) state.copy(decision = ParticipantDecision.DECLINED) else state
             })
         }
         assertTrue(CollectionHardStop.applies(context))
         assertTrue(live(CHRONICLE_SYNC_WORK_NAME).isEmpty())
     }
 
-    private fun applySettings(usage: CollectionModuleSetting) {
+    private fun applySettings(usage: AndroidSourceSetting) {
         val server = requireNotNull(ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer())
-        val fetched = AndroidDataCollectionSetting(settingsVersion = 2,
-            modules = AndroidDataCollectionSetting.androidSupportedModuleIds.associateWith { CollectionModuleSetting(enabled = false) } +
-                mapOf(CollectionModuleId.USAGE_EVENTS to usage,
-                    CollectionModuleId.DEVICE_LIFECYCLE to CollectionModuleSetting(enabled = true),
-                    CollectionModuleId.UPLOAD_TELEMETRY to CollectionModuleSetting(enabled = true)))
+        val fetched = androidSettings(settingsVersion = 2,
+            sources = AndroidCollectionSource.activeSources.associateWith { AndroidSourceSetting(enabled = false) } +
+                mapOf(AndroidCollectionSource.USAGE_EVENTS to usage,
+                    AndroidCollectionSource.DEVICE_LIFECYCLE to AndroidSourceSetting(enabled = true),
+                    AndroidCollectionSource.UPLOAD_DIAGNOSTICS to AndroidSourceSetting(enabled = true)))
         assertEquals(SettingsApplicationOutcome.APPLIED,
             CollectionLoopCoordinator(context).applyFetchedSettings(server, ResearchErasureFence(context).settingsGeneration(), fetched))
     }
@@ -211,7 +211,7 @@ class EnrolledWorkBootTest {
     private fun assertResumed() {
         assertFalse(CollectionHardStop.applies(context))
         PILOT_PERIODIC_WORK.keys.forEach { assertTrue("Missing $it", live(it).isNotEmpty()) }
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.DEVICE_LIFECYCLE))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.DEVICE_LIFECYCLE))
         assertNotNull(ResearchPersistenceGate.runIfEnrolled(context) { "upload" })
     }
 }

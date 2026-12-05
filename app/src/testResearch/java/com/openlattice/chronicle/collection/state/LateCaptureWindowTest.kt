@@ -6,7 +6,7 @@ import android.provider.Settings
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.battery.BatteryReading
 import com.openlattice.chronicle.collection.battery.BatteryTelemetryCollectionModule
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -91,7 +91,7 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
         val resume = CountDownLatch(1)
         val module = BatteryTelemetryCollectionModule(
             sink = BatterySampleSink(db.batterySampleDao(),
-                ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY)),
+                ResearchPersistenceGate.guard(context, AndroidCollectionSource.BATTERY)),
             source = {
                 reading.countDown()
                 check(resume.await(5, TimeUnit.SECONDS))
@@ -168,7 +168,7 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
             // The synthetic rows exercise exact wall-clock endpoints without a moving measured offset.
             assertTrue(context.getSharedPreferences("server_clock", Context.MODE_PRIVATE).edit().clear().commit())
             val sink = BatterySampleSink(db.batterySampleDao(),
-                ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY))
+                ResearchPersistenceGate.guard(context, AndroidCollectionSource.BATTERY))
             // Owner ruling 2026-12-01: without a measurement in this boot nothing is erased; a row that may lie in a
             // window is held, and the rest queue.
             assertEquals(ModuleResult.Ok(times.size), sink.write(times.map {

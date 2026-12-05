@@ -8,7 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
 import com.openlattice.chronicle.collection.core.ModuleResult
 import java.util.concurrent.TimeUnit
@@ -20,10 +20,10 @@ private const val EXPANSION_COLLECTION_INTERVAL_MIN = 15L
 
 /**
  * Periodic [Worker] driving the sensing-expansion collection modules. Each run:
- *  - takes one pull sample from connectivity_state and device_settings, plus any modules contributed
+ *  - takes one pull sample from android_connectivity and android_device_settings, plus any modules contributed
  *    by the non-Play research distribution (each module self-enforces enrollment + per-module
  *    consent and never throws);
- *  - ensures Play Services registration for the push modules sleep / activity_recognition matches
+ *  - ensures Play Services registration for the push sources android_sleep_segments / android_activity_recognition matches
  *    current consent (idempotent — registers consented, removes declined).
  *
  * Gated modules skip; failed reads/writes retry locally with WorkManager's backoff.
@@ -50,15 +50,15 @@ class ExpansionCollectionWorker(context: Context, workerParameters: WorkerParame
 fun collectExpansionSamples(context: Context, schedule: ExpansionPullSchedule? = null): Boolean {
     val appContext = context.applicationContext
     val now = System.currentTimeMillis()
-    val connectivity = pullExpansionModule(CollectionModuleId.CONNECTIVITY_STATE, schedule, now) { ConnectivityStateModuleHolder.get(
+    val connectivity = pullExpansionModule(AndroidCollectionSource.CONNECTIVITY, schedule, now) { ConnectivityStateModuleHolder.get(
         appContext).sample() }
-    val settings = pullExpansionModule(CollectionModuleId.DEVICE_SETTINGS, schedule, now) { DeviceSettingsModuleHolder.get(appContext).sample() }
+    val settings = pullExpansionModule(AndroidCollectionSource.DEVICE_SETTINGS, schedule, now) { DeviceSettingsModuleHolder.get(appContext).sample() }
     val additional = DistributionCollectionContributions.collectAdditionalSamples(appContext, schedule, now)
     return connectivity && settings && additional
 }
 
 internal inline fun pullExpansionModule(
-    moduleId: CollectionModuleId,
+    moduleId: AndroidCollectionSource,
     schedule: ExpansionPullSchedule?,
     nowMs: Long,
     block: () -> ModuleResult,

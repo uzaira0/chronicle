@@ -2,8 +2,7 @@ package com.openlattice.chronicle.preferences
 
 import android.content.Context
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.CollectionStateMachine
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
@@ -13,6 +12,8 @@ import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
+import com.openlattice.chronicle.collection.state.LocalSourceIdMigration
 
 /**
  * Verifies enrollment evidence before using the settings state applied for that enrollment.
@@ -23,15 +24,15 @@ internal fun configuredStudyModuleEnabled(
     server: UploadServerEntity?,
     studyId: UUID,
     participantId: String,
-    moduleId: CollectionModuleId,
+    moduleId: AndroidCollectionSource,
     currentState: CollectionModuleState? = null,
-    appliedOperationalModules: Set<CollectionModuleId>? = null,
+    appliedOperationalModules: Set<AndroidCollectionSource>? = null,
 ): Boolean {
     val manifest = verifiedManifest(server, studyId, participantId) ?: return false
-    val enabledAtEnrollment = moduleId in manifest.collectionSettings.effectiveEnabledModuleIds()
+    val enabledAtEnrollment = moduleId in manifest.collectionSettings.effectiveEnabledSources()
     val consentGated = moduleId in CollectionStateMachine.ACK_GATED_MODULES
     if (currentState != null) {
-        return moduleId in AndroidDataCollectionSetting.androidSupportedModuleIds &&
+        return moduleId in AndroidCollectionSource.activeSources &&
             currentState.moduleId == moduleId &&
             currentState.appliedVersion >= manifest.collectionSettings.settingsVersion &&
             (currentState.appliedVersion > manifest.collectionSettings.settingsVersion || enabledAtEnrollment) &&
@@ -58,18 +59,19 @@ private fun verifiedManifest(server: UploadServerEntity?, studyId: UUID, partici
 
 /** The operational modules (those with no consent decision) the latest applied study settings enable, per enrollment. */
 internal object AppliedOperationalModules {
-    private const val PREFS = "applied_operational_modules"
+    private const val PREFS = LocalSourceIdMigration.APPLIED_OPERATIONAL_PREFS
 
-    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) =
+        context.applicationContext.also(LocalSourceIdMigration::ensure).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun save(context: Context, owner: UploadServerEntity, enabled: Set<CollectionModuleId>) = checkLocalStoreWrite(
+    fun save(context: Context, owner: UploadServerEntity, enabled: Set<AndroidCollectionSource>) = checkLocalStoreWrite(
         prefs(context).edit().clear()
             .putStringSet(ResearchErasureFence.enrollmentKey(owner), enabled.mapTo(HashSet()) { it.id }).commit(),
     )
 
-    fun load(context: Context, owner: UploadServerEntity): Set<CollectionModuleId>? =
+    fun load(context: Context, owner: UploadServerEntity): Set<AndroidCollectionSource>? =
         prefs(context).getStringSet(ResearchErasureFence.enrollmentKey(owner), null)
-            ?.mapNotNullTo(HashSet(), CollectionModuleId::fromIdOrNull)
+            ?.mapNotNullTo(HashSet(), AndroidCollectionSource::fromIdOrNull)
 }
 
 private fun canonicalHttpsOrigin(raw: String): String? {

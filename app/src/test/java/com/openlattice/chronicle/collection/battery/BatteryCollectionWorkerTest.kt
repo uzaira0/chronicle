@@ -7,7 +7,7 @@ import androidx.work.ListenableWorker
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.device.ExpansionPullSchedule
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -35,7 +35,7 @@ class BatteryCollectionWorkerTest {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE).edit().clear().commit()
-        schedule.setIntervalSeconds(CollectionModuleId.BATTERY_TELEMETRY, 900)
+        schedule.setIntervalSeconds(AndroidCollectionSource.BATTERY, 900)
     }
 
     @After fun close() {
@@ -50,13 +50,13 @@ class BatteryCollectionWorkerTest {
     /** Android has not reported the battery state yet: the run retries and the next run samples again. */
     @Test fun aBatteryStateNotYetReportedIsRetriedAndTheIntervalStaysDue() {
         assertEquals(ListenableWorker.Result.retry(), run())
-        assertNotNull("the failed run released its interval claim", schedule.claimIfDue(CollectionModuleId.BATTERY_TELEMETRY))
+        assertNotNull("the failed run released its interval claim", schedule.claimIfDue(AndroidCollectionSource.BATTERY))
     }
 
     /** A run inside the 15-minute interval takes no sample and succeeds. */
     @Test fun aRunInsideTheIntervalTakesNoSample() {
-        schedule.markRan(CollectionModuleId.BATTERY_TELEMETRY, System.currentTimeMillis() - 60_000)
+        schedule.markRan(AndroidCollectionSource.BATTERY, System.currentTimeMillis() - 60_000)
         assertEquals(ListenableWorker.Result.success(), run())
-        assertNull(schedule.claimIfDue(CollectionModuleId.BATTERY_TELEMETRY))
+        assertNull(schedule.claimIfDue(AndroidCollectionSource.BATTERY))
     }
 }

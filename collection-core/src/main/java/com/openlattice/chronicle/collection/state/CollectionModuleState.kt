@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.requiredDecisionHaltsCollection
 
 /**
@@ -33,7 +33,7 @@ public enum class ParticipantDecision { UNDECIDED, ACCEPTED, DECLINED }
  *    required↔optional flip.
  */
 public data class CollectionModuleState(
-    val moduleId: CollectionModuleId,
+    val moduleId: AndroidCollectionSource,
     /** Whether the server's resolved setting currently enables this module. */
     val serverEnabled: Boolean,
     /** The participant's standing decision for this module. */
@@ -42,7 +42,7 @@ public data class CollectionModuleState(
     val decidedAtEpochMillis: Long?,
     /** The study's `required` flag from the last applied settings version. */
     val requiredApplied: Boolean,
-    /** The [com.openlattice.chronicle.collection.AndroidDataCollectionSetting] version last applied. */
+    /** The `settingsVersion` of the Android collection settings last applied. */
     val appliedVersion: Int,
 ) {
     /** Whether the participant has accepted the current enable epoch. */
@@ -96,7 +96,7 @@ public data class CollectionModuleState(
 
         /** The initial state for a never-before-seen module (fresh install / first enrollment). */
         @JvmStatic
-        public fun initial(moduleId: CollectionModuleId): CollectionModuleState =
+        public fun initial(moduleId: AndroidCollectionSource): CollectionModuleState =
             CollectionModuleState(
                 moduleId = moduleId,
                 serverEnabled = false,

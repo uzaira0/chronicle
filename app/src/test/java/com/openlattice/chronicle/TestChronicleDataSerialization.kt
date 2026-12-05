@@ -3,7 +3,7 @@ package com.openlattice.chronicle
 import java.io.IOException
 
 import com.openlattice.chronicle.android.ChronicleData
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.sources.AndroidDevice
@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
 import java.time.OffsetDateTime
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 
 class TestChronicleDataSerialization {
     private val event = ExtractedUsageEvent(
@@ -69,14 +72,17 @@ class TestChronicleDataSerialization {
 
     
 
+    /** A source's options may be null (the source runs its defaults); a field this build does not know is skipped. */
     @Test
-    fun dataCollectionSettingAcceptsNullableOptionalFields() {
-        val restored = JsonSerializer.fromJson<AndroidDataCollectionSetting>(
-            """{"modules":null,"version":null,"futureField":true}""",
+    fun androidSettingsAcceptNullOptionsAndSkipUnknownFields() {
+        val restored = JsonSerializer.fromJson<AndroidCollectionSettings>(
+            """{"platform":"android","version":3,"settingsVersion":2,"futureField":true,""" +
+                """"sources":{"android_battery":{"enabled":true,"collectionCadence":null,"sensorPolicy":null}}}""",
         )
 
-        assertEquals(emptyMap<Any, Any>(), restored?.modules)
-        assertEquals(AndroidDataCollectionSetting.CURRENT_VERSION, restored?.version)
+        assertEquals(mapOf(AndroidCollectionSource.BATTERY to AndroidSourceSetting(enabled = true)), restored?.sources)
+        assertEquals(CollectionSettings.CURRENT_VERSION, restored?.version)
+        assertEquals(2, restored?.settingsVersion)
     }
 
 

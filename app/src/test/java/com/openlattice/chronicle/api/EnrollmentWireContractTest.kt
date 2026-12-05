@@ -2,8 +2,8 @@ package com.openlattice.chronicle.api
 
 import android.app.Application
 import com.openlattice.chronicle.EnrollmentRecoveryResult
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.state.PendingCollectionAckRecord
 import com.openlattice.chronicle.collection.state.enrollmentModulePartition
@@ -30,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.openlattice.chronicle.BuildConfig
 
 /**
  * The production [ChronicleStudyApi] (Retrofit, Moshi, the Chronicle call adapter, the real OkHttp
@@ -93,7 +94,8 @@ class EnrollmentWireContractTest {
 
         val request = server.takeRequest()
         assertEquals("GET", request.method)
-        assertEquals(encodedPath("/enrollment-preview"), request.path)
+        // The preview names the platform, so its manifest carries only the android projection.
+        assertEquals(encodedPath("/enrollment-preview") + "?platform=android", request.path)
         assertEquals(code, request.getHeader("X-Chronicle-Enrollment-Code"))
         assertNull("no credential beyond the invitation code", request.getHeader("X-Api-Key"))
         assertEquals(digest, decoded.manifestDigest)
@@ -134,15 +136,15 @@ class EnrollmentWireContractTest {
 
         val manifest = checkNotNull(ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(javaClass.getResource("/enrollment-preview.json")!!.readText())).manifest
-        val enabled = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.BATTERY_TELEMETRY,
-            CollectionModuleId.IN_APP_ACTIVITY_CLASS, CollectionModuleId.UPLOAD_TELEMETRY)
-        val settings = manifest.collectionSettings.copy(modules = CollectionModuleId.entries.associateWith {
-            CollectionModuleSetting(enabled = it in enabled, required = it == CollectionModuleId.USAGE_EVENTS)
+        val enabled = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY,
+            AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
+        val settings = manifest.collectionSettings.copy(sources = AndroidCollectionSource.entries.associateWith {
+            AndroidSourceSetting(enabled = it in enabled, required = it == AndroidCollectionSource.USAGE_EVENTS)
         })
         // The wizard decides the participant-controlled modules; enrollment adds the disclosed operational modules.
         val partition = enrollmentModulePartition(settings, availableSensorModules = emptySet(),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.BATTERY_TELEMETRY),
-            declined = setOf(CollectionModuleId.IN_APP_ACTIVITY_CLASS))
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY),
+            declined = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
         val settingsVersion = partition.settingsVersion
         val disclosureVersion = manifest.participantPolicy.version
         val enrolled = UploadServerEntity(name = "Pilot", url = server.url("/").toString(), studyId = study.toString(),
@@ -164,8 +166,10 @@ class EnrollmentWireContractTest {
         assertEquals(proposed, ack.getHeader("X-Api-Key"))
         val sent = JSONObject(ack.body.clone().readUtf8())
         fun ids(key: String) = sent.getJSONArray(key).let { a: JSONArray -> List(a.length()) { a.getString(it) }.toSet() }
-        assertEquals(setOf("usage_events", "battery_telemetry", "upload_telemetry"), ids("acknowledgedModules"))
-        assertEquals(setOf("in_app_activity_class"), ids("declinedModules"))
+        assertEquals(BuildConfig.FLAVOR, sent.getString("flavour"))
+        assertEquals(setOf("android_usage_events", "android_battery", "android_upload_diagnostics"), ids("acknowledgedSources"))
+        assertEquals(setOf("android_usage_events_activity_class"), ids("declinedSources"))
+        assertEquals(emptySet<String>(), ids("unavailableSources"))
         assertEquals("ENROLLMENT", sent.getString("trigger"))
         assertEquals(OffsetDateTime.parse("2026-10-30T15:00:00Z").toInstant(),
             OffsetDateTime.parse(sent.getString("acknowledgedAt")).toInstant())

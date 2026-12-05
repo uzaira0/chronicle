@@ -7,7 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 
 /**
- * Room DAO for the `audio_content_samples` table (the opt-in `audio_content` media-metadata layer).
+ * Room DAO for the `audio_content_samples` table (the opt-in `android_audio_content` media-metadata layer).
  * Mirrors [AudioActivitySampleDao].
  */
 @Dao

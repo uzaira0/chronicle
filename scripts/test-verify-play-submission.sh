@@ -175,7 +175,7 @@ expect_failure \
 module_fixture="$TEST_ROOT/module"
 copy_fixture "$module_fixture"
 set_property "$module_fixture/store/play/privacy.properties" approved_module_ids \
-  usage_events,in_app_activity_class,device_lifecycle,user_identification,upload_telemetry,battery_telemetry,connectivity_state,app_network_usage,device_settings,audio_content
+  android_usage_events,android_usage_events_activity_class,android_device_lifecycle,android_user_identification,android_upload_diagnostics,android_battery,android_connectivity,android_app_network_usage,android_device_settings,android_audio_content
 expect_failure \
   'approved module list drifted' \
   python3 "$ROOT_DIR/scripts/verify-play-submission.py" --root "$module_fixture"

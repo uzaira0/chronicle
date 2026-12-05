@@ -11,7 +11,7 @@ import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.InteractionPointerCaptureCapability
 import com.openlattice.chronicle.api.CollectedUploadHeaders
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.state.EnrollmentIdentity
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -69,8 +69,8 @@ object SensorAvailabilityReporter {
     private fun reportAdmittedAvailability(context: Context, owner: UploadServerEntity): Boolean {
         val studyId = UUID.fromString(owner.studyId)
         // Not consent-gated, so it has no decision row: the enrollment's study settings decide.
-        if (!DistributionModulePolicy.supports(CollectionModuleId.SENSOR_AVAILABILITY) ||
-            !configuredStudyModuleEnabled(owner, studyId, owner.participantId, CollectionModuleId.SENSOR_AVAILABILITY,
+        if (!DistributionModulePolicy.supports(AndroidCollectionSource.SENSOR_AVAILABILITY) ||
+            !configuredStudyModuleEnabled(owner, studyId, owner.participantId, AndroidCollectionSource.SENSOR_AVAILABILITY,
                 appliedOperationalModules = AppliedOperationalModules.load(context, owner))) {
             return true
         }

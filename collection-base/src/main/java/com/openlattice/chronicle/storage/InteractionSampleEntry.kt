@@ -6,7 +6,7 @@ import androidx.room.PrimaryKey
 /**
  * Room row for one interaction-salience event, stored in the `interaction_samples` table.
  *
- * The structured analogue of [BatterySampleEntry] for the `interaction_events` collection
+ * The structured analogue of [BatterySampleEntry] for the `android_accessibility_interaction` collection
  * module (see `docs/SENSING-EXPANSION-DESIGN.md` §6). The enum-valued [eventType] is persisted
  * as its enum `name` string (mirroring how [BatterySampleEntry] stores its enums), so the table
  * needs no Room `TypeConverter`. [timestamp] is an ISO-8601 UTC string, ordered like the other

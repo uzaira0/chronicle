@@ -7,9 +7,8 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.core.CollectionWindow
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -46,16 +45,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
     @Test fun identificationAddedAfterEnrollmentUnlocksSettingsAndPromptsOnlyAfterConsent() {
-        val module = CollectionModuleId.USER_IDENTIFICATION
+        val module = AndroidCollectionSource.USER_IDENTIFICATION
         val preview = ChronicleJson.moshi
             .adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(javaClass.getResource("/enrollment-preview.json")!!.readText())!!
         val initialSettings = preview.manifest.collectionSettings.copy(settingsVersion = 1,
-            modules = AndroidDataCollectionSetting.androidSupportedModuleIds.associateWith {
-                CollectionModuleSetting(enabled = false)
+            sources = AndroidCollectionSource.activeSources.associateWith {
+                AndroidSourceSetting(enabled = false)
             })
         val manifest = preview.manifest.copy(studyId = UUID.fromString(owner.studyId),
             participantId = owner.participantId, serverOrigin = owner.url, collectionSettings = initialSettings,
@@ -70,7 +70,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
         prefs.edit().putBoolean(IDENTIFY_USER, true).commit()
         shadowOf(context as Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val revised = initialSettings.copy(settingsVersion = 2,
-            modules = initialSettings.modules + (module to CollectionModuleSetting(enabled = true)))
+            sources = initialSettings.sources + (module to AndroidSourceSetting(enabled = true)))
 
         assertEquals(SettingsApplicationOutcome.APPLIED, onPersistenceWorker {
             coordinator.applyFetchedSettings(expected, fence.settingsGeneration(), revised)
@@ -104,25 +104,25 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
     @Test fun staleSettingsResponseCannotReopenADeclinedModule() {
         val expected = owner
         val generation = fence.settingsGeneration()
-        decide(CollectionModuleId.BATTERY_TELEMETRY, false)
+        decide(AndroidCollectionSource.BATTERY, false)
         assertEquals(SettingsApplicationOutcome.RETRY,
-            onPersistenceWorker { coordinator.applyFetchedSettings(expected, generation, AndroidDataCollectionSetting()) })
+            onPersistenceWorker { coordinator.applyFetchedSettings(expected, generation, androidSettings()) })
         assertEquals(ParticipantDecision.DECLINED, CollectionLoopStore.of(context).loadAll()
-            .getValue(CollectionModuleId.BATTERY_TELEMETRY).decision)
+            .getValue(AndroidCollectionSource.BATTERY).decision)
     }
 
     @Test fun retiredEnrollmentSettingsCannotEraseTheReplacementEnrollment() {
         val expected = owner
         val generation = fence.settingsGeneration()
         stopOnPersistenceWorker {
-            fence.erase(CollectionModuleId.values().toSet(), durableIntent = false)
+            fence.erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
             db.uploadServerDao().delete(expected.id)
             db.uploadServerDao().insert(expected.copy(id = 0, participantId = "participant-B", createdAt = OffsetDateTime.now().toString()))
             prefs.edit().putString(PARTICIPANT_ID, "participant-B").commit()
             db.queueEntryData().insertEntry(row())
         }
         assertEquals(SettingsApplicationOutcome.RETRY,
-            onPersistenceWorker { coordinator.applyFetchedSettings(expected, generation, AndroidDataCollectionSetting()) })
+            onPersistenceWorker { coordinator.applyFetchedSettings(expected, generation, androidSettings()) })
         assertEquals(1, db.queueEntryData().getSize())
     }
 
@@ -190,7 +190,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun resumedUsageExcludesPausedHistoryAndKeepsAlreadyQueuedRecords() {
-        val module = CollectionModuleId.USAGE_EVENTS
+        val module = AndroidCollectionSource.USAGE_EVENTS
         val initialScope = ResearchPersistenceGate.observationScope(context, module)!!
         val checkpoint = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), initialScope.key, initialScope.floorMillis)
         val lastPoll = System.currentTimeMillis()
@@ -256,7 +256,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun forbiddenUploadRetriesAfterConsentResolution() = forbiddenUploadRecovers {
-        consent(CollectionModuleId.BATTERY_TELEMETRY, ParticipantDecision.UNDECIDED)
-        decide(CollectionModuleId.BATTERY_TELEMETRY, true)
+        consent(AndroidCollectionSource.BATTERY, ParticipantDecision.UNDECIDED)
+        decide(AndroidCollectionSource.BATTERY, true)
     }
 }

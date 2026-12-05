@@ -7,8 +7,8 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
@@ -49,13 +49,13 @@ class HealthOverlapAuditTest {
 
     @Test fun acknowledgedProviderRecordIsNotQueuedAfterSourceRestart() {
         // OPEN excludes Health Connect; the production persistence gate refuses it there.
-        assumeTrue(DistributionModulePolicy.supports(CollectionModuleId.HEALTH_CONNECT))
+        assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.HEALTH_CONNECT))
         val hour = 3_600_000L
         onPersistenceWorker {
             val context = ApplicationProvider.getApplicationContext<Context>()
-            val module = CollectionModuleId.HEALTH_CONNECT
+            val module = AndroidCollectionSource.HEALTH_CONNECT
             AuditStores.install(context, true,
-                mapOf(module to CollectionModuleSetting(true)))
+                mapOf(module to AndroidSourceSetting(true)))
             ResearchPersistenceGate.resetAfterLocalStoreRecovery()
             ResearchPersistenceGate.initialize(context)
             HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))

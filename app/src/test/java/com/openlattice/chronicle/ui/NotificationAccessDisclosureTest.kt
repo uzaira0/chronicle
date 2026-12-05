@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.ui
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,7 +33,7 @@ class NotificationAccessDisclosureTest {
     @Test
     fun amazonBuildRejectsNotificationAccessDisclosureForExcludedModule() {
         assumeTrue(DistributionChannel.current() == DistributionChannel.AMAZON)
-        val copy = notificationAccessDisclosure(setOf(CollectionModuleId.AUDIO_CONTENT))
+        val copy = notificationAccessDisclosure(setOf(AndroidCollectionSource.AUDIO_CONTENT))
 
         assertEquals("Access unavailable", copy.title)
         assertTrue(copy.affordanceMessage.contains("not included"))
@@ -45,8 +45,8 @@ class NotificationAccessDisclosureTest {
         assumeTrue(DistributionChannel.current() == DistributionChannel.AMAZON)
         val copy = notificationAccessDisclosure(
             setOf(
-                CollectionModuleId.AUDIO_ACTIVITY,
-                CollectionModuleId.NOTIFICATION_ACTIVITY,
+                AndroidCollectionSource.AUDIO_ACTIVITY,
+                AndroidCollectionSource.NOTIFICATION_ACTIVITY,
             ),
         )
 

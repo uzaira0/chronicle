@@ -8,9 +8,9 @@ import androidx.core.content.ContextCompat
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.collection.state.CaptureRegistrationStatus
@@ -21,11 +21,12 @@ import com.openlattice.chronicle.services.notifications.hasNotificationListenerA
 import com.openlattice.chronicle.services.notifications.identifyDeviceUserState
 import com.openlattice.chronicle.ui.CopyResolver
 import com.openlattice.chronicle.ui.englishCopy
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 
-public enum class DistributionChannel(public val minimalPublic: Boolean) {
-    AMAZON(minimalPublic = true),
-    RESEARCH(minimalPublic = false),
-    OPEN(minimalPublic = false);
+public enum class DistributionChannel(public val minimalPublic: Boolean, public val flavour: AndroidFlavour) {
+    AMAZON(minimalPublic = true, flavour = AndroidFlavour.amazon),
+    RESEARCH(minimalPublic = false, flavour = AndroidFlavour.research),
+    OPEN(minimalPublic = false, flavour = AndroidFlavour.open);
 
     public companion object {
         private val configured = valueOf(BuildConfig.DISTRIBUTION_CHANNEL)
@@ -42,21 +43,21 @@ public enum class DistributionChannel(public val minimalPublic: Boolean) {
  * signed manifest promises.
  */
 internal object DistributionModulePolicy {
-    internal fun supports(moduleId: CollectionModuleId): Boolean = supports(DistributionChannel.current(), moduleId)
+    internal fun supports(moduleId: AndroidCollectionSource): Boolean = supports(DistributionChannel.current(), moduleId)
 
     /** Generated from `src/amazon/assets/approved-module-registry.json` at build time. */
-    internal val amazonSupportedModules: Set<CollectionModuleId> =
+    internal val amazonSupportedModules: Set<AndroidCollectionSource> =
         approvedModules(BuildConfig.AMAZON_APPROVED_MODULE_IDS)
 
     /** Generated from this flavor's approved-module registry; research has no allowlist. */
-    private val distributionSupportedModules: Set<CollectionModuleId> =
+    private val distributionSupportedModules: Set<AndroidCollectionSource> =
         approvedModules(BuildConfig.DISTRIBUTION_APPROVED_MODULE_IDS)
 
-    private fun approvedModules(moduleIds: String): Set<CollectionModuleId> =
+    private fun approvedModules(moduleIds: String): Set<AndroidCollectionSource> =
         moduleIds.split(',')
             .filter(String::isNotBlank)
             .mapTo(linkedSetOf()) { moduleId ->
-                requireNotNull(CollectionModuleId.fromIdOrNull(moduleId)) {
+                requireNotNull(AndroidCollectionSource.fromIdOrNull(moduleId)) {
                     "Unknown module in the approved registry: $moduleId"
                 }
             }
@@ -68,25 +69,25 @@ internal object DistributionModulePolicy {
      * off never starts them, so a study enabling one of these must be rejected before consent
      * instead of collecting a promise the artifact cannot keep.
      */
-    internal val restrictedResearchModules: Set<CollectionModuleId> = setOf(
-        CollectionModuleId.INTERACTION_EVENTS,
-        CollectionModuleId.AUDIO_ACTIVITY,
-        CollectionModuleId.AUDIO_CONTENT,
-        CollectionModuleId.NOTIFICATION_ACTIVITY,
-        CollectionModuleId.SLEEP,
-        CollectionModuleId.ACTIVITY_RECOGNITION,
-    ) + SensorCollectionModules.sensorModuleIds
+    internal val restrictedResearchModules: Set<AndroidCollectionSource> = setOf(
+        AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+        AndroidCollectionSource.AUDIO_ACTIVITY,
+        AndroidCollectionSource.AUDIO_CONTENT,
+        AndroidCollectionSource.NOTIFICATION_ACTIVITY,
+        AndroidCollectionSource.SLEEP_SEGMENTS,
+        AndroidCollectionSource.ACTIVITY_RECOGNITION,
+    ) + SENSOR_SOURCES
 
     /**
      * Amazon and Open require registry approval. Research has no allowlist. Open and
      * Research also require the restricted collectors for modules whose runtime uses them.
      */
-    internal fun supports(distribution: DistributionChannel, moduleId: CollectionModuleId): Boolean =
+    internal fun supports(distribution: DistributionChannel, moduleId: AndroidCollectionSource): Boolean =
         supports(distribution, moduleId, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)
 
     internal fun supports(
         distribution: DistributionChannel,
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         restrictedCollectorsCompiledIn: Boolean,
     ): Boolean =
         when (distribution) {
@@ -131,7 +132,7 @@ public data class CapabilityEnvironment(
     val availableSensors: Set<AndroidSensorType> = AndroidSensorType.entries.toSet(),
     // Restricted collectors compiled in (DistributionModulePolicy); a unit test may describe any channel on any flavor.
     val restrictedCollectorsCompiledIn: Boolean = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-    val failedCaptureRegistrations: Set<CollectionModuleId> = emptySet(),
+    val failedCaptureRegistrations: Set<AndroidCollectionSource> = emptySet(),
     val identifyDeviceUser: IdentifyDeviceUser = IdentifyDeviceUser.ON,
 )
 
@@ -160,16 +161,16 @@ private val ENGLISH_CAPABILITY: CopyResolver = englishCopy(
 
 public object CollectionCapabilityResolver {
     private val usageModules = setOf(
-        CollectionModuleId.USAGE_EVENTS,
-        CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-        CollectionModuleId.APP_NETWORK_USAGE,
+        AndroidCollectionSource.USAGE_EVENTS,
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+        AndroidCollectionSource.APP_NETWORK_USAGE,
     )
-    private val googleModules = setOf(CollectionModuleId.SLEEP, CollectionModuleId.ACTIVITY_RECOGNITION)
+    private val googleModules = setOf(AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION)
 
     public fun snapshot(context: Context): CapabilityEnvironment {
         val appContext = context.applicationContext
         val activeRuntimePermissions = ModulePermissions.runtimePermissionsFor(
-            CollectionModuleId.entries,
+            AndroidCollectionSource.entries,
             Build.VERSION.SDK_INT,
         )
         return CapabilityEnvironment(
@@ -202,12 +203,12 @@ public object CollectionCapabilityResolver {
     private fun CopyResolver.text(id: Int, vararg args: Any): String = invoke(id, args)
 
     private fun serviceCapability(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         environment: CapabilityEnvironment,
         copy: CopyResolver,
     ): CollectionCapability? {
         return when {
-            moduleId == CollectionModuleId.HEALTH_CONNECT -> when {
+            moduleId == AndroidCollectionSource.HEALTH_CONNECT -> when {
                 !BuildConfig.HAS_HEALTH_CONNECT -> CollectionCapability.PolicyDisabled(copy.text(R.string.cap_optional_not_included))
                 environment.distribution == DistributionChannel.AMAZON -> CollectionCapability.ServiceUnavailable(copy.text(R.string.cap_hc_fire_os))
                 environment.sdkInt < Build.VERSION_CODES.P ->
@@ -227,68 +228,47 @@ public object CollectionCapabilityResolver {
         }
     }
 
+    /**
+     * The first reason [moduleId] cannot collect, in this order: the distribution's policy, a missing sensor, the
+     * backing service, then the access the participant must grant; [CollectionCapability.Ready] when there is none.
+     */
     public fun resolve(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         environment: CapabilityEnvironment,
         copy: CopyResolver = ENGLISH_CAPABILITY,
     ): CollectionCapability {
-        if (
-            !DistributionModulePolicy.supports(
-                environment.distribution,
-                moduleId,
-                environment.restrictedCollectorsCompiledIn,
-            )
-        ) {
-            return CollectionCapability.PolicyDisabled(
-                if (environment.distribution.minimalPublic) {
-                    copy.text(R.string.cap_not_in_play, moduleId.id)
-                } else {
-                    copy.text(R.string.cap_optional_not_included)
-                },
-            )
-        }
-
-        val sensorType = SensorCollectionModules.sensorTypeOf(moduleId)
-        if (sensorType != null && sensorType !in environment.availableSensors) {
-            return CollectionCapability.UnsupportedDevice(
-                copy.text(R.string.cap_sensor_unavailable, sensorLabel(sensorType)),
-            )
-        }
-
-        serviceCapability(moduleId, environment, copy)?.let { return it }
-
-        if (moduleId in usageModules && !environment.usageAccessGranted) {
-            return CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_usage_access))
-        }
-
-        if (moduleId in environment.failedCaptureRegistrations) {
-            return CollectionCapability.ServiceUnavailable(copy.text(R.string.cap_capture_retry))
-        }
+        val sensorType = moduleId.sensorType
         val missingRuntime = ModulePermissions.runtimePermissionsFor(listOf(moduleId), environment.sdkInt)
             .filterNot(environment.grantedRuntimePermissions::contains)
-        if (missingRuntime.isNotEmpty()) {
-            return CollectionCapability.PermissionRequired(copy.text(R.string.cap_device_permission))
+        return when {
+            !DistributionModulePolicy.supports(environment.distribution, moduleId, environment.restrictedCollectorsCompiledIn) ->
+                CollectionCapability.PolicyDisabled(
+                    if (environment.distribution.minimalPublic) copy.text(R.string.cap_not_in_play, moduleId.id)
+                    else copy.text(R.string.cap_optional_not_included),
+                )
+            sensorType != null && sensorType !in environment.availableSensors ->
+                CollectionCapability.UnsupportedDevice(copy.text(R.string.cap_sensor_unavailable, sensorLabel(sensorType)))
+            else -> serviceCapability(moduleId, environment, copy) ?: when {
+                moduleId in usageModules && !environment.usageAccessGranted ->
+                    CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_usage_access))
+                moduleId in environment.failedCaptureRegistrations ->
+                    CollectionCapability.ServiceUnavailable(copy.text(R.string.cap_capture_retry))
+                missingRuntime.isNotEmpty() -> CollectionCapability.PermissionRequired(copy.text(R.string.cap_device_permission))
+                ModulePermissions.needsKind(listOf(moduleId), PermissionKind.NOTIFICATION_LISTENER) &&
+                    !environment.notificationListenerEnabled ->
+                    CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_notification_access))
+                ModulePermissions.needsKind(listOf(moduleId), PermissionKind.ACCESSIBILITY) && !environment.accessibilityEnabled ->
+                    CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_accessibility))
+                else -> CollectionCapability.Ready
+            }
         }
-
-        if (ModulePermissions.needsKind(listOf(moduleId), PermissionKind.NOTIFICATION_LISTENER) &&
-            !environment.notificationListenerEnabled
-        ) {
-            return CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_notification_access))
-        }
-        if (ModulePermissions.needsKind(listOf(moduleId), PermissionKind.ACCESSIBILITY) &&
-            !environment.accessibilityEnabled
-        ) {
-            return CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_accessibility))
-        }
-
-        return CollectionCapability.Ready
     }
 
     public fun resolveAll(
-        moduleIds: Collection<CollectionModuleId>,
+        moduleIds: Collection<AndroidCollectionSource>,
         environment: CapabilityEnvironment,
         copy: CopyResolver = ENGLISH_CAPABILITY,
-    ): Map<CollectionModuleId, CollectionCapability> = moduleIds.associateWith {
+    ): Map<AndroidCollectionSource, CollectionCapability> = moduleIds.associateWith {
         resolve(it, environment, copy).let { capability ->
             if (capability.canCollectNow) localIdentification(it, environment, copy) ?: capability else capability
         }
@@ -300,11 +280,11 @@ public object CollectionCapabilityResolver {
      * "collecting".
      */
     private fun localIdentification(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         environment: CapabilityEnvironment,
         copy: CopyResolver,
     ): CollectionCapability? = when {
-        moduleId != CollectionModuleId.USER_IDENTIFICATION -> null
+        moduleId != AndroidCollectionSource.USER_IDENTIFICATION -> null
         environment.identifyDeviceUser == IdentifyDeviceUser.OFF ->
             CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_identify_off))
         environment.identifyDeviceUser == IdentifyDeviceUser.NOTIFICATIONS_BLOCKED ->
@@ -312,9 +292,9 @@ public object CollectionCapabilityResolver {
         else -> null
     }
 
-    private fun moduleLabel(moduleId: CollectionModuleId, copy: CopyResolver): String = when (moduleId) {
-        CollectionModuleId.SLEEP -> copy(R.string.cap_sleep_collection, emptyArray())
-        CollectionModuleId.ACTIVITY_RECOGNITION -> copy(R.string.cap_activity_recognition, emptyArray())
+    private fun moduleLabel(moduleId: AndroidCollectionSource, copy: CopyResolver): String = when (moduleId) {
+        AndroidCollectionSource.SLEEP_SEGMENTS -> copy(R.string.cap_sleep_collection, emptyArray())
+        AndroidCollectionSource.ACTIVITY_RECOGNITION -> copy(R.string.cap_activity_recognition, emptyArray())
         else -> moduleId.id
     }
 

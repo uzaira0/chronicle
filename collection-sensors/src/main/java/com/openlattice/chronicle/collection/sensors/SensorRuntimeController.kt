@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.sensors
 
 import android.util.Log
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
@@ -528,7 +528,7 @@ public class SensorRuntimeController(
 
         val multiplier = mode.multiplier
         val rateHz = settings.samplingRateHz(sensorType)
-        if (rateHz !in 1..CollectionModuleSetting.MAX_SENSOR_SAMPLING_RATE_HZ) {
+        if (rateHz !in 1..AndroidSourceSetting.MAX_SENSOR_SAMPLING_RATE_HZ) {
             activeContinuous.remove(sensorType)
             Log.e(
                 TAG,

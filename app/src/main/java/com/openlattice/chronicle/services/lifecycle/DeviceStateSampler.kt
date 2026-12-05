@@ -11,7 +11,7 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.storage.ChronicleDb
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
@@ -33,7 +33,7 @@ class DeviceStateSampler(private val context: Context) {
 
     fun poll(timestampMillis: Long = System.currentTimeMillis()): List<ExtractedUsageEvent> {
         val origin = ResearchPersistenceGate.captureObservation(
-            context, CollectionModuleId.DEVICE_LIFECYCLE)
+            context, AndroidCollectionSource.DEVICE_LIFECYCLE)
         val observed = observe(origin, timestampMillis)
         var events = emptyList<ExtractedUsageEvent>()
         origin.persist {

@@ -10,7 +10,7 @@ import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.RestrictedChronicleStudyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.generated.UploadLimits
@@ -95,7 +95,7 @@ class SensorUploadWorkerDelegateTest {
         val active = sample("active")
         db.sensorSampleDao().insertAll(listOf(disabled, active))
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
-            CollectionModuleId.SENSOR_GYROSCOPE.id, false, ParticipantDecision.ACCEPTED.name,
+            AndroidCollectionSource.SENSOR_GYROSCOPE.id, false, ParticipantDecision.ACCEPTED.name,
             0, false, 2)))
 
         assertEquals(0, uploader().execute())

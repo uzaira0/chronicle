@@ -18,7 +18,7 @@ import android.os.HandlerThread
 import android.util.Log
 import com.openlattice.chronicle.collection.AudioEventType
 import com.openlattice.chronicle.collection.AudioOutputRoute
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 private val TAG = AudioCaptureController::class.java.simpleName
 
 /**
- * Hosts the mic-free app-audio capture for the `audio_activity` (+ opt-in `audio_content`) modules.
+ * Hosts the mic-free app-audio capture for the `android_audio_activity` (+ opt-in `android_audio_content`) modules.
  *
  * Owned by [NotificationListener] (a [android.service.notification.NotificationListenerService], which
  * is alive whenever notification access is granted) and constructed with its application [context] —
@@ -154,7 +154,7 @@ class AudioCaptureController(private val context: Context) {
     }
 
     private fun enqueueCapture(event: AudioEventType, routeConnected: Boolean? = null) {
-        val origins = setOf(CollectionModuleId.AUDIO_ACTIVITY, CollectionModuleId.AUDIO_CONTENT)
+        val origins = setOf(AndroidCollectionSource.AUDIO_ACTIVITY, AndroidCollectionSource.AUDIO_CONTENT)
             .associateWith { ResearchPersistenceGate.captureObservation(context, it) }
         if (origins.values.none { it.isCurrent() }) return
         captureExecutor.execute {
@@ -168,7 +168,7 @@ class AudioCaptureController(private val context: Context) {
     /** Reads the current device-audio state and writes one [AudioActivitySampleEntry] for [event]. */
     fun snapshot(event: AudioEventType = AudioEventType.SNAPSHOT) = capture(event)
 
-    private fun capture(event: AudioEventType, routeConnected: Boolean? = null, acceptedOrigins: Set<CollectionModuleId>? = null) {
+    private fun capture(event: AudioEventType, routeConnected: Boolean? = null, acceptedOrigins: Set<AndroidCollectionSource>? = null) {
         runCatching {
             ResearchPersistenceGate.persistIfActive(context) {
                 val modules = audioModulesToCapture(CollectionLoopStore.of(context)::collects)
@@ -182,7 +182,7 @@ class AudioCaptureController(private val context: Context) {
                 val tz = ZoneId.systemDefault().id
                 val controller = activeController()
 
-                if (CollectionModuleId.AUDIO_ACTIVITY in modules) {
+                if (AndroidCollectionSource.AUDIO_ACTIVITY in modules) {
                     val maxMediaVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     val callActive =
                         am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
@@ -213,10 +213,10 @@ class AudioCaptureController(private val context: Context) {
                     ChronicleDb.getInstance(context).audioActivitySampleDao().insertAll(listOf(entry))
                 }
 
-                // `audio_content` is an independent consent choice. It must not be nested under the
-                // `audio_activity` gate: a study may request published media metadata without the
+                // `android_audio_content` is an independent consent choice. It must not be nested under the
+                // `android_audio_activity` gate: a study may request published media metadata without the
                 // broader device-audio activity stream.
-                if (CollectionModuleId.AUDIO_CONTENT in modules && controller != null) {
+                if (AndroidCollectionSource.AUDIO_CONTENT in modules && controller != null) {
                     captureContent(controller, nowUtc, tz)
                 }
             }
@@ -259,8 +259,8 @@ class AudioCaptureController(private val context: Context) {
 }
 
 internal fun audioModulesToCapture(
-    collects: (CollectionModuleId) -> Boolean,
-): Set<CollectionModuleId> = setOf(
-    CollectionModuleId.AUDIO_ACTIVITY,
-    CollectionModuleId.AUDIO_CONTENT,
+    collects: (AndroidCollectionSource) -> Boolean,
+): Set<AndroidCollectionSource> = setOf(
+    AndroidCollectionSource.AUDIO_ACTIVITY,
+    AndroidCollectionSource.AUDIO_CONTENT,
 ).filterTo(LinkedHashSet(), collects)

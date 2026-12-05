@@ -2,7 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.storage.CollectionModuleStateEntity
@@ -87,31 +87,31 @@ class PersistenceLeaseRegressionTest {
     @Test fun liftingARequiredDeclinePreservesCaptureScopesAndQueues() = onPersistenceWorker {
         val states = db.collectionModuleStateDao()
         states.upsertAll(listOf(
-            CollectionModuleStateEntity(CollectionModuleId.USAGE_EVENTS.id, true, ParticipantDecision.ACCEPTED.name, 1, true, 1),
-            CollectionModuleStateEntity(CollectionModuleId.BATTERY_TELEMETRY.id, true, ParticipantDecision.DECLINED.name, 1, true, 1)))
+            CollectionModuleStateEntity(AndroidCollectionSource.USAGE_EVENTS.id, true, ParticipantDecision.ACCEPTED.name, 1, true, 1),
+            CollectionModuleStateEntity(AndroidCollectionSource.BATTERY.id, true, ParticipantDecision.DECLINED.name, 1, true, 1)))
         val haltedAt = System.currentTimeMillis()
         ResearchPersistenceGate.initialize(context)
         Thread.sleep(1)
         val during = System.currentTimeMillis()
         db.queueEntryData().insertEntry(QueueEntry(1, 1, byteArrayOf(1)))
-        val reminderScope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)
+        val reminderScope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)
         // Capture identity (enrollment generation and floor); the halt itself becomes a suspended interval.
-        fun captureScopes() = CollectionModuleId.values().associateWith {
+        fun captureScopes() = AndroidCollectionSource.values().associateWith {
             ResearchPersistenceGate.observationScope(context, it)?.let { scope -> scope.key to scope.floorMillis }
         }
         val scopes = captureScopes()
         Thread.sleep(1)
         ResearchPersistenceGate.stop {
-            states.upsert(states.get(CollectionModuleId.BATTERY_TELEMETRY.id)!!.copy(decision = ParticipantDecision.ACCEPTED.name))
+            states.upsert(states.get(AndroidCollectionSource.BATTERY.id)!!.copy(decision = ParticipantDecision.ACCEPTED.name))
         }
         val liftedAt = System.currentTimeMillis()
         assertEquals(scopes, captureScopes())
-        val usage = ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)!!
+        val usage = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!
         assertTrue("captured during the halt", usage.suspends(during))
         Assert.assertFalse("captured before the halt", usage.suspends(haltedAt - 1))
         Assert.assertFalse("captured after the lift", usage.suspends(liftedAt + 1))
         assertEquals(1, db.queueEntryData().getSize())
-        assertEquals(reminderScope?.key, ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)?.key)
+        assertEquals(reminderScope?.key, ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)?.key)
     }
 
     @Test fun dataDrainsRejectNotEnrolledAndRequiredDeclineButKeepStoppedBacklog() = onPersistenceWorker {
@@ -125,7 +125,7 @@ class PersistenceLeaseRegressionTest {
         }
         prefs.edit().putString(PARTICIPATION_STATUS, ParticipationStatus.ENROLLED.name).commit()
         db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(
-            CollectionModuleId.BATTERY_TELEMETRY.id, true, ParticipantDecision.DECLINED.name, 1, true, 1))
+            AndroidCollectionSource.BATTERY.id, true, ParticipantDecision.DECLINED.name, 1, true, 1))
         Assert.assertNull(ResearchPersistenceGate.runIfEnrolled(context) { true })
     }
 

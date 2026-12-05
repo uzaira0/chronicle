@@ -32,7 +32,7 @@ import com.openlattice.chronicle.services.notifications.recordReminderUndelivere
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 
 class SurveyNotificationsReceiver : BroadcastReceiver() {
@@ -68,13 +68,13 @@ private fun deliverReminder(context: Context, intent: Intent) {
     // Questionnaire reminders follow the questionnaire module. The daily app-usage survey has no
     // module of its own: the server schedules it only while the study's notifications are on.
     val token = if (reminderType(intent) == NotificationType.QUESTIONNAIRE) {
-        gate.captureStudyEnabledObservation(context, CollectionModuleId.QUESTIONNAIRE)
+        gate.captureStudyEnabledObservation(context, AndroidCollectionSource.QUESTIONNAIRE)
     } else gate.captureObservation(context, null)
     // A reminder writes no research data, so research-storage admission never silences it; it needs only the
     // enrollment that armed it, still active, under the read lease a withdrawal waits on.
     if (!token.isCurrent()) return
     gate.runIfExpectedOwner(context, owner) {
-        val scope = gate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)
+        val scope = gate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)
         if (scope?.key == intent.getStringExtra(SURVEY_ENROLLMENT_SCOPE) &&
             owner.studyId == intent.getStringExtra(STUDY_ID) && owner.participantId == intent.getStringExtra(PARTICIPANT_ID)) {
             postAdmitted(context, intent, owner)

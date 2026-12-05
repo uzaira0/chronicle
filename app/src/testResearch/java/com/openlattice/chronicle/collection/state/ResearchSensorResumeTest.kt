@@ -7,7 +7,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import androidx.work.ListenableWorker
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.constants.NotificationType
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.participantaccess.MobileReminderConfiguration
@@ -24,6 +23,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 
 class ResearchSensorResumeTest : ResearchErasureTestFixture() {
     @Test fun decliningOneSensorRetiresBootSnapshotWhileSiblingRemainsActiveAndRestartIsDeferred() {
@@ -40,12 +40,12 @@ class ResearchSensorResumeTest : ResearchErasureTestFixture() {
             }
         }
 
-        decide(SensorCollectionModules.moduleFor(declined), false, observedContext)
+        decide(AndroidCollectionSource.forSensor(declined), false, observedContext)
         stopOnPersistenceWorker {}
 
         assertTrue("the remaining sensor still requests the service", deferred)
-        assertTrue(CollectionLoopStore.of(context).collects(SensorCollectionModules.moduleFor(retained)))
-        assertFalse(CollectionLoopStore.of(context).collects(SensorCollectionModules.moduleFor(declined)))
+        assertTrue(CollectionLoopStore.of(context).collects(AndroidCollectionSource.forSensor(retained)))
+        assertFalse(CollectionLoopStore.of(context).collects(AndroidCollectionSource.forSensor(declined)))
         assertFalse("a reboot must not reuse the pre-decline snapshot", snapshot.isUsableFor(DirectBootSensorSnapshot.MAX_SNAPSHOT_AGE_MILLIS))
     }
 

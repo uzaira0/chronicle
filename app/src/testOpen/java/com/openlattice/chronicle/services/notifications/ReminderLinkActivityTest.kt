@@ -16,7 +16,7 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
@@ -361,7 +361,7 @@ class ReminderLinkActivityTest {
             "Check-in", "Tap")
         NotificationManagerCompat.from(context).notify(SURVEY_NOTIFICATION_TAG, details.requestCode(),
             NotificationCompat.Builder(context, CHANNEL_ID).setSmallIcon(R.drawable.ic_stat_notification).build())
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)!!.key
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)!!.key
         return Intent(context, ReminderLinkActivity::class.java).putExtra(NOTIFICATION_DETAILS, Gson().toJson(details))
             .putExtra(SURVEY_ENROLLMENT_SCOPE, scope)
     }

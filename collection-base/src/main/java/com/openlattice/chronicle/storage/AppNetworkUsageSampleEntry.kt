@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Buffered `app_network_usage` bucket (NetworkStatsManager), one row per
+ * Buffered `android_app_network_usage` bucket (NetworkStatsManager), one row per
  * AndroidAppNetworkUsageEvent before upload. BEHAVIORAL_METADATA-class: per-app byte counts
  * only — never payloads, destinations, domains, or URLs.
  */

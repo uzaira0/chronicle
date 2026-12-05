@@ -11,9 +11,9 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.core.CollectionWindow
@@ -50,6 +50,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowUsageStatsManager
 import org.robolectric.shadows.ShadowNotificationManager
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 /**
  * Every queued usage row carries the settings revision its events were captured under. Applying a
@@ -81,19 +82,19 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         }
     }
 
-    private val activity = CollectionModuleId.IN_APP_ACTIVITY_CLASS
-    private val user = CollectionModuleId.USER_IDENTIFICATION
-    private val on = CollectionModuleSetting(enabled = true)
-    private val off = CollectionModuleSetting(enabled = false)
+    private val activity = AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
+    private val user = AndroidCollectionSource.USER_IDENTIFICATION
+    private val on = AndroidSourceSetting(enabled = true)
+    private val off = AndroidSourceSetting(enabled = false)
 
-    private fun settings(version: Int, vararg changed: Pair<CollectionModuleId, CollectionModuleSetting>) =
-        AndroidDataCollectionSetting(
-            modules = AndroidDataCollectionSetting.androidSupportedModuleIds.associateWith { off } +
-                mapOf(CollectionModuleId.USAGE_EVENTS to on, activity to on, user to on,
-                    CollectionModuleId.UPLOAD_TELEMETRY to on) + changed,
+    private fun settings(version: Int, vararg changed: Pair<AndroidCollectionSource, AndroidSourceSetting>) =
+        androidSettings(
+            sources = AndroidCollectionSource.activeSources.associateWith { off } +
+                mapOf(AndroidCollectionSource.USAGE_EVENTS to on, activity to on, user to on,
+                    AndroidCollectionSource.UPLOAD_DIAGNOSTICS to on) + changed,
             settingsVersion = version)
 
-    private fun apply(fetched: AndroidDataCollectionSetting) =
+    private fun apply(fetched: AndroidCollectionSettings) =
         assertEquals(SettingsApplicationOutcome.APPLIED,
             onPersistenceWorker { coordinator.applyFetchedSettings(owner, fence.settingsGeneration(), fetched) })
 
@@ -116,7 +117,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
             disclosureVersion = manifest.participantPolicy.version, manifestDigest = preview.manifestDigest))
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         apply(initial)
-        listOf(CollectionModuleId.USAGE_EVENTS, activity, user).forEach {
+        listOf(AndroidCollectionSource.USAGE_EVENTS, activity, user).forEach {
             assertTrue("$it collects at revision 1", ResearchPersistenceGate.collectsNow(context, it))
         }
         Thread.sleep(5)
@@ -150,7 +151,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         .sortedBy { it.second.timestamp }.map { (version, event) -> Triple(version, event.activityClass, event.user) }
 
     /** An unread event captured at revision 1, a revision 2 that disables [disabled], then one event after it. */
-    private fun captureAcrossRevisionThatDisables(disabled: CollectionModuleId) {
+    private fun captureAcrossRevisionThatDisables(disabled: AndroidCollectionSource) {
         val labelledAt = System.currentTimeMillis()
         db.userQueueEntryData().insertEntries(listOf(UserQueueEntry(labelledAt, "labelled-user")))
         foreground(labelledAt + 1, "BeforeActivity")
@@ -182,7 +183,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
                 ParticipantDecision.DECLINED.name, 0, true, 1)))
         }
         assertTrue(CollectionHardStop.applies(context))
-        apply(settings(2, activity to CollectionModuleSetting(enabled = true, required = true)))
+        apply(settings(2, activity to AndroidSourceSetting(enabled = true, required = true)))
         assertEquals(0, CountingUsage.reads)
         assertEquals(0, db.queueEntryData().getSize())
     }
@@ -342,7 +343,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
 
     @Test fun reconsentBeforeAccessReturnsDoesNotRewriteTheOldRevisionsDecisionEvidence() {
         stopOnPersistenceWorker {
-            fence.accepted(setOf(CollectionModuleId.USAGE_EVENTS, activity, user))
+            fence.accepted(setOf(AndroidCollectionSource.USAGE_EVENTS, activity, user))
             assertEquals(1L, db.nextDecisionSeq())
         }
         foreground(System.currentTimeMillis(), "BeforeActivity")
@@ -373,7 +374,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     @Test fun aLongerLosingPollRollsBackAndLeavesItsTailForRetry() {
         val start = System.currentTimeMillis()
         val events = listOf(event(start + 100), event(start + 700))
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!
         val checkpoints = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
         checkpoints.readOrRememberStart { start }
         val module = UsageEventsCollectionModule(object : UsageEventPoller {

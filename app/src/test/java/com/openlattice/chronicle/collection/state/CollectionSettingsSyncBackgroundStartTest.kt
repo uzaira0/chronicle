@@ -14,8 +14,8 @@ import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -43,9 +43,9 @@ class CollectionSettingsSyncBackgroundStartTest {
     fun sensorServiceStartDenialDoesNotThrowThroughCollectionSettingsSync() {
         assumeTrue(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val sensorModule = CollectionModuleId.SENSOR_ACCELEROMETER
+        val sensorModule = AndroidCollectionSource.SENSOR_ACCELEROMETER
         AuditStores.install(app, enrolled = true,
-            manifestOverrides = mapOf(sensorModule to CollectionModuleSetting(enabled = true)))
+            manifestOverrides = mapOf(sensorModule to AndroidSourceSetting(enabled = true)))
         shadowOf(app.getSystemService(SensorManager::class.java))
             .addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()

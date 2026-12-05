@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.utils.Utils
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.generated.CollectionConsentContracts
 import com.openlattice.chronicle.generated.UploadLimits
@@ -27,7 +27,7 @@ class CollectionAckRejectionTest {
         sourceRandomDeviceId = "device-1", apiKey = "api-key-1", disclosureVersion = "disclosure-1",
         manifestDigest = "a".repeat(64), enabled = true,
     )
-    private val record = PendingCollectionAckRecord.from(server, setOf(CollectionModuleId.BATTERY_TELEMETRY), emptySet(),
+    private val record = PendingCollectionAckRecord.from(server, setOf(AndroidCollectionSource.BATTERY), emptySet(),
         trigger = ConsentTrigger.PARTICIPANT_TOGGLE, acknowledgedAt = OffsetDateTime.parse("2026-10-29T12:00:00Z"))
     private val ackRejectedBody = """{"code":"${CollectionConsentContracts.COLLECTION_ACK_REJECTED_CODE}","message":"refused"}"""
 

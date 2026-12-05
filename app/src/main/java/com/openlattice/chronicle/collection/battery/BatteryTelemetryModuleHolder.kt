@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.battery
 
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.sink.BatterySampleSink
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.gateBatchAccounting
@@ -52,12 +52,12 @@ public object BatteryTelemetryModuleHolder {
         return BatteryTelemetryCollectionModule(
             sink = BatterySampleSink(
                 db.batterySampleDao(),
-                persistenceGuard = ResearchPersistenceGate.guard(appContext, CollectionModuleId.BATTERY_TELEMETRY),
+                persistenceGuard = ResearchPersistenceGate.guard(appContext, AndroidCollectionSource.BATTERY),
             ),
             source = AndroidBatterySampleSource(appContext),
             enrolled = {
                 EnrollmentSettings(appContext).getParticipationStatus() == ParticipationStatus.ENROLLED &&
-                    CollectionGate.collects(appContext, CollectionModuleId.BATTERY_TELEMETRY)
+                    CollectionGate.collects(appContext, AndroidCollectionSource.BATTERY)
             },
             accounting = gateBatchAccounting(appContext, LocalUploadModuleFamily.BATTERY),
             producerVersion = currentAppVersion(),

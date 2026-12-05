@@ -3,8 +3,8 @@ package com.openlattice.chronicle.collection.audio
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.directboot.KeystoreDirectBootRecordCipher
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
@@ -42,28 +42,28 @@ class OpenRegistryUpgradeTest {
 
     @Test fun savedAudioContentAcceptanceIsGatedAndKeptWhileApprovedModulesContinue() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        AuditStores.install(context, true, mapOf(CollectionModuleId.AUDIO_CONTENT to CollectionModuleSetting(enabled = true)))
+        AuditStores.install(context, true, mapOf(AndroidCollectionSource.AUDIO_CONTENT to AndroidSourceSetting(enabled = true)))
         val db = ChronicleDb.getInstance(context)
-        val approvedState = db.collectionModuleStateDao().get(CollectionModuleId.USAGE_EVENTS.id)
+        val approvedState = db.collectionModuleStateDao().get(AndroidCollectionSource.USAGE_EVENTS.id)
         db.queueEntryData().insertEntry(QueueEntry(1, 1, byteArrayOf(1)))
         val row = AudioContentSampleEntry("saved-media", "2026-10-01T00:00:00Z", "UTC", "com.example.player",
             "title", "artist", "album", null, null)
         db.audioContentSampleDao().insertAll(listOf(row))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(context)
-        assertFalse(CollectionLoopStore.of(context).collects(CollectionModuleId.AUDIO_CONTENT))
-        assertFalse(ResearchPersistenceGate.captureObservation(context, CollectionModuleId.AUDIO_CONTENT).persist {
+        assertFalse(CollectionLoopStore.of(context).collects(AndroidCollectionSource.AUDIO_CONTENT))
+        assertFalse(ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.AUDIO_CONTENT).persist {
             db.audioContentSampleDao().insertAll(listOf(row.copy(id = "late-media")))
         })
         assertEquals(1, db.audioContentSampleDao().count())
         assertFalse(DistributionUploadPolicy.allows(UploadQueueTable.AUDIO_CONTENT))
         assertEquals("an excluded queue is never acknowledged as uploaded", 1, db.audioContentSampleDao().count())
         assertEquals("an app update erases nothing", approvedState,
-            db.collectionModuleStateDao().get(CollectionModuleId.USAGE_EVENTS.id))
+            db.collectionModuleStateDao().get(AndroidCollectionSource.USAGE_EVENTS.id))
         assertEquals("approved queue kept", 1, db.queueEntryData().getSize())
 
         ResearchPersistenceGate.initialize(context)
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.USAGE_EVENTS))
-        assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.AUDIO_CONTENT))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.USAGE_EVENTS))
+        assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.AUDIO_CONTENT))
     }
 }

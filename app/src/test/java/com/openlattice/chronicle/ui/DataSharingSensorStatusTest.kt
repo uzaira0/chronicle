@@ -3,7 +3,7 @@ package com.openlattice.chronicle.ui
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import org.junit.Assert.assertEquals
@@ -35,7 +35,7 @@ public class DataSharingSensorStatusTest {
     @Test
     public fun acceptedRequiredAvailableSensorIsCollecting() {
         val state = CollectionModuleState(
-            moduleId = CollectionModuleId.SENSOR_ACCELEROMETER,
+            moduleId = AndroidCollectionSource.SENSOR_ACCELEROMETER,
             serverEnabled = true,
             decision = ParticipantDecision.ACCEPTED,
             decidedAtEpochMillis = 1L,

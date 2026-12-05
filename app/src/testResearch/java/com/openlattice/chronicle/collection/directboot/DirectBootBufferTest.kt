@@ -7,9 +7,8 @@ import android.content.Intent
 import android.os.UserManager
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.SettingsApplicationOutcome
@@ -33,10 +32,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 /** Locked-boot collection: snapshot-gated start, one encrypted file, consent-gated drain at unlock. */
 class DirectBootBufferTest : ResearchErasureTestFixture() {
-    private val module = CollectionModuleId.SENSOR_ACCELEROMETER
+    private val module = AndroidCollectionSource.SENSOR_ACCELEROMETER
 
     private fun sample(id: String, type: AndroidSensorType = AndroidSensorType.accelerometer) = SensorSampleEntry(id, type.name,
         "2026-07-15T18:18:09.282Z", "UTC", 0.1f, -9.8f, 0.02f, null, 3)
@@ -79,10 +79,10 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
     }
 
     @Test fun configuredSensorsKeepTheStudyRequestedSetBeforeHardwareFiltering() {
-        val requested = AndroidDataCollectionSetting(modules = mapOf(
-            module to CollectionModuleSetting(enabled = true),
-            CollectionModuleId.SENSOR_GYROSCOPE to
-                CollectionModuleSetting(enabled = true)))
+        val requested = androidSettings(sources = mapOf(
+            module to AndroidSourceSetting(enabled = true),
+            AndroidCollectionSource.SENSOR_GYROSCOPE to
+                AndroidSourceSetting(enabled = true)))
         assertEquals(SettingsApplicationOutcome.APPLIED, onPersistenceWorker {
             coordinator.applyFetchedSettings(owner, fence.settingsGeneration(), requested)
         })

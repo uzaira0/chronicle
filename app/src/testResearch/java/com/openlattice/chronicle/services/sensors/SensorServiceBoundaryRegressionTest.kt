@@ -16,8 +16,8 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
@@ -263,7 +263,7 @@ class SensorServiceBoundaryRegressionTest {
     @Test fun laterPromotionRefusalStopsCollectorsAndReceiversWithoutLateSamples() {
         onPersistenceWorker {
             AuditStores.enroll(context, db, prefs,
-                mapOf(CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = true)))
+                mapOf(AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true)))
             ResearchPersistenceGate.resetAfterLocalStoreRecovery()
             ResearchPersistenceGate.initialize(context, ResearchPersistenceBarrier(lock))
         }

@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.capability
 
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -19,15 +19,15 @@ class DistributionModulePolicyContractTest {
     fun openBuildOmitsInteractionNotificationAndAudioCollectors() {
         if (DistributionChannel.current() != DistributionChannel.OPEN) return
         listOf(
-            CollectionModuleId.INTERACTION_EVENTS,
-            CollectionModuleId.NOTIFICATION_ACTIVITY,
-            CollectionModuleId.AUDIO_ACTIVITY,
-            CollectionModuleId.AUDIO_CONTENT,
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY,
+            AndroidCollectionSource.AUDIO_ACTIVITY,
+            AndroidCollectionSource.AUDIO_CONTENT,
         ).forEach { moduleId ->
             assertFalse(DistributionModulePolicy.supports(DistributionChannel.OPEN, moduleId))
             assertTrue(DistributionModulePolicy.supports(DistributionChannel.RESEARCH, moduleId))
         }
-        assertTrue(DistributionModulePolicy.supports(DistributionChannel.OPEN, CollectionModuleId.SENSOR_ACCELEROMETER))
+        assertTrue(DistributionModulePolicy.supports(DistributionChannel.OPEN, AndroidCollectionSource.SENSOR_ACCELEROMETER))
     }
 
     @Test
@@ -47,7 +47,7 @@ class DistributionModulePolicyContractTest {
 
     @Test
     fun unrestrictedModulesAreSupportedOnResearchRegardlessOfTheFlag() {
-        val unrestricted = CollectionModuleId.entries.filter {
+        val unrestricted = AndroidCollectionSource.entries.filter {
             it.active && it !in DistributionModulePolicy.restrictedResearchModules
         }
         val distribution = DistributionChannel.RESEARCH

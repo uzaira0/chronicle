@@ -19,11 +19,10 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.studyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.InteractionPolicy
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.directboot.KeystoreDirectBootRecordCipher
 import com.openlattice.chronicle.collection.interaction.InteractionCollectionService
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
@@ -110,7 +109,7 @@ abstract class ResearchErasureTestFixture {
         EnrollmentTestStores.db = db
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant-A", sourceRandomDeviceId = "device"))
-        CollectionModuleId.values().filter { it.active }.forEach { consent(it, ParticipantDecision.ACCEPTED) }
+        AndroidCollectionSource.values().filter { it.active }.forEach { consent(it, ParticipantDecision.ACCEPTED) }
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         assertTrue(StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES))
     }
@@ -127,15 +126,15 @@ abstract class ResearchErasureTestFixture {
 
     /** Sensor availability is not consent-gated; the enrollment's study settings switch it. */
     protected fun enrollWithSensorAvailability(enabled: Boolean,
-                                               modules: Map<CollectionModuleId, CollectionModuleSetting> = emptyMap()): UploadServerEntity {
+                                               modules: Map<AndroidCollectionSource, AndroidSourceSetting> = emptyMap()): UploadServerEntity {
         // Production never stores a decision row for it; drop the one setUp() seeds for every module.
         db.openHelper.writableDatabase.execSQL("DELETE FROM collection_module_state WHERE moduleId = ?",
-            arrayOf(CollectionModuleId.SENSOR_AVAILABILITY.id))
+            arrayOf(AndroidCollectionSource.SENSOR_AVAILABILITY.id))
         val preview = ChronicleJson.moshi
             .adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(javaClass.getResource("/enrollment-preview.json")!!.readText())!!
-        val settings = preview.manifest.collectionSettings.let { it.copy(modules = it.modules + modules +
-            (CollectionModuleId.SENSOR_AVAILABILITY to CollectionModuleSetting(enabled = enabled))) }
+        val settings = preview.manifest.collectionSettings.let { it.copy(sources = it.sources + modules +
+            (AndroidCollectionSource.SENSOR_AVAILABILITY to AndroidSourceSetting(enabled = enabled))) }
         val manifest = preview.manifest.copy(studyId = UUID.fromString(owner.studyId),
             participantId = owner.participantId, serverOrigin = owner.url, collectionSettings = settings,
             settingsVersion = settings.settingsVersion)
@@ -145,7 +144,7 @@ abstract class ResearchErasureTestFixture {
             .also { db.uploadServerDao().update(it); onPersistenceWorker { ResearchPersistenceGate.initialize(context) } }
     }
 
-    protected fun consent(module: CollectionModuleId, decision: ParticipantDecision, enabled: Boolean = true) {
+    protected fun consent(module: AndroidCollectionSource, decision: ParticipantDecision, enabled: Boolean = true) {
         ResearchPersistenceGate.captureObservation(context, module)
         stopOnPersistenceWorker {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
@@ -153,11 +152,11 @@ abstract class ResearchErasureTestFixture {
         }
     }
 
-    protected fun decide(module: CollectionModuleId, accepted: Boolean, context: Context = this.context) =
+    protected fun decide(module: AndroidCollectionSource, accepted: Boolean, context: Context = this.context) =
         onPersistenceWorker { decideOnWorker(module, accepted, context) }
 
     /** Caller already runs on the persistence worker, including nested stop actions. */
-    protected fun decideOnWorker(module: CollectionModuleId, accepted: Boolean, context: Context = this.context) {
+    protected fun decideOnWorker(module: AndroidCollectionSource, accepted: Boolean, context: Context = this.context) {
         withStudyApi { method -> check(method == "reportCollectionAck"); OK() }.use {
             CollectionLoopCoordinator(context).applyDecisions(
                 if (accepted) setOf(module) else emptySet(),
@@ -165,7 +164,7 @@ abstract class ResearchErasureTestFixture {
         }
     }
 
-    protected fun eraseAndReaccept(module: CollectionModuleId) { decide(module, false); decide(module, true) }
+    protected fun eraseAndReaccept(module: AndroidCollectionSource) { decide(module, false); decide(module, true) }
 
     protected fun event(at: Long = System.currentTimeMillis()) = ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
         appPackageName = "example.app", interactionType = "Activity Resumed",
@@ -212,8 +211,8 @@ abstract class ResearchErasureTestFixture {
                             gateway, settings,
         SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)),
         scheduler,
-        collectionGate = { ResearchPersistenceGate.collectsNow(context, SensorCollectionModules.moduleFor(it)) },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(context, SensorCollectionModules.moduleFor(it)) },
+        collectionGate = { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(it)) },
+        observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
         sampleLease = { ResearchPersistenceGate.withReadLease(it) }, retainOnStop = retain)
 
     @Suppress("DEPRECATION")
@@ -243,8 +242,8 @@ abstract class ResearchErasureTestFixture {
                     // The real callback captures its origin before this write lease retires it.
                     service.onAccessibilityEvent(scroll(100, 10))
                     if (erase) {
-                        decideOnWorker(CollectionModuleId.INTERACTION_EVENTS, false)
-                        decideOnWorker(CollectionModuleId.INTERACTION_EVENTS, true)
+                        decideOnWorker(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, false)
+                        decideOnWorker(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, true)
                     }
                     else assertTrue(policy.save(study, 1, true, InteractionPolicy.DEFAULT))
                 }

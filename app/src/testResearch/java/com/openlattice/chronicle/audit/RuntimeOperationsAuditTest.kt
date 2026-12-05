@@ -13,8 +13,8 @@ import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.gms.common.internal.safeparcel.SafeParcelableSerializer
 import com.google.android.gms.location.SleepSegmentEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.activity.SleepActivityReceiver
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -80,7 +80,7 @@ class RuntimeOperationsAuditTest {
     }
     @Test fun lifecycleAndSleepDatabaseWriteFailuresAreOwnerScopedAndCountedOnce() {
         val intent = onPersistenceWorker {
-        AuditStores.install(context,true, mapOf(CollectionModuleId.SLEEP to CollectionModuleSetting(enabled=true)))
+        AuditStores.install(context,true, mapOf(AndroidCollectionSource.SLEEP_SEGMENTS to AndroidSourceSetting(enabled=true)))
         init()
         ShadowLog.clear()
         val db = ChronicleDb.getInstance(context)
@@ -97,8 +97,8 @@ class RuntimeOperationsAuditTest {
         )
         val event = SleepSegmentEvent(System.currentTimeMillis()-1000,System.currentTimeMillis(),0,0,0)
         val intent = Intent(SleepActivityReceiver.ACTION_SLEEP_ACTIVITY).setPackage(context.packageName)
-            .putExtra("registration_module",CollectionModuleId.SLEEP.id)
-            .putExtra("registration_scope", ResearchPersistenceGate.observationScope(context,CollectionModuleId.SLEEP)!!.key)
+            .putExtra("registration_module",AndroidCollectionSource.SLEEP_SEGMENTS.id)
+            .putExtra("registration_scope", ResearchPersistenceGate.observationScope(context,AndroidCollectionSource.SLEEP_SEGMENTS)!!.key)
         SafeParcelableSerializer.serializeIterableToIntentExtra(
             listOf(event), intent, "com.google.android.location.internal.EXTRA_SLEEP_SEGMENT_RESULT")
         intent

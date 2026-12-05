@@ -9,7 +9,7 @@ import android.view.accessibility.AccessibilityManager
 import com.openlattice.chronicle.utils.DeviceSettingsNavigator
 
 /**
- * Onboarding primitive for the `interaction_events` module (`docs/SENSING-EXPANSION-DESIGN.md`
+ * Onboarding primitive for the `android_accessibility_interaction` module (`docs/SENSING-EXPANSION-DESIGN.md`
  * §6, §10): the participant must enable [InteractionCollectionService] in system Accessibility
  * settings — Android does not let an app grant itself an accessibility service.
  *
@@ -19,7 +19,7 @@ import com.openlattice.chronicle.utils.DeviceSettingsNavigator
  *  - [openAccessibilitySettings] — deep-link the participant to the system settings screen.
  *
  * NOTE (follow-up): the Data Sharing tab should surface a "Enable in Settings" affordance for
- * interaction_events using these, and re-check [isServiceEnabled] on resume. Wiring that into
+ * android_accessibility_interaction using these, and re-check [isServiceEnabled] on resume. Wiring that into
  * the fragment + verifying the flow is part of the module's on-device QA.
  */
 object InteractionAccessibilityOnboarding {

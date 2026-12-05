@@ -1,13 +1,15 @@
 package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.android.AndroidSensorSetting
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSection
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.CollectionSettings
+import com.openlattice.chronicle.collection.IosCollectionSection
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.InteractionPolicy
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.settings.ResolutionSource
 import com.openlattice.chronicle.collection.settings.ResolvedModuleSetting
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -16,6 +18,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.openlattice.chronicle.collection.withConsentEpochs
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
+import com.openlattice.chronicle.collection.settings.effectiveSources
 
 /**
  * Exhaustive tests for the pure collection-loop transition engine (collection loop
@@ -25,7 +29,7 @@ import com.openlattice.chronicle.collection.withConsentEpochs
  */
 class CollectionStateMachineTest {
 
-    private val moduleId = CollectionModuleId.BATTERY_TELEMETRY
+    private val moduleId = AndroidCollectionSource.BATTERY
 
     @Test fun sharedConsentContract() {
         ConsentContractCase.all().forEach { row ->
@@ -42,7 +46,7 @@ class CollectionStateMachineTest {
         decision: ParticipantDecision,
         required: Boolean = false,
         version: Int = 1,
-        id: CollectionModuleId = moduleId,
+        id: AndroidCollectionSource = moduleId,
     ) = CollectionModuleState(
         moduleId = id,
         serverEnabled = serverEnabled,
@@ -55,11 +59,11 @@ class CollectionStateMachineTest {
     private fun resolved(
         enabled: Boolean,
         required: Boolean = false,
-        id: CollectionModuleId = moduleId,
-    ): Map<CollectionModuleId, ResolvedModuleSetting> = mapOf(
+        id: AndroidCollectionSource = moduleId,
+    ): Map<AndroidCollectionSource, ResolvedModuleSetting> = mapOf(
         id to ResolvedModuleSetting(
             moduleId = id,
-            setting = CollectionModuleSetting(enabled = enabled, required = required),
+            setting = AndroidSourceSetting(enabled = enabled, required = required),
             source = ResolutionSource.GENERALIZED,
             valid = true,
         ),
@@ -194,7 +198,7 @@ class CollectionStateMachineTest {
     }
 
     @Test fun testAcceptedOptionalPolicyEditsKeepTheDecision() {
-        val priorSetting = CollectionModuleSetting(enabled = true, required = false)
+        val priorSetting = AndroidSourceSetting(enabled = true, required = false)
         val changedSettings = listOf(
             priorSetting.copy(collectionCadence = CollectionCadence(intervalSeconds = 60)),
             priorSetting.copy(sensorPolicy = AndroidSensorSetting(samplingRateHz = 10)),
@@ -211,7 +215,7 @@ class CollectionStateMachineTest {
     }
 
     @Test fun testAcceptedRequiredPolicyEditKeepsTheDecisionWithoutMandatoryConsent() {
-        val priorSetting = CollectionModuleSetting(enabled = true, required = true)
+        val priorSetting = AndroidSourceSetting(enabled = true, required = true)
         val prev = state(serverEnabled = true, decision = ParticipantDecision.ACCEPTED, required = true)
 
         val transition = reconcileSetting(prev, priorSetting.copy(collectionCadence = CollectionCadence(intervalSeconds = 1_800)))
@@ -224,7 +228,7 @@ class CollectionStateMachineTest {
     @Test fun testADisableThenReenableEpochVoidsTheAcceptance() {
         val prev = state(serverEnabled = true, decision = ParticipantDecision.ACCEPTED, version = 1)
 
-        val transition = reconcileSetting(prev, CollectionModuleSetting(enabled = true, consentEpoch = 2))
+        val transition = reconcileSetting(prev, AndroidSourceSetting(enabled = true, consentEpoch = 2))
 
         assertEquals(ModuleTransitionType.NEEDS_DECISION, transition.type)
         assertFalse(transition.newState.collectsWhenEnrolled)
@@ -232,8 +236,8 @@ class CollectionStateMachineTest {
 
     private fun reconcileSetting(
         prev: CollectionModuleState,
-        setting: CollectionModuleSetting,
-        id: CollectionModuleId = moduleId,
+        setting: AndroidSourceSetting,
+        id: AndroidCollectionSource = moduleId,
     ) = CollectionStateMachine.reconcile(
         previous = mapOf(id to prev),
         resolved = mapOf(id to ResolvedModuleSetting(id, setting, ResolutionSource.GENERALIZED, valid = true)),
@@ -241,8 +245,8 @@ class CollectionStateMachineTest {
     ).single()
 
     @Test fun testHealthConnectRecordScopeEditKeepsTheDecision() {
-        val healthConnect = CollectionModuleId.HEALTH_CONNECT
-        val expandedSetting = CollectionModuleSetting(
+        val healthConnect = AndroidCollectionSource.HEALTH_CONNECT
+        val expandedSetting = AndroidSourceSetting(
             enabled = true,
             healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS, HealthConnectRecordType.HEART_RATE),
         )
@@ -255,7 +259,7 @@ class CollectionStateMachineTest {
     }
 
     @Test fun testAcceptedOptionalStaysActiveWhenOnlySettingsVersionChanges() {
-        val setting = CollectionModuleSetting(enabled = true, required = false)
+        val setting = AndroidSourceSetting(enabled = true, required = false)
         val prev = state(
             serverEnabled = true,
             decision = ParticipantDecision.ACCEPTED,
@@ -357,24 +361,25 @@ class CollectionStateMachineTest {
 
     @Test fun testAcceptActivatesAwaitingAndDeclinedModules() {
         val states = mapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to state(true, ParticipantDecision.UNDECIDED, id = CollectionModuleId.BATTERY_TELEMETRY),
-            CollectionModuleId.USAGE_EVENTS to state(true, ParticipantDecision.DECLINED, id = CollectionModuleId.USAGE_EVENTS),
-            CollectionModuleId.SENSOR_ACCELEROMETER to state(false, ParticipantDecision.UNDECIDED, id = CollectionModuleId.SENSOR_ACCELEROMETER),
+            AndroidCollectionSource.BATTERY to state(true, ParticipantDecision.UNDECIDED, id = AndroidCollectionSource.BATTERY),
+            AndroidCollectionSource.USAGE_EVENTS to state(true, ParticipantDecision.DECLINED, id = AndroidCollectionSource.USAGE_EVENTS),
+            AndroidCollectionSource.SENSOR_ACCELEROMETER to
+                state(false, ParticipantDecision.UNDECIDED, id = AndroidCollectionSource.SENSOR_ACCELEROMETER),
         )
         val result = CollectionStateMachine.decide(
             previous = states,
             decisions = mapOf(
-                CollectionModuleId.BATTERY_TELEMETRY to ParticipantDecision.ACCEPTED,
-                CollectionModuleId.USAGE_EVENTS to ParticipantDecision.ACCEPTED,
-                CollectionModuleId.SENSOR_ACCELEROMETER to ParticipantDecision.ACCEPTED,
+                AndroidCollectionSource.BATTERY to ParticipantDecision.ACCEPTED,
+                AndroidCollectionSource.USAGE_EVENTS to ParticipantDecision.ACCEPTED,
+                AndroidCollectionSource.SENSOR_ACCELEROMETER to ParticipantDecision.ACCEPTED,
             ),
             nowEpochMillis = 555L,
         )
         // The two server-enabled modules activate; the INACTIVE one cannot be decided into existence.
-        assertEquals(setOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.USAGE_EVENTS), result.activated)
-        assertEquals(555L, result.newStates.getValue(CollectionModuleId.BATTERY_TELEMETRY).decidedAtEpochMillis)
-        assertEquals(CollectionModulePhase.ACTIVE, result.newStates.getValue(CollectionModuleId.USAGE_EVENTS).phase)
-        assertEquals(CollectionModulePhase.INACTIVE, result.newStates.getValue(CollectionModuleId.SENSOR_ACCELEROMETER).phase)
+        assertEquals(setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.USAGE_EVENTS), result.activated)
+        assertEquals(555L, result.newStates.getValue(AndroidCollectionSource.BATTERY).decidedAtEpochMillis)
+        assertEquals(CollectionModulePhase.ACTIVE, result.newStates.getValue(AndroidCollectionSource.USAGE_EVENTS).phase)
+        assertEquals(CollectionModulePhase.INACTIVE, result.newStates.getValue(AndroidCollectionSource.SENSOR_ACCELEROMETER).phase)
     }
 
     @Test fun testDeclineDeactivatesOptionalActiveModule() {
@@ -407,22 +412,22 @@ class CollectionStateMachineTest {
 
     @Test fun testReconcileCoversAllResolvedModules() {
         val resolvedAll = mapOf(
-            CollectionModuleId.BATTERY_TELEMETRY to ResolvedModuleSetting(
-                CollectionModuleId.BATTERY_TELEMETRY,
-                CollectionModuleSetting(enabled = true),
+            AndroidCollectionSource.BATTERY to ResolvedModuleSetting(
+                AndroidCollectionSource.BATTERY,
+                AndroidSourceSetting(enabled = true),
                 ResolutionSource.SAFE_DEFAULT,
                 true,
             ),
-            CollectionModuleId.SENSOR_ACCELEROMETER to ResolvedModuleSetting(
-                CollectionModuleId.SENSOR_ACCELEROMETER,
-                CollectionModuleSetting(enabled = false),
+            AndroidCollectionSource.SENSOR_ACCELEROMETER to ResolvedModuleSetting(
+                AndroidCollectionSource.SENSOR_ACCELEROMETER,
+                AndroidSourceSetting(enabled = false),
                 ResolutionSource.SAFE_DEFAULT,
                 true,
             ),
         )
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolvedAll, settingVersion = 1)
         assertEquals(2, transitions.size)
-        assertEquals(setOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.SENSOR_ACCELEROMETER), transitions.map { it.moduleId }.toSet())
+        assertEquals(setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.SENSOR_ACCELEROMETER), transitions.map { it.moduleId }.toSet())
     }
 
     @Test fun testReconcileExcludesNonAckGatedOperationalModules() {
@@ -430,15 +435,15 @@ class CollectionStateMachineTest {
         // collection is NOT CollectionGate-gated, so they must never enter the consent
         // lifecycle — otherwise a consent screen would list modules the decision does not gate.
         val nonGated = setOf(
-            CollectionModuleId.UPLOAD_TELEMETRY,
-            CollectionModuleId.SENSOR_AVAILABILITY,
-            CollectionModuleId.QUESTIONNAIRE,
+            AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+            AndroidCollectionSource.SENSOR_AVAILABILITY,
+            AndroidCollectionSource.QUESTIONNAIRE,
         )
-        val resolvedAll = (nonGated + CollectionModuleId.USAGE_EVENTS).associateWith {
-            ResolvedModuleSetting(it, CollectionModuleSetting(enabled = true), ResolutionSource.SAFE_DEFAULT, true)
+        val resolvedAll = (nonGated + AndroidCollectionSource.USAGE_EVENTS).associateWith {
+            ResolvedModuleSetting(it, AndroidSourceSetting(enabled = true), ResolutionSource.SAFE_DEFAULT, true)
         }
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolvedAll, settingVersion = 1)
-        assertEquals(listOf(CollectionModuleId.USAGE_EVENTS), transitions.map { it.moduleId })
+        assertEquals(listOf(AndroidCollectionSource.USAGE_EVENTS), transitions.map { it.moduleId })
         assertTrue(transitions.none { it.moduleId in nonGated })
         // The set is exactly the CollectionGate.collects(...) call sites — guards drift. Each
         // per-sensor module is gated individually (per-sensor consent redesign).
@@ -446,45 +451,49 @@ class CollectionStateMachineTest {
         // narrow an accepted study policy, but cannot enable collection the participant declined.
         assertEquals(
             setOf(
-                CollectionModuleId.USAGE_EVENTS,
-                CollectionModuleId.DEVICE_LIFECYCLE,
-                CollectionModuleId.USER_IDENTIFICATION,
-                CollectionModuleId.BATTERY_TELEMETRY,
-                CollectionModuleId.INTERACTION_EVENTS,
-                CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-                CollectionModuleId.AUDIO_ACTIVITY,
-                CollectionModuleId.AUDIO_CONTENT,
-                CollectionModuleId.NOTIFICATION_ACTIVITY,
-                CollectionModuleId.SLEEP,
-                CollectionModuleId.ACTIVITY_RECOGNITION,
-                CollectionModuleId.HEALTH_CONNECT,
-                CollectionModuleId.CONNECTIVITY_STATE,
-                CollectionModuleId.APP_NETWORK_USAGE,
-                CollectionModuleId.DEVICE_SETTINGS,
-            ) + SensorCollectionModules.sensorModuleIds,
+                AndroidCollectionSource.USAGE_EVENTS,
+                AndroidCollectionSource.DEVICE_LIFECYCLE,
+                AndroidCollectionSource.USER_IDENTIFICATION,
+                AndroidCollectionSource.BATTERY,
+                AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+                AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+                AndroidCollectionSource.AUDIO_ACTIVITY,
+                AndroidCollectionSource.AUDIO_CONTENT,
+                AndroidCollectionSource.NOTIFICATION_ACTIVITY,
+                AndroidCollectionSource.SLEEP_SEGMENTS,
+                AndroidCollectionSource.ACTIVITY_RECOGNITION,
+                AndroidCollectionSource.HEALTH_CONNECT,
+                AndroidCollectionSource.CONNECTIVITY,
+                AndroidCollectionSource.APP_NETWORK_USAGE,
+                AndroidCollectionSource.DEVICE_SETTINGS,
+            ) + SENSOR_SOURCES,
             CollectionStateMachine.ACK_GATED_MODULES,
         )
-        assertTrue(CollectionModuleId.USER_IDENTIFICATION in CollectionStateMachine.ACK_GATED_MODULES)
+        assertTrue(AndroidCollectionSource.USER_IDENTIFICATION in CollectionStateMachine.ACK_GATED_MODULES)
     }
 }
 
-/** One row of the shared chronicle-models consent fixture, also run by the models owner and the server. */
+/**
+ * One row of the shared chronicle-models consent fixture, also run by the models owner and the server. Each revision is
+ * a whole study setting as the server stores it; the phone reads only its android projection, with the consent epochs
+ * the server computes across the revisions.
+ */
 internal data class ConsentContractCase(
     val name: String,
     val decision: ParticipantDecision,
-    val revisions: List<AndroidDataCollectionSetting>,
+    val revisions: List<Map<String, Any?>>,
     val survives: Boolean,
     val halted: Boolean,
 ) {
-    private val moduleId get() = CollectionModuleId.BATTERY_TELEMETRY
+    private val moduleId get() = AndroidCollectionSource.BATTERY
 
     /** The phone holds [decision] at the first revision, then reconciles the last one with its server epochs. */
     fun reconcile(): ModuleTransition {
-        val initial = revisions.first().effectiveModules().getValue(moduleId)
-        val adapter = ChronicleJson.moshi
-            .adapter(AndroidDataCollectionSetting::class.java)
-        val latest = checkNotNull(adapter.fromJson(adapter.toJson(revisions.last().withConsentEpochs(revisions))))
-            .effectiveModules().getValue(moduleId)
+        val settings = revisions.map(::studySettings)
+        val initial = settings.first().androidProjection().effectiveSources().getValue(moduleId)
+        val adapter = ChronicleJson.moshi.adapter(AndroidCollectionSettings::class.java)
+        val served = settings.last().withConsentEpochs(settings).androidProjection()
+        val latest = checkNotNull(adapter.fromJson(adapter.toJson(served))).effectiveSources().getValue(moduleId)
         val previous = CollectionModuleState(
             moduleId = moduleId,
             serverEnabled = initial.enabled,
@@ -494,7 +503,7 @@ internal data class ConsentContractCase(
             appliedVersion = 1,
         )
         return CollectionStateMachine.reconcile(mapOf(moduleId to previous), mapOf(moduleId to
-            ResolvedModuleSetting(moduleId, latest, ResolutionSource.GENERALIZED, true)), revisions.last().settingsVersion).single()
+            ResolvedModuleSetting(moduleId, latest, ResolutionSource.GENERALIZED, true)), served.settingsVersion).single()
     }
 
     companion object {
@@ -504,6 +513,17 @@ internal data class ConsentContractCase(
             val type = com.squareup.moshi.Types.newParameterizedType(List::class.java, ConsentContractCase::class.java)
             return checkNotNull(ChronicleJson.moshi
                 .adapter<List<ConsentContractCase>>(type).fromJson(fixture.readText()))
+        }
+
+        /** A stored study setting, read through the phone's own android projection reader. */
+        private fun studySettings(raw: Map<String, Any?>): CollectionSettings {
+            val android = checkNotNull(raw["android"] as? Map<*, *>) { "revision without an android section" }
+            val projection = checkNotNull(ChronicleJson.moshi.adapter(AndroidCollectionSettings::class.java).fromJsonValue(
+                mapOf("platform" to "android", "version" to raw["version"], "settingsVersion" to raw["settingsVersion"],
+                    "sources" to android["sources"]),
+            ))
+            return CollectionSettings(AndroidCollectionSection(projection.sources), IosCollectionSection(),
+                projection.version, projection.settingsVersion)
         }
     }
 }

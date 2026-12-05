@@ -4,7 +4,7 @@ import android.content.Intent
 import android.widget.Button
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import org.junit.Assert.assertEquals
@@ -21,7 +21,7 @@ class UserIdentificationDecisionTest {
         AppTestState.resetPrefs()
         AppTestState.clearMutableTables()
         AppTestState.enrollActiveStudy(
-            enabledModules = setOf(CollectionModuleId.USER_IDENTIFICATION),
+            enabledModules = setOf(AndroidCollectionSource.USER_IDENTIFICATION),
             userIdentificationEnabled = true,
         )
     }

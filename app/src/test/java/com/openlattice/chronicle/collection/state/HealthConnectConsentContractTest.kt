@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.ui.healthConnectReconsentMessage
 import org.junit.Assert.assertEquals
@@ -26,7 +26,7 @@ class HealthConnectConsentContractTest {
     fun consentCopyListsOnlyTheStudyApprovedRecordTypesInCanonicalOrder() {
         val template = CollectionConsentCopy.consentTemplate(
             context = context,
-            moduleId = CollectionModuleId.HEALTH_CONNECT,
+            moduleId = AndroidCollectionSource.HEALTH_CONNECT,
             healthConnectRecordTypes = linkedSetOf(
                 HealthConnectRecordType.SLEEP,
                 HealthConnectRecordType.STEPS,
@@ -58,7 +58,7 @@ class HealthConnectConsentContractTest {
     fun enabledHealthConnectStepRefusesAnEmptyApprovedScope() {
         assertThrows(IllegalArgumentException::class.java) {
             ConsentPlan(
-                required = listOf(CollectionModuleId.HEALTH_CONNECT),
+                required = listOf(AndroidCollectionSource.HEALTH_CONNECT),
                 optional = emptyList(),
                 healthConnectRecordTypes = emptySet(),
             )
@@ -67,7 +67,7 @@ class HealthConnectConsentContractTest {
             assertThrows(IllegalArgumentException::class.java) {
                 CollectionConsentCopy.consentTemplate(
                     context = context,
-                    moduleId = CollectionModuleId.HEALTH_CONNECT,
+                    moduleId = AndroidCollectionSource.HEALTH_CONNECT,
                     healthConnectRecordTypes = emptySet(),
                 )
             }
@@ -75,7 +75,7 @@ class HealthConnectConsentContractTest {
             assertTrue(
                 CollectionConsentCopy.consentTemplate(
                     context = context,
-                    moduleId = CollectionModuleId.HEALTH_CONNECT,
+                    moduleId = AndroidCollectionSource.HEALTH_CONNECT,
                     healthConnectRecordTypes = emptySet(),
                 ).whatItCollects.isEmpty(),
             )
@@ -91,7 +91,7 @@ class HealthConnectConsentContractTest {
 
         val plan = ConsentPlan(
             required = emptyList(),
-            optional = listOf(CollectionModuleId.HEALTH_CONNECT),
+            optional = listOf(AndroidCollectionSource.HEALTH_CONNECT),
             healthConnectRecordTypes = approved,
         )
 
@@ -104,7 +104,7 @@ class HealthConnectConsentContractTest {
             assertTrue(
                 CollectionConsentCopy.consentTemplate(
                     context = context,
-                    moduleId = CollectionModuleId.HEALTH_CONNECT,
+                    moduleId = AndroidCollectionSource.HEALTH_CONNECT,
                     healthConnectRecordTypes = emptySet(),
                 ).whatItCollects.isEmpty(),
             )

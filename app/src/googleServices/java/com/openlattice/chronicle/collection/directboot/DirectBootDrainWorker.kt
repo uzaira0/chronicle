@@ -6,7 +6,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
@@ -38,7 +38,7 @@ class DirectBootDrainWorker(context: Context, params: WorkerParameters) : LeaseB
             ) { samples ->
                 samples.groupBy { it.sensorType }.all { (name, group) ->
                     val module = AndroidSensorType.entries.firstOrNull { it.name == name }
-                        ?.let(SensorCollectionModules::moduleFor) ?: return@all false
+                        ?.let(AndroidCollectionSource::forSensor) ?: return@all false
                     val floor = ResearchErasureFence(context).floor(module)
                     val store = CollectionLoopStore.of(context)
                     val state = store.loadAll()[module]

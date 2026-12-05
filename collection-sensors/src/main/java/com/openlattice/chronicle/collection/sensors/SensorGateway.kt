@@ -17,7 +17,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.generated.CollectionDefaultValues
 import com.openlattice.chronicle.sensors.SensorTypeMapping
@@ -313,7 +313,7 @@ public class AndroidSensorGateway(
 
     override fun missingPermissions(sensorType: AndroidSensorType): Set<String> {
         if (sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(sensorType)) == null) return emptySet()
-        return ModulePermissions.runtimePermissionsFor(listOf(SensorCollectionModules.moduleFor(sensorType)), Build.VERSION.SDK_INT)
+        return ModulePermissions.runtimePermissionsFor(listOf(AndroidCollectionSource.forSensor(sensorType)), Build.VERSION.SDK_INT)
             .filterTo(linkedSetOf()) { appContext.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     }
 

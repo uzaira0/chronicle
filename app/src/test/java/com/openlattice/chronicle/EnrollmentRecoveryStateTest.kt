@@ -1,6 +1,6 @@
 package com.openlattice.chronicle
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.services.notifications.alarmOperation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -12,23 +12,23 @@ class EnrollmentRecoveryStateTest {
     @Test
     fun processDeathStateUsesCanonicalRoundTrippableModuleIds() {
         val decisions = linkedSetOf(
-            CollectionModuleId.HEALTH_CONNECT,
-            CollectionModuleId.USAGE_EVENTS,
-            CollectionModuleId.SLEEP,
+            AndroidCollectionSource.HEALTH_CONNECT,
+            AndroidCollectionSource.USAGE_EVENTS,
+            AndroidCollectionSource.SLEEP_SEGMENTS,
         )
 
         val encoded = encodePendingEnrollmentModules(decisions)
 
         assertEquals(encoded.lineSequence().sorted().toList(), encoded.lineSequence().toList())
         assertEquals(decisions, decodePendingEnrollmentModules(encoded))
-        assertEquals(emptySet<CollectionModuleId>(), decodePendingEnrollmentModules(""))
+        assertEquals(emptySet<AndroidCollectionSource>(), decodePendingEnrollmentModules(""))
     }
 
     @Test
     fun unavailableHardwareUsesTheSameExactCanonicalReplayEncoding() {
         val unavailable = setOf(
-            CollectionModuleId.SENSOR_GYROSCOPE,
-            CollectionModuleId.SENSOR_LIGHT,
+            AndroidCollectionSource.SENSOR_GYROSCOPE,
+            AndroidCollectionSource.SENSOR_LIGHT,
         )
 
         val encoded = encodePendingEnrollmentModules(unavailable)

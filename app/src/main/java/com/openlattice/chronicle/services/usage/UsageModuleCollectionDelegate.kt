@@ -7,7 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.google.common.base.Stopwatch
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.core.CollectionWindow
 import com.openlattice.chronicle.collection.core.ObservationScope
@@ -17,6 +17,7 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.collection.usage.DaoUsagePollCheckpointStore
 import com.openlattice.chronicle.collection.usage.SystemUsageEventPoller
+import com.openlattice.chronicle.collection.usage.UsageClockFrame
 import com.openlattice.chronicle.collection.usage.UsageCursorMovedException
 import com.openlattice.chronicle.collection.usage.UsageEventsCollectionModule
 import com.openlattice.chronicle.collection.usage.UsageModulePersistence
@@ -33,6 +34,7 @@ import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
 import com.openlattice.chronicle.telemetry.LocalTelemetry
 import com.openlattice.chronicle.time.ServerClock
+import com.openlattice.chronicle.time.UsageClockFrameTracker
 import com.openlattice.chronicle.storage.labelTimeline
 import java.util.TreeMap
 import java.util.concurrent.TimeUnit
@@ -62,10 +64,10 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
             return true
         }
 
-        // Collection loop closure gate: usage_events collects only when the server has
+        // Collection loop closure gate: android_usage_events collects only when the server has
         // enabled it AND the participant has acknowledged it on-device.
-        if (!CollectionGate.collects(context, CollectionModuleId.USAGE_EVENTS)) {
-            Log.i(TAG, "usage_events not server-enabled/acknowledged yet; skipping collection")
+        if (!CollectionGate.collects(context, AndroidCollectionSource.USAGE_EVENTS)) {
+            Log.i(TAG, "android_usage_events not server-enabled/acknowledged yet; skipping collection")
             return true
         }
 
@@ -79,13 +81,17 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
     }
 
     /** Opens the usage module inside admission's read lease; returns the authorized capture scope. */
-    private fun openUsageModule(elapsedAtPoll: Long): ObservationScope? = ResearchPersistenceGate.withReadLease {
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)
+    private fun openUsageModule(
+        elapsedAtPoll: Long,
+        frameAtPoll: UsageClockFrame,
+        clockFrame: UsageClockFrameTracker,
+    ): ObservationScope? = ResearchPersistenceGate.withReadLease {
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
             ?: return@withReadLease null
         usageEventSink = revisionedUsageSink()
         val checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis,
             elapsedAtPoll, Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
-            ServerClock.of(context).serverTimeBoundsAt(elapsedAtPoll))
+            ServerClock.of(context).serverTimeBoundsAt(elapsedAtPoll), frameAtPoll, clockFrame::observe)
         val initialStart = checkpoints.readOrRememberStart {
             maxOf(scope.floorMillis, UsageEventsChronicleSensor(context).previousPollTimestamp())
         }
@@ -99,11 +105,15 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
 
     private fun collectWindow(): Boolean {
         val w = Stopwatch.createStarted()
+        // Read UsageStats' frame before the poll's clocks: a step after this is caught at commit and read again.
+        val clockFrame = UsageClockFrameTracker.of(context)
+        val frameAtPoll = clockFrame.observe()
         val elapsedAtPoll = SystemClock.elapsedRealtime()
         val currentPollTimestamp = System.currentTimeMillis()
-        val scope = openUsageModule(elapsedAtPoll)?.takeIf { currentPollTimestamp > it.floorMillis } ?: return true
+        val scope = openUsageModule(elapsedAtPoll, frameAtPoll, clockFrame)
+            ?.takeIf { currentPollTimestamp > it.floorMillis } ?: return true
         // Participant labels are an optional field authorized by USER_IDENTIFICATION, not an
-        // implicit part of usage_events: the sink keeps a label only on events captured while that
+        // implicit part of android_usage_events: the sink keeps a label only on events captured while that
         // module collected. The participant's local switch still withholds every label.
         val users = if (settings.isUserIdentificationSwitchOn()) userStorageQueue.labelTimeline() else TreeMap()
 

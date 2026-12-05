@@ -4,7 +4,7 @@ import com.openlattice.chronicle.preferences.CURRENT_USER
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import android.content.Context
 import android.content.SharedPreferences
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.STUDY_ID
@@ -51,8 +51,8 @@ public object UserIdentificationModuleHolder {
                             uploadServerDao.getConfiguredServer(),
                             studyId,
                             participantId,
-                            CollectionModuleId.USER_IDENTIFICATION,
-                            collectionLoopStore.loadAll()[CollectionModuleId.USER_IDENTIFICATION],
+                            AndroidCollectionSource.USER_IDENTIFICATION,
+                            collectionLoopStore.loadAll()[AndroidCollectionSource.USER_IDENTIFICATION],
                         )
                     }.getOrDefault(false)
             },

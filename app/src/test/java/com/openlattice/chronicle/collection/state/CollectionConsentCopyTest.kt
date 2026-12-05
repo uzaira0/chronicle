@@ -4,8 +4,8 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.settings.ResolutionSource
@@ -54,7 +54,7 @@ class CollectionConsentCopyTest {
      */
     @Test fun testCuratedParticipantCopyExistsForExactlyTheSupportedModules() {
         val distribution = DistributionChannel.current()
-        (CollectionStateMachine.ACK_GATED_MODULES + CollectionModuleId.AUDIO_CONTENT).forEach { moduleId ->
+        (CollectionStateMachine.ACK_GATED_MODULES + AndroidCollectionSource.AUDIO_CONTENT).forEach { moduleId ->
             val template = CollectionConsentCopy.template(context, moduleId)
             if (DistributionModulePolicy.supports(distribution, moduleId)) {
                 assertTrue("$moduleId needs a label", template.label.isNotBlank())
@@ -71,21 +71,21 @@ class CollectionConsentCopyTest {
     @Test fun testTemplateSynthesizesSafeFallbackForUnmappedModule() {
         // A module with no curated names (questionnaire is outside the pilot); the fallback
         // still produces a usable label + privacy class rather than crashing.
-        val template = CollectionConsentCopy.template(context, CollectionModuleId.QUESTIONNAIRE)
+        val template = CollectionConsentCopy.template(context, AndroidCollectionSource.QUESTIONNAIRE)
         assertTrue(template.label.isNotBlank())
         assertTrue(template.whatItCollects.isEmpty())
     }
 
     @Test fun testConsentPlanOrdersRequiredBeforeOptional() {
         val plan = ConsentPlan(
-            required = listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.DEVICE_LIFECYCLE),
-            optional = listOf(CollectionModuleId.BATTERY_TELEMETRY),
+            required = listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.DEVICE_LIFECYCLE),
+            optional = listOf(AndroidCollectionSource.BATTERY),
         )
         assertEquals(
             listOf(
-                CollectionModuleId.USAGE_EVENTS,
-                CollectionModuleId.DEVICE_LIFECYCLE,
-                CollectionModuleId.BATTERY_TELEMETRY,
+                AndroidCollectionSource.USAGE_EVENTS,
+                AndroidCollectionSource.DEVICE_LIFECYCLE,
+                AndroidCollectionSource.BATTERY,
             ),
             plan.orderedModules,
         )
@@ -111,9 +111,9 @@ class CollectionConsentCopyTest {
         val transitions = CollectionStateMachine.reconcile(
             previous = emptyMap(),
             resolved = mapOf(
-                CollectionModuleId.USAGE_EVENTS to resolved(CollectionModuleId.USAGE_EVENTS, required = true),
-                CollectionModuleId.BATTERY_TELEMETRY to resolved(CollectionModuleId.BATTERY_TELEMETRY, required = false),
-                CollectionModuleId.DEVICE_LIFECYCLE to resolved(CollectionModuleId.DEVICE_LIFECYCLE, required = true),
+                AndroidCollectionSource.USAGE_EVENTS to resolved(AndroidCollectionSource.USAGE_EVENTS, required = true),
+                AndroidCollectionSource.BATTERY to resolved(AndroidCollectionSource.BATTERY, required = false),
+                AndroidCollectionSource.DEVICE_LIFECYCLE to resolved(AndroidCollectionSource.DEVICE_LIFECYCLE, required = true),
             ),
             settingVersion = 7,
         )
@@ -121,20 +121,20 @@ class CollectionConsentCopyTest {
         val plan = ConsentPlan.fromTransitions(transitions)
 
         assertEquals(
-            listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.DEVICE_LIFECYCLE),
+            listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.DEVICE_LIFECYCLE),
             plan.required,
         )
-        assertEquals(listOf(CollectionModuleId.BATTERY_TELEMETRY), plan.optional)
+        assertEquals(listOf(AndroidCollectionSource.BATTERY), plan.optional)
     }
 
     @Test fun testEmptyConsentPlanIsEmpty() {
         assertTrue(ConsentPlan(emptyList(), emptyList()).isEmpty)
     }
 
-    private fun resolved(moduleId: CollectionModuleId, required: Boolean): ResolvedModuleSetting =
+    private fun resolved(moduleId: AndroidCollectionSource, required: Boolean): ResolvedModuleSetting =
         ResolvedModuleSetting(
             moduleId = moduleId,
-            setting = CollectionModuleSetting(enabled = true, required = required),
+            setting = AndroidSourceSetting(enabled = true, required = required),
             source = ResolutionSource.GENERALIZED,
             valid = true,
         )

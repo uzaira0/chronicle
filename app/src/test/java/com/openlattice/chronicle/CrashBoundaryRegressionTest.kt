@@ -20,7 +20,7 @@ import androidx.core.view.descendants
 import androidx.appcompat.app.AppCompatActivity
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -166,7 +166,7 @@ class CrashBoundaryRegressionTest {
 
     @Test fun failedConsentWriteClosesCollectionAndShowsRecovery() {
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
-            moduleId = CollectionModuleId.CONNECTIVITY_STATE.id, serverEnabled = true, decision = "ACCEPTED",
+            moduleId = AndroidCollectionSource.CONNECTIVITY.id, serverEnabled = true, decision = "ACCEPTED",
             decidedAtEpochMillis = 1, requiredApplied = false, appliedVersion = 1)))
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         db.openHelper.writableDatabase.execSQL(
@@ -175,7 +175,7 @@ class CrashBoundaryRegressionTest {
         val fragment = DataSharingFragment()
         host.supportFragmentManager.beginTransaction().add(android.R.id.content, fragment).commitNow()
         val description = context.getString(R.string.ds_module_toggle_cd,
-            CollectionConsentCopy.label(context, CollectionModuleId.CONNECTIVITY_STATE))
+            CollectionConsentCopy.label(context, AndroidCollectionSource.CONNECTIVITY))
         awaitUi { (fragment.requireView() as ViewGroup).descendants.filterIsInstance<MaterialSwitch>()
             .any { it.contentDescription == description && it.isEnabled && it.isChecked } }
         (fragment.requireView() as ViewGroup).descendants.filterIsInstance<MaterialSwitch>()

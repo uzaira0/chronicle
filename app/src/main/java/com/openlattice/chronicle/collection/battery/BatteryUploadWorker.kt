@@ -9,7 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.services.upload.CollectedUploadBody
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
@@ -97,7 +97,7 @@ class BatteryUploadWorkerDelegate(
     private val stopped: () -> Boolean = { false },
 ) {
     fun execute(): Int {
-        if (!DistributionUploadPolicy.allows(CollectionModuleId.BATTERY_TELEMETRY)) return 0
+        if (!DistributionUploadPolicy.allows(AndroidCollectionSource.BATTERY)) return 0
         val destination = exactActiveEnrollmentServerResolution(context, db)
         val server = destination.server
         if (server == null) {

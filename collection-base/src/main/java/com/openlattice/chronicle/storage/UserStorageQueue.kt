@@ -43,7 +43,7 @@ interface UserStorageQueue {
 
     /**
      * Clears the entire user-identification queue. Used by the collection-loop DISCARD_AND_STOP
-     * disposition (design §7) when `user_identification` is disabled mid-study — `userQueue`
+     * disposition (design §7) when `android_user_identification` is disabled mid-study — `userQueue`
      * is a dedicated per-module queue, so this drops only this module's pending data.
      */
     @Query("DELETE FROM userQueue")

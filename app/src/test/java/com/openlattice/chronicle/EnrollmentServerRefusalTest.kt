@@ -27,6 +27,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /**
  * Pilot: a reinstalled app re-enrolled against a server that answered enroll with a permanent 400 (an app/server
@@ -92,7 +93,7 @@ class EnrollmentServerRefusalTest {
         val settings = preview.manifest.collectionSettings
         onPersistenceWorker { reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,
-            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             serverUrl = preview.manifest.serverOrigin,
             enrollmentAccessCode = accessCode,
         )) }

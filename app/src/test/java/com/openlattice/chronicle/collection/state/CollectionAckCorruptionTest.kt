@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.PendingCollectionAckEntity
@@ -32,7 +32,7 @@ class CollectionAckCorruptionTest {
     @Test fun mutationsCannotOverwriteUnreadableAcknowledgments() {
         val db = requireNotNull(EnrollmentTestStores.db)
         val server = db.uploadServerDao().getConfiguredServer()!!
-        val record = PendingCollectionAckRecord.from(server, setOf(CollectionModuleId.USAGE_EVENTS), emptySet(),
+        val record = PendingCollectionAckRecord.from(server, setOf(AndroidCollectionSource.USAGE_EVENTS), emptySet(),
             trigger = ConsentTrigger.PARTICIPANT_TOGGLE, acknowledgedAt = OffsetDateTime.now())
         val queue = CollectionAckRetryQueue.of(context)
         for (corrupt in listOf("{", "null")) {

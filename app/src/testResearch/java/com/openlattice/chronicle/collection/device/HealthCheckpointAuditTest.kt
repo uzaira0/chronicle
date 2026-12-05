@@ -14,7 +14,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.*
 import com.openlattice.chronicle.EnrollmentTestStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -63,7 +63,7 @@ class HealthCheckpointAuditTest {
             studyId = prefs.getString(STUDY_ID, "")!!,
             participantId = "participant", sourceRandomDeviceId = "device", apiKey = "health-test-credential"))
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
-            CollectionModuleId.HEALTH_CONNECT.id, true, "ACCEPTED", 0, false, 1)))
+            AndroidCollectionSource.HEALTH_CONNECT.id, true, "ACCEPTED", 0, false, 1)))
         ResearchPersistenceGate.initialize(context)
     }
     @After fun tearDown() {
@@ -101,7 +101,7 @@ class HealthCheckpointAuditTest {
     @Test fun coldBootKeepsTheHealthCheckpointAndQueriesCurrentRecordsWhenTheClockRecovers() {
         val type = HealthConnectRecordType.STEPS
         HealthConnectScopeStore.of(context).replace(setOf(type))
-        val scope = requireNotNull(ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT))
+        val scope = requireNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT))
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         var wall = System.currentTimeMillis()
         val cursor = wall + TimeUnit.DAYS.toMillis(20)
@@ -198,7 +198,7 @@ class HealthCheckpointAuditTest {
             HealthConnectRecordType.HEART_RATE))
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         val previous = System.currentTimeMillis() - 3_600_000
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         prefs.edit().clear().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         val reader = source()
@@ -233,7 +233,7 @@ class HealthCheckpointAuditTest {
         granted -= ModulePermissions.HEALTH_CONNECT_BACKGROUND_READ
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         val previous = System.currentTimeMillis() - 3_600_000
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         prefs.edit().clear().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         val reader = source()
@@ -260,7 +260,7 @@ class HealthCheckpointAuditTest {
         granted += HealthPermission.getReadPermission(SkinTemperatureRecord::class)
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         val previous = System.currentTimeMillis() - 3_600_000
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         prefs.edit().clear().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         val reader = source()
@@ -278,7 +278,7 @@ class HealthCheckpointAuditTest {
         HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         val previous = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(45)
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         prefs.edit().clear().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         // Robolectric has no Health Connect history enforcement; inject the provider's refusal.
@@ -299,7 +299,7 @@ class HealthCheckpointAuditTest {
         granted += HealthPermission.getReadPermission(HeartRateRecord::class)
         val prefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
         val previous = System.currentTimeMillis() - 3_600_000
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         prefs.edit().clear().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), previous)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         refusedType = HeartRateRecord::class

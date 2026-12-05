@@ -14,8 +14,8 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -78,7 +78,7 @@ class DataSharingRefreshAuditTest {
             assertTrue(toggle.hasFocus())
             onPersistenceWorker {
                 val store = CollectionLoopStore.of(context)
-                store.save(listOf(store.loadAll().getValue(CollectionModuleId.BATTERY_TELEMETRY)
+                store.save(listOf(store.loadAll().getValue(AndroidCollectionSource.BATTERY)
                     .copy(decision = ParticipantDecision.DECLINED)))
             }
             refresh()
@@ -96,7 +96,7 @@ class DataSharingRefreshAuditTest {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker {
             val store = CollectionLoopStore.of(context)
-            store.save(listOf(store.loadAll().getValue(CollectionModuleId.USAGE_EVENTS).copy(decision = ParticipantDecision.DECLINED)))
+            store.save(listOf(store.loadAll().getValue(AndroidCollectionSource.USAGE_EVENTS).copy(decision = ParticipantDecision.DECLINED)))
         }
         val summary = DashboardDataRepository.load(context).collection
         assertEquals(context.getString(R.string.ds_status_paused_required) + "\n" +
@@ -105,14 +105,14 @@ class DataSharingRefreshAuditTest {
     }
 
     private fun pausedLabels(message: Int) {
-        val sensor = CollectionModuleId.SENSOR_ACCELEROMETER
-        AuditStores.install(context, enrolled = true, mapOf(sensor to CollectionModuleSetting(enabled = true)))
+        val sensor = AndroidCollectionSource.SENSOR_ACCELEROMETER
+        AuditStores.install(context, enrolled = true, mapOf(sensor to AndroidSourceSetting(enabled = true)))
         shadowOf(context.getSystemService(SensorManager::class.java))
             .addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())
         onPersistenceWorker {
             val store = CollectionLoopStore.of(context)
             if (message == R.string.ds_status_paused_required) {
-                store.save(listOf(store.loadAll().getValue(CollectionModuleId.USAGE_EVENTS)
+                store.save(listOf(store.loadAll().getValue(AndroidCollectionSource.USAGE_EVENTS)
                     .copy(decision = ParticipantDecision.DECLINED)))
             }
             ResearchPersistenceGate.initialize(context)

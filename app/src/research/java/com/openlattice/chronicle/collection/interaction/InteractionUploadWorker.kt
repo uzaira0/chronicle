@@ -10,7 +10,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.openlattice.chronicle.api.RestrictedChronicleStudyApi
 import com.openlattice.chronicle.collection.AndroidInteractionEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.services.upload.DedicatedUploadBatch
 import com.openlattice.chronicle.services.upload.DedicatedUploadSource
@@ -86,7 +86,7 @@ internal class InteractionUploadWorkerDelegate(
 ) {
 
     fun execute(): Int {
-        if (!DistributionUploadPolicy.allows(CollectionModuleId.INTERACTION_EVENTS)) return 0
+        if (!DistributionUploadPolicy.allows(AndroidCollectionSource.ACCESSIBILITY_INTERACTION)) return 0
         val server = db.uploadServerDao().getEnabledServer() ?: return 0
         val dao = db.interactionSampleDao()
         return DedicatedUploadBatch(context, db, server, DedicatedUploadSource(

@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -15,7 +15,7 @@ class ModuleErasurePlanTest {
     fun discardBatteryClearsBatterySamples() {
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.BATTERY_SAMPLES),
-            planModuleErasure(CollectionModuleId.BATTERY_TELEMETRY),
+            planModuleErasure(AndroidCollectionSource.BATTERY),
         )
     }
 
@@ -24,11 +24,11 @@ class ModuleErasurePlanTest {
     fun discardSensorModuleClearsOnlyItsSensorSamples() {
         assertEquals(
             ModuleErasure.ClearSensor("accelerometer"),
-            planModuleErasure(CollectionModuleId.SENSOR_ACCELEROMETER),
+            planModuleErasure(AndroidCollectionSource.SENSOR_ACCELEROMETER),
         )
         assertEquals(
             ModuleErasure.ClearSensor("light"),
-            planModuleErasure(CollectionModuleId.SENSOR_LIGHT),
+            planModuleErasure(AndroidCollectionSource.SENSOR_LIGHT),
         )
     }
 
@@ -37,7 +37,7 @@ class ModuleErasurePlanTest {
     fun discardUserIdentificationClearsUserQueue() {
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.USER_QUEUE),
-            planModuleErasure(CollectionModuleId.USER_IDENTIFICATION),
+            planModuleErasure(AndroidCollectionSource.USER_IDENTIFICATION),
         )
     }
 
@@ -46,31 +46,31 @@ class ModuleErasurePlanTest {
     fun discardOnSharedQueueModulesClearsTheSharedQueue() {
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
-            planModuleErasure(CollectionModuleId.USAGE_EVENTS),
+            planModuleErasure(AndroidCollectionSource.USAGE_EVENTS),
         )
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
-            planModuleErasure(CollectionModuleId.DEVICE_LIFECYCLE),
+            planModuleErasure(AndroidCollectionSource.DEVICE_LIFECYCLE),
         )
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
-            planModuleErasure(CollectionModuleId.IN_APP_ACTIVITY_CLASS),
+            planModuleErasure(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS),
         )
     }
 
     @Test
     fun everyDedicatedExpansionModuleClearsItsOwnQueue() {
         val expected = mapOf(
-            CollectionModuleId.INTERACTION_EVENTS to ModuleQueue.INTERACTION_SAMPLES,
-            CollectionModuleId.AUDIO_ACTIVITY to ModuleQueue.AUDIO_ACTIVITY_SAMPLES,
-            CollectionModuleId.AUDIO_CONTENT to ModuleQueue.AUDIO_CONTENT_SAMPLES,
-            CollectionModuleId.NOTIFICATION_ACTIVITY to ModuleQueue.NOTIFICATION_ACTIVITY_SAMPLES,
-            CollectionModuleId.SLEEP to ModuleQueue.SLEEP_SAMPLES,
-            CollectionModuleId.ACTIVITY_RECOGNITION to ModuleQueue.ACTIVITY_RECOGNITION_SAMPLES,
-            CollectionModuleId.HEALTH_CONNECT to ModuleQueue.HEALTH_METRIC_SAMPLES,
-            CollectionModuleId.CONNECTIVITY_STATE to ModuleQueue.CONNECTIVITY_STATE_SAMPLES,
-            CollectionModuleId.APP_NETWORK_USAGE to ModuleQueue.APP_NETWORK_USAGE_SAMPLES,
-            CollectionModuleId.DEVICE_SETTINGS to ModuleQueue.DEVICE_SETTINGS_SAMPLES,
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION to ModuleQueue.INTERACTION_SAMPLES,
+            AndroidCollectionSource.AUDIO_ACTIVITY to ModuleQueue.AUDIO_ACTIVITY_SAMPLES,
+            AndroidCollectionSource.AUDIO_CONTENT to ModuleQueue.AUDIO_CONTENT_SAMPLES,
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY to ModuleQueue.NOTIFICATION_ACTIVITY_SAMPLES,
+            AndroidCollectionSource.SLEEP_SEGMENTS to ModuleQueue.SLEEP_SAMPLES,
+            AndroidCollectionSource.ACTIVITY_RECOGNITION to ModuleQueue.ACTIVITY_RECOGNITION_SAMPLES,
+            AndroidCollectionSource.HEALTH_CONNECT to ModuleQueue.HEALTH_METRIC_SAMPLES,
+            AndroidCollectionSource.CONNECTIVITY to ModuleQueue.CONNECTIVITY_STATE_SAMPLES,
+            AndroidCollectionSource.APP_NETWORK_USAGE to ModuleQueue.APP_NETWORK_USAGE_SAMPLES,
+            AndroidCollectionSource.DEVICE_SETTINGS to ModuleQueue.DEVICE_SETTINGS_SAMPLES,
         )
         expected.forEach { (module, queue) ->
             assertEquals(
@@ -102,7 +102,7 @@ class ModuleErasurePlanTest {
     fun discardOnModuleWithoutDedicatedQueueIsNoop() {
         assertEquals(
             ModuleErasure.NoDedicatedQueue,
-            planModuleErasure(CollectionModuleId.UPLOAD_TELEMETRY),
+            planModuleErasure(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
         )
     }
 }

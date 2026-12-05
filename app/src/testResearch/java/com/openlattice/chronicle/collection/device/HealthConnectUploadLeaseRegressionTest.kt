@@ -15,7 +15,7 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import com.openlattice.chronicle.EnrollmentTestStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.sink.HealthMetricSampleSink
@@ -141,7 +141,7 @@ class HealthConnectUploadLeaseRegressionTest {
     @Test fun healthRecordFutureHasDeadlineAndCanBeCancelled() {
         HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
-            CollectionModuleId.HEALTH_CONNECT.id, true, ParticipantDecision.ACCEPTED.name, 1, false, 1)))
+            AndroidCollectionSource.HEALTH_CONNECT.id, true, ParticipantDecision.ACCEPTED.name, 1, false, 1)))
         ResearchPersistenceGate.initialize(context, ResearchPersistenceBarrier(lock))
         val readEntered = CountDownLatch(1)
         val permissions = Proxy.newProxyInstance(androidx.health.connect.client.PermissionController::class.java.classLoader,

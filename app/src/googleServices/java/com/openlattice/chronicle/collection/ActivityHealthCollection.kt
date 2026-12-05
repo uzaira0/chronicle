@@ -9,7 +9,11 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 
 /** Sleep, activity recognition and Health Connect; each flavor's `ActivityHealthCollectors` provides it. */
 internal interface ActivityHealthCollection {
-    fun eraseActivityRegistration(context: Context, module: CollectionModuleId)
+    /**
+     * Removes [module]'s sleep or activity registration. [storedId] names one stored under its pre-source id, which
+     * LocalSourceIdMigration retires.
+     */
+    fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource, storedId: String = module.id)
 
     fun eraseHealthSource(context: Context)
 

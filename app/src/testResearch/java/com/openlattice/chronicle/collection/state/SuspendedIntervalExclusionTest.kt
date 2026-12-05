@@ -11,7 +11,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import com.google.android.gms.common.internal.safeparcel.SafeParcelableSerializer
 import com.google.android.gms.location.SleepSegmentEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.activity.SleepActivityReceiver
 import com.openlattice.chronicle.collection.device.AndroidAppNetworkUsageSource
@@ -59,7 +59,7 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
         val now = System.currentTimeMillis()
         val step = HealthConnectRecordType.STEPS
         HealthConnectScopeStore.of(context).replace(setOf(step))
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE).edit().clear()
             .putLong(healthCheckpointEndKey(step), now - 4 * hour).putString(healthCheckpointScopeKey(step), scope.key).commit()
         suspendBetween(now - 3 * hour, now - 2 * hour)
@@ -82,7 +82,7 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
         val start = OffsetDateTime.parse(owner.createdAt).toInstant().toEpochMilli()
         val (pausedAt, resumedAt, end) = Triple(start + hour, start + 2 * hour, start + 3 * hour)
         suspendBetween(pausedAt, resumedAt)
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.APP_NETWORK_USAGE)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.APP_NETWORK_USAGE)!!
         context.getSharedPreferences("chronicle_app_network_usage", Context.MODE_PRIVATE).edit().clear()
             .putString("enrollment_epoch", scope.key).putLong("last_end_millis", start).putLong("pending_end_millis", end).commit()
         val source = AndroidAppNetworkUsageSource(object : ContextWrapper(context) {
@@ -90,7 +90,7 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
             override fun getSystemService(name: String): Any? =
                 if (name == Context.NETWORK_STATS_SERVICE) ReflectionHelpers.newInstance(NetworkStatsManager::class.java)
                 else super.getSystemService(name)
-        }) { ResearchPersistenceGate.observationScope(context, CollectionModuleId.APP_NETWORK_USAGE) }
+        }) { ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.APP_NETWORK_USAGE) }
         onPersistenceWorker { source.read() }
         assertEquals(listOf(start to pausedAt, start to pausedAt, resumedAt to end, resumedAt to end),
             AppNetworkEnrollmentPersistenceTest.StatsManager.windows.sortedBy { it.first })
@@ -101,8 +101,8 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
         val now = System.currentTimeMillis()
         suspendBetween(now - 3 * hour, now - 2 * hour)
         val intent = Intent(SleepActivityReceiver.ACTION_SLEEP_ACTIVITY).setPackage(context.packageName)
-            .putExtra("registration_module", CollectionModuleId.SLEEP.id)
-            .putExtra("registration_scope", ResearchPersistenceGate.observationScope(context, CollectionModuleId.SLEEP)!!.key)
+            .putExtra("registration_module", AndroidCollectionSource.SLEEP_SEGMENTS.id)
+            .putExtra("registration_scope", ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.SLEEP_SEGMENTS)!!.key)
         SafeParcelableSerializer.serializeIterableToIntentExtra(listOf(
             SleepSegmentEvent(now - 5 * hour / 2, now - 2 * hour - 1, 0, 0, 0),
             SleepSegmentEvent(now - hour, now - hour / 2, 0, 0, 0),
@@ -137,7 +137,7 @@ class SuspendedIntervalExclusionTest : ResearchErasureTestFixture() {
 
     @Test fun aClockSetBackDuringAModuleStopStillExcludesWhatWasCapturedInIt() {
         val minute = TimeUnit.MINUTES.toMillis(1)
-        val module = CollectionModuleId.IN_APP_ACTIVITY_CLASS
+        val module = AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
         val stoppedAt = System.currentTimeMillis()
         fence.reconcileModuleCollection(setOf(module), now = stoppedAt - hour)
         fence.reconcileModuleCollection(emptySet(), now = stoppedAt)

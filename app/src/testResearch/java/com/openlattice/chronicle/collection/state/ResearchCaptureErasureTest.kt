@@ -3,7 +3,7 @@ package com.openlattice.chronicle.collection.state
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthMetricType
 import com.openlattice.chronicle.collection.NetworkTransport
 import com.openlattice.chronicle.collection.battery.BatteryReading
@@ -38,10 +38,11 @@ import org.junit.Test
 
 class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
     @Test fun everyProducerFamilyRejectsCapturedAdmissionAfterDiscardAndReacceptance() {
-        val families = listOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.CONNECTIVITY_STATE,
-            CollectionModuleId.DEVICE_SETTINGS, CollectionModuleId.HEALTH_CONNECT, CollectionModuleId.USAGE_EVENTS,
-            CollectionModuleId.SENSOR_ACCELEROMETER, CollectionModuleId.SLEEP, CollectionModuleId.ACTIVITY_RECOGNITION,
-            CollectionModuleId.NOTIFICATION_ACTIVITY, CollectionModuleId.INTERACTION_EVENTS, CollectionModuleId.DEVICE_LIFECYCLE)
+        val families = listOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.CONNECTIVITY,
+            AndroidCollectionSource.DEVICE_SETTINGS, AndroidCollectionSource.HEALTH_CONNECT, AndroidCollectionSource.USAGE_EVENTS,
+            AndroidCollectionSource.SENSOR_ACCELEROMETER, AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION,
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY, AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
+            AndroidCollectionSource.DEVICE_LIFECYCLE)
         families.forEach { module ->
             val origin = ResearchPersistenceGate.captureObservation(context, module)
             eraseAndReaccept(module)
@@ -52,30 +53,30 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
 
     @Test fun batteryAcquisitionSuspendedThroughErasureCannotRecreateItsRow() {
         val source = proxy(BatterySampleSource::class.java) {
-            eraseAndReaccept(CollectionModuleId.BATTERY_TELEMETRY)
+            eraseAndReaccept(AndroidCollectionSource.BATTERY)
             BatteryReading(72, BatteryChargingState.DISCHARGING, BatteryPlugType.UNPLUGGED, 305, 4050, BatteryHealth.GOOD)
         }
         val module = BatteryTelemetryCollectionModule(BatterySampleSink(db.batterySampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY)), source, { true })
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.BATTERY)), source, { true })
         assertTrue(module.sample() is ModuleResult.Skipped)
         assertEquals(0, db.batterySampleDao().count())
     }
 
     @Test fun otherPullFamiliesRejectErasureDuringAcquisition() {
         val connectivity = ConnectivityStateCollectionModule(ConnectivityStateSampleSink(db.connectivityStateSampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.CONNECTIVITY_STATE)),
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.CONNECTIVITY)),
             proxy(ConnectivityStateSource::class.java) {
-                eraseAndReaccept(CollectionModuleId.CONNECTIVITY_STATE)
+                eraseAndReaccept(AndroidCollectionSource.CONNECTIVITY)
                 ConnectivityStateReading(NetworkTransport.WIFI, true, false, true)
             }, { true })
         val reading = AndroidDeviceSettingsSource(context).read()
         val settings = DeviceSettingsCollectionModule(DeviceSettingsSampleSink(db.deviceSettingsSampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.DEVICE_SETTINGS)), proxy(DeviceSettingsSource::class.java) {
-                eraseAndReaccept(CollectionModuleId.DEVICE_SETTINGS); reading
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.DEVICE_SETTINGS)), proxy(DeviceSettingsSource::class.java) {
+                eraseAndReaccept(AndroidCollectionSource.DEVICE_SETTINGS); reading
             }, { true })
         val health = HealthMetricCollectionModule(HealthMetricSampleSink(db.healthMetricSampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.HEALTH_CONNECT)), proxy(HealthMetricSource::class.java) {
-                eraseAndReaccept(CollectionModuleId.HEALTH_CONNECT)
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.HEALTH_CONNECT)), proxy(HealthMetricSource::class.java) {
+                eraseAndReaccept(AndroidCollectionSource.HEALTH_CONNECT)
                 listOf(HealthMetricReading(HealthMetricType.STEPS, 42.0, "count", 1, 2, null))
             }, { true }, persistLease = { it() })
         val results = listOf(connectivity.sample(), settings.sample(), health.sample())
@@ -86,7 +87,7 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun capturedProducerAdmissionsCannotEnterAReplacementEnrollmentWithoutEpochReuse() {
-        val admissions = CollectionModuleId.values().filter { it.active }.associateWith {
+        val admissions = AndroidCollectionSource.values().filter { it.active }.associateWith {
             ResearchPersistenceGate.captureObservation(context, it)
         }
         val previous = owner
@@ -100,7 +101,7 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun usageReadStartsAtTheNewAcceptanceAndRefusalCannotResurrectItsOldCheckpoint() {
-        val module = CollectionModuleId.USAGE_EVENTS
+        val module = AndroidCollectionSource.USAGE_EVENTS
         val oldScope = ResearchPersistenceGate.observationScope(context, module)!!
         val oldCheckpoint = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), oldScope.key, oldScope.floorMillis)
         oldCheckpoint.commitPollTimestamp(10)
@@ -116,7 +117,7 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun temporaryUsageClosureRetainsWindowAndReacceptanceKeepsItsEpochFloor() {
-        val module = CollectionModuleId.USAGE_EVENTS
+        val module = AndroidCollectionSource.USAGE_EVENTS
         stopOnPersistenceWorker {
             fence.erase(setOf(module), durableIntent = false, now = 500)
             fence.accepted(setOf(module), now = 1_000)
@@ -140,8 +141,8 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
     @Test fun finalUsageInsertionRedactsOptionalFieldsCapturedBeforeTheirErasure() {
         val captured = ResearchPersistenceGate.usageSink(context)
         val observed = row()
-        eraseAndReaccept(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
-        eraseAndReaccept(CollectionModuleId.USER_IDENTIFICATION)
+        eraseAndReaccept(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+        eraseAndReaccept(AndroidCollectionSource.USER_IDENTIFICATION)
         assertEquals(ModuleResult.Ok(1), captured.write(listOf(observed)))
         val stored = JsonSerializer.deserializeQueueEntry(db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single().data)
             .single() as ExtractedUsageEvent

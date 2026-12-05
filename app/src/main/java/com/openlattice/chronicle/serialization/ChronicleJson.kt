@@ -4,9 +4,11 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.api.EnrollmentResponse
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionPlatform
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.models.ExtractedUsageEvent
@@ -34,7 +36,7 @@ object ChronicleJson {
         .add(PlatformValueJsonAdapters())
         .add(NameStableEnumJsonAdapterFactory)
         .add(EnrollmentResponse::class.java, EnrollmentResponseJsonAdapter())
-        .add(AndroidDataCollectionSettingJsonAdapterFactory)
+        .add(AndroidCollectionSettingsJsonAdapterFactory)
         .add(ChronicleDataJsonAdapterFactory)
         .add(
             PolymorphicJsonAdapterFactory.of(SourceDevice::class.java, "@class")
@@ -116,12 +118,14 @@ private class PlatformValueJsonAdapters {
     // Protocol enums use their stable wire ids rather than JVM constant names.
 
     @ToJson
-    fun collectionModuleIdToJson(value: CollectionModuleId): String = value.id
+    fun androidCollectionSourceToJson(value: AndroidCollectionSource): String = value.id
 
+    // Strict: a value names a source this build must know (acknowledgments, the app's own records). Settings maps are
+    // read by AndroidCollectionSettingsJsonAdapterFactory, which skips ids this build does not know.
     @FromJson
-    fun collectionModuleIdFromJson(value: String): CollectionModuleId =
-        CollectionModuleId.fromIdOrNull(value)
-            ?: throw JsonDataException("Unknown collection module id: $value")
+    fun androidCollectionSourceFromJson(value: String): AndroidCollectionSource =
+        AndroidCollectionSource.fromIdOrNull(value)
+            ?: throw JsonDataException("Unknown Android collection source: $value")
 
     @ToJson
     fun healthConnectRecordTypeToJson(value: HealthConnectRecordType): String = value.id
@@ -224,71 +228,86 @@ private object ChronicleDataJsonAdapterFactory : JsonAdapter.Factory {
     }
 }
 
-private object AndroidDataCollectionSettingJsonAdapterFactory : JsonAdapter.Factory {
+/** Reads the `sources` object into [into], skipping a source id this build does not know. */
+private fun readAndroidSources(
+    reader: JsonReader,
+    sourceAdapter: JsonAdapter<AndroidSourceSetting>,
+    into: MutableMap<AndroidCollectionSource, AndroidSourceSetting>,
+) {
+    reader.beginObject()
+    while (reader.hasNext()) {
+        val source = AndroidCollectionSource.fromIdOrNull(reader.nextName())
+        if (source == null) {
+            reader.skipValue()
+        } else {
+            into[source] = sourceAdapter.fromJson(reader) ?: throw JsonDataException("${source.id} has no setting at ${reader.path}")
+        }
+    }
+    reader.endObject()
+}
+
+/**
+ * The android projection of the study's DataCollection setting (`GET .../settings/collection/android` and the
+ * enrollment manifest's `collectionSettings`). Only `platform` android and `CollectionSettings.version` 3 are
+ * read; a source id this build does not know is skipped (a newer server can add sources), and so is any field a
+ * source entry carries that this build does not know.
+ */
+private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory {
     override fun create(
         type: Type,
         annotations: MutableSet<out Annotation>,
         moshi: Moshi,
     ): JsonAdapter<*>? {
-        if (annotations.isNotEmpty() || Types.getRawType(type) != AndroidDataCollectionSetting::class.java) return null
-        val moduleAdapter = moshi.adapter(CollectionModuleSetting::class.java)
-        return object : JsonAdapter<AndroidDataCollectionSetting>() {
-            override fun fromJson(reader: JsonReader): AndroidDataCollectionSetting {
-                val modules = linkedMapOf<CollectionModuleId, CollectionModuleSetting>()
-                var version = AndroidDataCollectionSetting.CURRENT_VERSION
-                var settingsVersion = AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION
+        if (annotations.isNotEmpty() || Types.getRawType(type) != AndroidCollectionSettings::class.java) return null
+        val sourceAdapter = moshi.adapter(AndroidSourceSetting::class.java)
+        return object : JsonAdapter<AndroidCollectionSettings>() {
+            override fun fromJson(reader: JsonReader): AndroidCollectionSettings {
+                val sources = linkedMapOf<AndroidCollectionSource, AndroidSourceSetting>()
+                var platform: String? = null
+                var version: Int? = null
+                var settingsVersion: Int? = null
+                var sawSources = false
                 reader.beginObject()
                 while (reader.hasNext()) {
                     when (reader.nextName()) {
-                        "modules" -> {
-                            if (reader.peek() == JsonReader.Token.NULL) {
-                                reader.nextNull<Unit>()
-                                continue
-                            }
-                            reader.beginObject()
-                            while (reader.hasNext()) {
-                                val moduleId = CollectionModuleId.fromIdOrNull(reader.nextName())
-                                if (moduleId == null) {
-                                    reader.skipValue()
-                                } else {
-                                    moduleAdapter.fromJson(reader)?.let { modules[moduleId] = it }
-                                }
-                            }
-                            reader.endObject()
-                        }
-                        "version" -> version = if (reader.peek() == JsonReader.Token.NULL) {
-                            reader.nextNull<Unit>()
-                            AndroidDataCollectionSetting.CURRENT_VERSION
-                        } else {
-                            reader.nextInt()
-                        }
-                        "settingsVersion" -> settingsVersion = if (reader.peek() == JsonReader.Token.NULL) {
-                            reader.nextNull<Unit>()
-                            AndroidDataCollectionSetting.INITIAL_SETTINGS_VERSION
-                        } else {
-                            reader.nextInt()
+                        "platform" -> platform = reader.nextString()
+                        "version" -> version = reader.nextInt()
+                        "settingsVersion" -> settingsVersion = reader.nextInt()
+                        "sources" -> {
+                            sawSources = true
+                            readAndroidSources(reader, sourceAdapter, sources)
                         }
                         else -> reader.skipValue()
                     }
                 }
                 reader.endObject()
-                return AndroidDataCollectionSetting(modules, version, settingsVersion)
+                if (platform != CollectionPlatform.android.name) {
+                    throw JsonDataException("Not the android collection settings: platform $platform at ${reader.path}")
+                }
+                if (version != CollectionSettings.CURRENT_VERSION) {
+                    throw JsonDataException("Unsupported collection settings version $version at ${reader.path}")
+                }
+                val revision = settingsVersion ?: throw JsonDataException("settingsVersion missing at ${reader.path}")
+                if (revision < 1) throw JsonDataException("settingsVersion must be positive at ${reader.path}")
+                if (!sawSources) throw JsonDataException("sources missing at ${reader.path}")
+                return AndroidCollectionSettings(CollectionSettings.CURRENT_VERSION, revision, sources)
             }
 
-            override fun toJson(writer: JsonWriter, value: AndroidDataCollectionSetting?) {
+            override fun toJson(writer: JsonWriter, value: AndroidCollectionSettings?) {
                 if (value == null) {
                     writer.nullValue()
                     return
                 }
                 writer.beginObject()
-                writer.name("modules").beginObject()
-                value.modules.forEach { (moduleId, setting) ->
-                    writer.name(moduleId.id)
-                    moduleAdapter.toJson(writer, setting)
-                }
-                writer.endObject()
+                writer.name("platform").value(value.platform.name)
                 writer.name("version").value(value.version)
                 writer.name("settingsVersion").value(value.settingsVersion)
+                writer.name("sources").beginObject()
+                value.sources.forEach { (source, setting) ->
+                    writer.name(source.id)
+                    sourceAdapter.toJson(writer, setting)
+                }
+                writer.endObject()
                 writer.endObject()
             }
         }

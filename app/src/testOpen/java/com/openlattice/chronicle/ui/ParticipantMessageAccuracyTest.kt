@@ -31,7 +31,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.UserIdentificationActivity
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -57,6 +57,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
+import com.openlattice.chronicle.collection.settings.effectiveSources
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28], qualifiers = "en")
@@ -66,7 +67,7 @@ class ParticipantMessageAccuracyTest {
         install(enrolled = true)
         onPersistenceWorker {
             val dao = ChronicleDb.getInstance(context).collectionModuleStateDao()
-            dao.upsert(dao.get(CollectionModuleId.USAGE_EVENTS.id)!!.copy(requiredApplied = true,
+            dao.upsert(dao.get(AndroidCollectionSource.USAGE_EVENTS.id)!!.copy(requiredApplied = true,
                 decision = ParticipantDecision.DECLINED.name))
             ResearchPersistenceGate.resetAfterLocalStoreRecovery()
             ResearchPersistenceGate.initialize(context)
@@ -89,19 +90,19 @@ class ParticipantMessageAccuracyTest {
      */
     @Test fun aDeclinedOptionalModuleMadeRequiredHaltsTheStudyAndExplainsHowToResume() {
         install(enrolled = true)
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val db = ChronicleDb.getInstance(context)
         db.collectionModuleStateDao().upsert(db.collectionModuleStateDao().get(module.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
         val owner = db.uploadServerDao().getConfiguredServer()!!
         val settings = requireNotNull(ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java)
             .fromJson(requireNotNull(owner.studyDisclosureJson))).collectionSettings
         val required = settings.copy(settingsVersion = settings.settingsVersion + 1,
-            modules = settings.effectiveModules().mapValues { (id, setting) -> if (id == module) setting.copy(required = true) else setting })
+            sources = settings.effectiveSources().mapValues { (id, setting) -> if (id == module) setting.copy(required = true) else setting })
         assertEquals(SettingsApplicationOutcome.APPLIED, onPersistenceWorker {
             CollectionLoopCoordinator(context).applyFetchedSettings(owner, ResearchErasureFence(context).settingsGeneration(), required)
         })
         val store = CollectionLoopStore.of(context)
-        for (id in listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.DEVICE_LIFECYCLE, module)) {
+        for (id in listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.DEVICE_LIFECYCLE, module)) {
             assertFalse("$id must stop collecting", store.collects(id))
         }
         val controller = Robolectric.buildActivity(DataSharingRefreshAuditTest.Host::class.java).create()
@@ -264,7 +265,7 @@ class ParticipantMessageAccuracyTest {
             }
             if (removeStudyScope) {
                 ChronicleDb.getInstance(context).collectionModuleStateDao()
-                    .get(CollectionModuleId.USER_IDENTIFICATION.id)!!.let {
+                    .get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.let {
                         ChronicleDb.getInstance(context).collectionModuleStateDao()
                             .upsertAll(listOf(it.copy(serverEnabled = false)))
                     }

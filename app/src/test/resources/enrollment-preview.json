@@ -1,6 +1,6 @@
 {
   "manifest": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "serverOrigin": "https://research.example.org",
     "studyId": "00000000-0000-0000-0000-000000000001",
     "participantId": "participant-001",
@@ -24,9 +24,10 @@
       "effectiveAt": "2026-08-17T00:00:00Z"
     },
     "collectionSettings": {
-      "modules": {},
-      "version": 2,
-      "settingsVersion": 7
+      "platform": "android",
+      "version": 3,
+      "settingsVersion": 7,
+      "sources": {}
     },
     "settingsVersion": 7,
     "issuedAt": "2026-08-17T12:00:00Z",

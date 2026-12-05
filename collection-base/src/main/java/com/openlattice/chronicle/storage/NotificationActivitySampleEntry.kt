@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
  * Room row for one content-free notification-activity event, stored in
  * `notification_activity_samples`.
  *
- * The "digital interruption load" signal for the `notification_activity` collection module: a
+ * The "digital interruption load" signal for the `android_notification_activity` collection module: a
  * notification from [packageName] was [eventType] (posted/removed) at [timestamp], with its Android
  * [category] (a fixed constant such as `msg`/`call`/`alarm`, never message content) and content-free
  * flags. **Content-free by construction** — the notification's title, text, and any free-form

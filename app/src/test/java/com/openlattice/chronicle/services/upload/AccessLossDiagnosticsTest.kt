@@ -3,7 +3,7 @@ package com.openlattice.chronicle.services.upload
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.PermissionStatus
@@ -41,8 +41,8 @@ class AccessLossDiagnosticsTest {
     private fun accessMissing() = persistence.buckets.filter { it.issue == "COLLECTION_ACCESS_MISSING" }
 
     @Test fun runtimeGrantLossReportsOnlyActiveActivityAndSleepEpisodesAndRecoveryClosesThem() {
-        val modules = listOf(CollectionModuleId.ACTIVITY_RECOGNITION,
-            CollectionModuleId.SLEEP)
+        val modules = listOf(AndroidCollectionSource.ACTIVITY_RECOGNITION,
+            AndroidCollectionSource.SLEEP_SEGMENTS)
         val states = modules.map { CollectionModuleState(
             it, true, ParticipantDecision.ACCEPTED, 0, false, 1) }
         val environment = CapabilityEnvironment(

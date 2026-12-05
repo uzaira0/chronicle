@@ -9,11 +9,11 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -37,24 +37,25 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 /**
  * Consent survives settings edits except a disable then re-enable; decisions reach the server in order, a refused one
  * is reported and dropped, and queued rows wait for the decisions that cover them.
  */
 class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
-    private val battery = CollectionModuleId.BATTERY_TELEMETRY
-    private val activity = CollectionModuleId.IN_APP_ACTIVITY_CLASS
-    private val on = CollectionModuleSetting(enabled = true)
+    private val battery = AndroidCollectionSource.BATTERY
+    private val activity = AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
+    private val on = AndroidSourceSetting(enabled = true)
 
-    private fun settings(version: Int, batterySetting: CollectionModuleSetting = on) = AndroidDataCollectionSetting(
-        modules = AndroidDataCollectionSetting.androidSupportedModuleIds.associateWith { CollectionModuleSetting(enabled = false) } +
-            mapOf(CollectionModuleId.USAGE_EVENTS to on, activity to on, battery to batterySetting,
-                CollectionModuleId.UPLOAD_TELEMETRY to on),
+    private fun settings(version: Int, batterySetting: AndroidSourceSetting = on) = androidSettings(
+        sources = AndroidCollectionSource.activeSources.associateWith { AndroidSourceSetting(enabled = false) } +
+            mapOf(AndroidCollectionSource.USAGE_EVENTS to on, activity to on, battery to batterySetting,
+                AndroidCollectionSource.UPLOAD_DIAGNOSTICS to on),
         settingsVersion = version)
 
     /** The enrollment's manifest, so its acknowledgments are bound to this enrollment. */
-    private fun enroll(initial: AndroidDataCollectionSetting): UploadServerEntity {
+    private fun enroll(initial: AndroidCollectionSettings): UploadServerEntity {
         val preview = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(javaClass.getResource("/enrollment-preview.json")!!.readText())!!
         val manifest = preview.manifest.copy(studyId = UUID.fromString(owner.studyId), participantId = owner.participantId,
@@ -67,11 +68,11 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         return expected
     }
 
-    private fun apply(fetched: AndroidDataCollectionSetting) =
+    private fun apply(fetched: AndroidCollectionSettings) =
         assertEquals(SettingsApplicationOutcome.APPLIED,
             onPersistenceWorker { coordinator.applyFetchedSettings(owner, fence.settingsGeneration(), fetched) })
 
-    private fun state(module: CollectionModuleId) = CollectionLoopStore.of(context).loadAll().getValue(module)
+    private fun state(module: AndroidCollectionSource) = CollectionLoopStore.of(context).loadAll().getValue(module)
 
     private fun notifications() = shadowOf(context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
         .allNotifications
@@ -81,7 +82,7 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
     }
 
-    private fun decideOffline(accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId>) =
+    private fun decideOffline(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>) =
         withStudyApi { throw IOException("offline") }.use {
             onPersistenceWorker { coordinator.applyDecisions(accepted, declined, ConsentTrigger.PARTICIPANT_TOGGLE) }
         }
@@ -96,7 +97,7 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         assertTrue(state(battery).accepted)
         clearNotifications()
 
-        apply(settings(2, CollectionModuleSetting(enabled = true, collectionCadence = CollectionCadence(1800))))
+        apply(settings(2, AndroidSourceSetting(enabled = true, collectionCadence = CollectionCadence(1800))))
 
         assertEquals(CollectionModulePhase.ACTIVE, state(battery).phase)
         assertTrue(ResearchPersistenceGate.collectsNow(context, battery))
@@ -106,7 +107,7 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
     @Test fun aDisableThenReenableAsksForANewDecision() {
         enroll(settings(1))
         decideOffline(setOf(battery), emptySet())
-        apply(settings(2, CollectionModuleSetting(enabled = false)))
+        apply(settings(2, AndroidSourceSetting(enabled = false)))
         clearNotifications()
 
         apply(settings(3))
@@ -122,8 +123,8 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         decideOffline(setOf(battery), emptySet())
         CollectionAckRetryQueue.of(context).clearForWithdrawal()
 
-        apply(settings(2, CollectionModuleSetting(enabled = true, collectionCadence = CollectionCadence(1800))))
-        apply(settings(3, CollectionModuleSetting(enabled = true, required = true, collectionCadence = CollectionCadence(1800))))
+        apply(settings(2, AndroidSourceSetting(enabled = true, collectionCadence = CollectionCadence(1800))))
+        apply(settings(3, AndroidSourceSetting(enabled = true, required = true, collectionCadence = CollectionCadence(1800))))
 
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
     }
@@ -134,13 +135,13 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         decideOffline(emptySet(), setOf(activity))
         decideOffline(setOf(activity), emptySet())
         assertEquals(2, pendingAcks().size)
-        val delivered = mutableListOf<CollectionAcknowledgment>()
+        val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
 
-        withStudyApi(onCall = { args -> args.filterIsInstance<CollectionAcknowledgment>().forEach(delivered::add) }) { method ->
+        withStudyApi(onCall = { args -> args.filterIsInstance<AndroidCollectionAcknowledgment>().forEach(delivered::add) }) { method ->
             when (method) {
-                "getDataCollectionSettings" -> settings(1)
+                "getAndroidCollectionSettings" -> settings(1)
                 "reportCollectionAck" -> {
-                    if (delivered.last().declinedModules.isNotEmpty()) throw ChronicleCallException("POST", "url",
+                    if (delivered.last().declinedSources.isNotEmpty()) throw ChronicleCallException("POST", "url",
                         """{"code":"${CollectionConsentContracts.COLLECTION_ACK_REJECTED_CODE}"}""", 400)
                     OK()
                 }
@@ -148,7 +149,7 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
             }
         }.use { retryAcks() }
 
-        assertEquals(listOf(setOf(activity)), delivered.map { it.acknowledgedModules }.filter { it.isNotEmpty() })
+        assertEquals(listOf(setOf(activity)), delivered.map { it.acknowledgedSources }.filter { it.isNotEmpty() })
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
         assertEquals(listOf(400), LocalUploadDiagnosticsStore.of(context).pending().mapNotNull { it.httpStatus })
     }
@@ -166,19 +167,19 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
 
         prefs.edit().putString(PARTICIPATION_STATUS, ParticipationStatus.ENROLLED.name).commit()
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        val delivered = mutableListOf<CollectionAcknowledgment>()
-        withStudyApi(onCall = { args -> args.filterIsInstance<CollectionAcknowledgment>().forEach(delivered::add) }) { method ->
-            if (method == "getDataCollectionSettings") initial else OK()
+        val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
+        withStudyApi(onCall = { args -> args.filterIsInstance<AndroidCollectionAcknowledgment>().forEach(delivered::add) }) { method ->
+            if (method == "getAndroidCollectionSettings") initial else OK()
         }.use { assertTrue(onPersistenceWorker { coordinator.sync() }) }
 
-        assertEquals(listOf(setOf(activity)), delivered.map { it.declinedModules })
+        assertEquals(listOf(setOf(activity)), delivered.map { it.declinedSources })
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
     }
 
     /** A field the study adds and the participant accepts later is not attached to events captured before. */
     @Test fun aFieldAcceptedMidStudyIsStrippedFromEventsCapturedBeforeTheAcceptance() {
-        enroll(settings(1).let { it.copy(modules = it.modules + (activity to CollectionModuleSetting(enabled = false))) })
-        decideOffline(setOf(CollectionModuleId.USAGE_EVENTS), emptySet())
+        enroll(settings(1).let { it.copy(sources = it.sources + (activity to AndroidSourceSetting(enabled = false))) })
+        decideOffline(setOf(AndroidCollectionSource.USAGE_EVENTS), emptySet())
         apply(settings(2))
         val before = event(System.currentTimeMillis() - 60_000)
         decideOffline(setOf(activity), emptySet())
@@ -198,16 +199,16 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
     @Test fun rowsWaitForThePendingDecisionThatCoversThemAndCarryItsSequence() {
         enroll(settings(1))
         CollectionAckRetryQueue.of(context).clearForWithdrawal()
-        decideOffline(setOf(CollectionModuleId.USAGE_EVENTS), setOf(activity))
+        decideOffline(setOf(AndroidCollectionSource.USAGE_EVENTS), setOf(activity))
         ResearchPersistenceGate.usageSink(context).write(listOf(row()))
         val headers = mutableListOf<Map<*, *>>()
-        val delivered = mutableListOf<CollectionAcknowledgment>()
+        val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
         var online = false
         var call: Array<out Any?> = emptyArray()
         withStudyApi(onCall = { args -> call = args }) { method ->
             when (method) {
-                "getDataCollectionSettings" -> settings(1)
-                "reportCollectionAck" -> if (online) OK().also { delivered += call[4] as CollectionAcknowledgment }
+                "getAndroidCollectionSettings" -> settings(1)
+                "reportCollectionAck" -> if (online) OK().also { delivered += call[4] as AndroidCollectionAcknowledgment }
                     else throw IOException("offline")
                 "uploadAndroidUsageEventData" -> {
                     headers += call[2] as Map<*, *>

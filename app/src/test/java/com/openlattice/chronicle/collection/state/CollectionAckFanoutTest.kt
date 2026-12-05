@@ -5,8 +5,8 @@ import java.io.IOException
 
 import com.openlattice.chronicle.TEST_SERVER_HOST
 import com.openlattice.chronicle.assumeTestServerHostTrusted
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.serialization.JsonSerializer
@@ -20,6 +20,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import com.openlattice.chronicle.collection.DeviceCollectionCapability
+import com.openlattice.chronicle.collection.capability.DistributionChannel
+import com.openlattice.chronicle.serialization.ChronicleJson
+import org.junit.Assume.assumeTrue
 
 class CollectionAckFanoutTest {
 
@@ -44,13 +48,12 @@ class CollectionAckFanoutTest {
     fun retriedAckReplaysTheAppVersionItWasRecordedWith() {
         val record = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.ENROLLMENT,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
             settingsVersion = 3,
-            appVersion = "2026.01.01-old",
-        )
+        ).copy(appVersion = "2026.01.01-old")
         val roundTripped = JsonSerializer.fromJson<List<PendingCollectionAckRecord>>(
             JsonSerializer.toJson(listOf(record)),
         )!!.single()
@@ -61,7 +64,7 @@ class CollectionAckFanoutTest {
             "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             PendingCollectionAckRecord.from(
                 server = server(1),
-                accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+                accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
                 declined = emptySet(),
                 trigger = ConsentTrigger.ENROLLMENT,
                 acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -75,7 +78,7 @@ class CollectionAckFanoutTest {
         val queue = CollectionAckRetryQueue(persistence)
         val record = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.PARTICIPANT_TOGGLE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -92,9 +95,9 @@ class CollectionAckFanoutTest {
         val expected = listOf(
             PendingCollectionAckRecord.from(
                 server = server(1),
-                accepted = setOf(CollectionModuleId.USAGE_EVENTS),
-                declined = setOf(CollectionModuleId.BATTERY_TELEMETRY),
-                unavailable = setOf(CollectionModuleId.SENSOR_GYROSCOPE),
+                accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
+                declined = setOf(AndroidCollectionSource.BATTERY),
+                unavailable = setOf(AndroidCollectionSource.SENSOR_GYROSCOPE),
                 trigger = ConsentTrigger.ENROLLMENT,
                 acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
                 settingsVersion = 7,
@@ -111,18 +114,64 @@ class CollectionAckFanoutTest {
         assertEquals(7, actual?.single()?.toAcknowledgmentOrNull()?.settingsVersion)
         assertEquals(5L, actual?.single()?.toAcknowledgmentOrNull()?.decisionSeq)
         assertEquals(
-            setOf(CollectionModuleId.SENSOR_GYROSCOPE),
-            actual?.single()?.toAcknowledgmentOrNull()?.unavailableModules,
+            setOf(AndroidCollectionSource.SENSOR_GYROSCOPE),
+            actual?.single()?.toAcknowledgmentOrNull()?.unavailableSources,
         )
+    }
+
+    /** The POST body names the running build's flavour and the per-platform source ids. */
+    @Test
+    fun theAcknowledgmentPayloadCarriesThisBuildsFlavourAndSourceIds() {
+        val record = PendingCollectionAckRecord.from(
+            server = server(1),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
+            declined = setOf(AndroidCollectionSource.USER_IDENTIFICATION),
+            trigger = ConsentTrigger.ENROLLMENT,
+            acknowledgedAt = OffsetDateTime.parse("2026-12-03T10:00:00-03:00"),
+            settingsVersion = 3,
+        ).copy(appVersion = "96")
+
+        val ack = requireNotNull(record.toAcknowledgmentOrNull())
+        val json = ChronicleJson.moshi.adapter(AndroidCollectionAcknowledgment::class.java).toJson(ack)
+
+        assertEquals(DistributionChannel.current().flavour, ack.flavour)
+        assertEquals(
+            """{"flavour":"${BuildConfig.FLAVOR}","acknowledgedSources":["android_usage_events"],""" +
+                """"acknowledgedAt":"2026-12-03T10:00-03:00","declinedSources":["android_user_identification"],""" +
+                """"unavailableSources":[],"trigger":"ENROLLMENT","appVersion":"96","settingsVersion":3,""" +
+                """"disclosureVersion":"disclosure-1","manifestDigest":"${"a".repeat(64)}"}""",
+            json,
+        )
+    }
+
+    /** A stored decision the model refuses for this flavour is discarded as invalid, never sent. */
+    @Test
+    fun aStoredDecisionThisBuildCannotReportIsInvalid() {
+        val flavour = DistributionChannel.current().flavour
+        val alwaysCollected = PendingCollectionAckRecord(
+            serverId = 1,
+            acceptedSourceIds = emptyList(),
+            declinedSourceIds = emptyList(),
+            unavailableSourceIds = listOf(AndroidCollectionSource.USAGE_EVENTS.id),
+            trigger = ConsentTrigger.ENROLLMENT.name,
+            acknowledgedAt = "2026-07-02T12:34:56Z",
+        )
+        assertEquals("usage events are collected on every phone", null, alwaysCollected.toAcknowledgmentOrNull())
+
+        val notCollected = AndroidCollectionSource.activeSources.firstOrNull { !DeviceCollectionCapability.collects(flavour, it) }
+        assumeTrue("the ${flavour.name} build collects every active source", notCollected != null)
+        val accepted = alwaysCollected.copy(acceptedSourceIds = listOf(notCollected!!.id), unavailableSourceIds = emptyList())
+        assertEquals(null, accepted.toAcknowledgmentOrNull())
+        assertEquals(PendingCollectionAckDiscardReason.INVALID_ACKNOWLEDGMENT, accepted.discardReason(accepted.toAcknowledgmentOrNull()))
     }
 
     @Test
     fun corruptUnavailableRetryEvidenceFailsClosedInsteadOfChangingTheSet() {
         val corrupt = PendingCollectionAckRecord(
             serverId = 1,
-            acceptedModuleIds = listOf(CollectionModuleId.USAGE_EVENTS.id),
-            declinedModuleIds = emptyList(),
-            unavailableModuleIds = listOf("unknown_sensor"),
+            acceptedSourceIds = listOf(AndroidCollectionSource.USAGE_EVENTS.id),
+            declinedSourceIds = emptyList(),
+            unavailableSourceIds = listOf("unknown_sensor"),
             trigger = ConsentTrigger.ENROLLMENT.name,
             acknowledgedAt = "2026-07-02T12:34:56Z",
         )
@@ -136,14 +185,14 @@ class CollectionAckFanoutTest {
         val pending = listOf(
             PendingCollectionAckRecord.from(
                 server = server(1),
-                accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+                accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
                 declined = emptySet(),
                 trigger = ConsentTrigger.ENROLLMENT,
                 acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
             ),
             PendingCollectionAckRecord.from(
                 server = server(2),
-                accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+                accepted = setOf(AndroidCollectionSource.BATTERY),
                 declined = emptySet(),
                 trigger = ConsentTrigger.ENROLLMENT,
                 acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:35:56Z"),
@@ -157,7 +206,7 @@ class CollectionAckFanoutTest {
             servers = listOf(server(1), server(2)),
             report = { server, _, acknowledgment ->
                 attempted += server.id
-                assertTrue(acknowledgment.acknowledgedModules.isNotEmpty())
+                assertTrue(acknowledgment.acknowledgedSources.isNotEmpty())
                 if (server.id == 2L) error("server failed")
             },
             onFailure = { server, _ -> failures += server.id },
@@ -173,15 +222,15 @@ class CollectionAckFanoutTest {
         assumeTestServerHostTrusted()
         val destination = server(1)
         val accepted = PendingCollectionAckRecord.from(destination,
-            setOf(CollectionModuleId.BATTERY_TELEMETRY), emptySet(), trigger = ConsentTrigger.PARTICIPANT_TOGGLE,
+            setOf(AndroidCollectionSource.BATTERY), emptySet(), trigger = ConsentTrigger.PARTICIPANT_TOGGLE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"))
-        val declined = accepted.copy(acceptedModuleIds = emptyList(),
-            declinedModuleIds = accepted.acceptedModuleIds, acknowledgedAt = "2026-07-02T12:35:56Z")
+        val declined = accepted.copy(acceptedSourceIds = emptyList(),
+            declinedSourceIds = accepted.acceptedSourceIds, acknowledgedAt = "2026-07-02T12:35:56Z")
         val pending = listOf(accepted, declined)
-        val delivered = mutableListOf<CollectionAcknowledgment>()
+        val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
 
         val failed = CollectionLoopCoordinator.retryPendingCollectionAcks(pending, listOf(destination), report = { _, _, ack ->
-            if (ack.acknowledgedModules.isNotEmpty()) throw IOException("offline")
+            if (ack.acknowledgedSources.isNotEmpty()) throw IOException("offline")
             delivered += ack
         })
         assertFalse(failed.allAttemptedSucceeded)
@@ -198,14 +247,14 @@ class CollectionAckFanoutTest {
     fun retryPendingAckKeepsExactDisabledDestinationAndDropsDifferentEnrollment() {
         val disabledRecord = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
         )
         val deletedRecord = PendingCollectionAckRecord.from(
             server = server(2),
-            accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            accepted = setOf(AndroidCollectionSource.BATTERY),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -230,7 +279,7 @@ class CollectionAckFanoutTest {
     fun retryPendingAckRetainsRecordWhenNoAuthoritativeDestinationCanBeRead() {
         val pending = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -251,7 +300,7 @@ class CollectionAckFanoutTest {
         val oldServer = server(1)
         val pending = PendingCollectionAckRecord.from(
             server = oldServer,
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.ENROLLMENT,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -283,7 +332,7 @@ class CollectionAckFanoutTest {
         val original = server(1)
         val pending = PendingCollectionAckRecord.from(
             server = original,
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.ENROLLMENT,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -308,8 +357,8 @@ class CollectionAckFanoutTest {
         val current = server(1)
         val incompleteIdentity = PendingCollectionAckRecord(
             serverId = current.id,
-            acceptedModuleIds = listOf(CollectionModuleId.USAGE_EVENTS.id),
-            declinedModuleIds = emptyList(),
+            acceptedSourceIds = listOf(AndroidCollectionSource.USAGE_EVENTS.id),
+            declinedSourceIds = emptyList(),
             trigger = ConsentTrigger.ENROLLMENT.name,
             acknowledgedAt = "2026-07-02T12:34:56Z",
             disclosureVersion = current.disclosureVersion,
@@ -338,8 +387,8 @@ class CollectionAckFanoutTest {
         val partial = PendingCollectionAckRecord(
             serverId = current.id,
             studyId = current.studyId,
-            acceptedModuleIds = listOf(CollectionModuleId.USAGE_EVENTS.id),
-            declinedModuleIds = emptyList(),
+            acceptedSourceIds = listOf(AndroidCollectionSource.USAGE_EVENTS.id),
+            declinedSourceIds = emptyList(),
             trigger = ConsentTrigger.ENROLLMENT.name,
             acknowledgedAt = "2026-07-02T12:34:56Z",
             disclosureVersion = current.disclosureVersion,
@@ -365,13 +414,13 @@ class CollectionAckFanoutTest {
     fun corruptIdentityOrAcknowledgmentIsDroppedEvenWithoutAReadableDestination() {
         val valid = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
         )
         val invalidIdentity = valid.copy(studyId = "not-a-uuid")
-        val invalidAcknowledgment = valid.copy(acceptedModuleIds = listOf("unknown-module"))
+        val invalidAcknowledgment = valid.copy(acceptedSourceIds = listOf("unknown-module"))
         val discarded = mutableListOf<PendingCollectionAckDiscardReason>()
 
         val result = CollectionLoopCoordinator.retryPendingCollectionAcks(
@@ -401,14 +450,14 @@ class CollectionAckFanoutTest {
         val queue = CollectionAckRetryQueue(persistence)
         val first = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.ENROLLMENT,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
         )
         val second = PendingCollectionAckRecord.from(
             server = server(2),
-            accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            accepted = setOf(AndroidCollectionSource.BATTERY),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:35:56Z"),
@@ -438,14 +487,14 @@ class CollectionAckFanoutTest {
         val secondQueue = CollectionAckRetryQueue(persistence)
         val first = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.ENROLLMENT,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
         )
         val second = PendingCollectionAckRecord.from(
             server = server(2),
-            accepted = setOf(CollectionModuleId.BATTERY_TELEMETRY),
+            accepted = setOf(AndroidCollectionSource.BATTERY),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:35:56Z"),
@@ -475,7 +524,7 @@ class CollectionAckFanoutTest {
         val withdrawalReturned = CountDownLatch(1)
         val pending = PendingCollectionAckRecord.from(
             server = server(1),
-            accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
             declined = emptySet(),
             trigger = ConsentTrigger.SETTINGS_CHANGE,
             acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),
@@ -523,7 +572,7 @@ class CollectionAckFanoutTest {
                 listOf(
                     PendingCollectionAckRecord.from(
                         server = server(1),
-                        accepted = setOf(CollectionModuleId.USAGE_EVENTS),
+                        accepted = setOf(AndroidCollectionSource.USAGE_EVENTS),
                         declined = emptySet(),
                         trigger = ConsentTrigger.SETTINGS_CHANGE,
                         acknowledgedAt = OffsetDateTime.parse("2026-07-02T12:34:56Z"),

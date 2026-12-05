@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.android.ChronicleData
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.constants.ANDROID_SYSTEM_PACKAGE
 import com.openlattice.chronicle.constants.INTERACTION_BATTERY_CHARGING
 import com.openlattice.chronicle.constants.INTERACTION_BATTERY_DISCHARGING
@@ -35,26 +35,26 @@ private val LIFECYCLE_INTERACTIONS = setOf(
 internal enum class SharedUsageDisposition { KEEP, ERASE, REDACT_ACTIVITY_CLASS, REDACT_USER }
 
 internal fun sharedUsageDisposition(
-    moduleId: CollectionModuleId,
+    moduleId: AndroidCollectionSource,
     event: ExtractedUsageEvent,
 ): SharedUsageDisposition {
     val lifecycle = event.appPackageName == ANDROID_SYSTEM_PACKAGE &&
         event.interactionType in LIFECYCLE_INTERACTIONS
     return when (moduleId) {
-        CollectionModuleId.USAGE_EVENTS ->
+        AndroidCollectionSource.USAGE_EVENTS ->
             if (lifecycle) SharedUsageDisposition.KEEP else SharedUsageDisposition.ERASE
-        CollectionModuleId.DEVICE_LIFECYCLE ->
+        AndroidCollectionSource.DEVICE_LIFECYCLE ->
             if (lifecycle) SharedUsageDisposition.ERASE else SharedUsageDisposition.KEEP
-        CollectionModuleId.IN_APP_ACTIVITY_CLASS ->
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS ->
             if (!lifecycle && event.activityClass != null) SharedUsageDisposition.REDACT_ACTIVITY_CLASS
             else SharedUsageDisposition.KEEP
-        CollectionModuleId.USER_IDENTIFICATION ->
+        AndroidCollectionSource.USER_IDENTIFICATION ->
             if (event.user.isNotEmpty()) SharedUsageDisposition.REDACT_USER else SharedUsageDisposition.KEEP
         else -> SharedUsageDisposition.KEEP
     }
 }
 
-internal fun eraseSharedUsageEvent(moduleId: CollectionModuleId, event: ExtractedUsageEvent): ExtractedUsageEvent? =
+internal fun eraseSharedUsageEvent(moduleId: AndroidCollectionSource, event: ExtractedUsageEvent): ExtractedUsageEvent? =
     when (sharedUsageDisposition(moduleId, event)) {
         SharedUsageDisposition.KEEP -> event
         SharedUsageDisposition.ERASE -> null
@@ -63,42 +63,41 @@ internal fun eraseSharedUsageEvent(moduleId: CollectionModuleId, event: Extracte
     }
 
 /** Runs under the caller's exclusive queue mutation and Room transaction. */
-internal fun eraseSharedQueueModule(db: ChronicleDb, moduleId: CollectionModuleId) {
+internal fun eraseSharedQueueModule(db: ChronicleDb, moduleId: AndroidCollectionSource) {
     val queue = db.queueEntryData()
     var cursorTimestamp = Long.MIN_VALUE
     var cursorId = Long.MIN_VALUE
     while (true) {
         val page = queue.getEntriesAfter(cursorTimestamp, cursorId, 500)
         if (page.isEmpty()) break
-        page.forEach { entry ->
-            val mapped = runCatching { JsonSerializer.deserializeQueueEntry(entry.data) }.getOrNull()
-            val events = mapped?.map { it as? ExtractedUsageEvent }
-            if (events == null || events.any { it == null }) {
-                quarantineAmbiguousSharedRow(db, entry)
-            } else {
-                val originals = events.filterNotNull()
-                val erased = mutableListOf<ExtractedUsageEvent>()
-                val kept = mutableListOf<ExtractedUsageEvent>()
-                originals.forEach { event ->
-                    val retained = eraseSharedUsageEvent(moduleId, event)
-                    if (retained != event) erased += event
-                    if (retained != null) kept += retained
-                }
-                if (erased.isNotEmpty()) {
-                    recordPolicyErasureCountInTransaction(
-                        db, erased.size.toLong(), LocalUploadModuleFamily.USAGE_LIFECYCLE,
-                        LocalOperationalIssue.MODULE_POLICY_ERASED,
-                    )
-                    if (kept.isEmpty()) queue.deleteEntry(entry)
-                    else db.updateUsageData(entry,
-                        JsonSerializer.serializeQueueEntry(ChronicleData(kept)))
-                }
-            }
-        }
+        page.forEach { entry -> eraseSharedQueueRow(db, moduleId, entry) }
         val last = page.last()
         cursorTimestamp = last.writeTimestamp
         cursorId = last.id
     }
+}
+
+/** [eraseSharedQueueModule] for one queue row: rewrites or deletes it, or quarantines a row it cannot read. */
+private fun eraseSharedQueueRow(db: ChronicleDb, moduleId: AndroidCollectionSource, entry: QueueEntry) {
+    val mapped = runCatching { JsonSerializer.deserializeQueueEntry(entry.data) }.getOrNull()
+    val events = mapped?.map { it as? ExtractedUsageEvent }
+    if (events == null || events.any { it == null }) {
+        quarantineAmbiguousSharedRow(db, entry)
+        return
+    }
+    val erased = mutableListOf<ExtractedUsageEvent>()
+    val kept = mutableListOf<ExtractedUsageEvent>()
+    events.filterNotNull().forEach { event ->
+        val retained = eraseSharedUsageEvent(moduleId, event)
+        if (retained != event) erased += event
+        if (retained != null) kept += retained
+    }
+    if (erased.isEmpty()) return
+    recordPolicyErasureCountInTransaction(
+        db, erased.size.toLong(), LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.MODULE_POLICY_ERASED,
+    )
+    if (kept.isEmpty()) db.queueEntryData().deleteEntry(entry)
+    else db.updateUsageData(entry, JsonSerializer.serializeQueueEntry(ChronicleData(kept)))
 }
 
 private fun quarantineAmbiguousSharedRow(db: ChronicleDb, entry: QueueEntry) {
@@ -120,7 +119,7 @@ private fun quarantineAmbiguousSharedRow(db: ChronicleDb, entry: QueueEntry) {
 }
 
 /** Runs after live queue erasure, in the same transaction, including newly quarantined rows. */
-internal fun eraseSharedQueueModuleQuarantine(db: ChronicleDb, moduleId: CollectionModuleId) {
+internal fun eraseSharedQueueModuleQuarantine(db: ChronicleDb, moduleId: AndroidCollectionSource) {
     val quarantine = db.localDataQuarantineDao()
     db.forEachArchive(UploadQueueTable.USAGE) { row ->
         val mapped = runCatching { JsonSerializer.deserializeQueueEntry(row.rawData) }.getOrNull()

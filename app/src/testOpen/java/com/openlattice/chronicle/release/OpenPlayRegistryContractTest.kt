@@ -1,9 +1,7 @@
 package com.openlattice.chronicle.release
 
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.CollectionCapability
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
@@ -17,23 +15,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
+import com.openlattice.chronicle.collection.settings.effectiveSources
+import com.openlattice.chronicle.collection.settings.androidSettings
 
 class OpenPlayRegistryContractTest {
     private val requiredModules = setOf(
-        CollectionModuleId.USAGE_EVENTS,
-        CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-        CollectionModuleId.DEVICE_LIFECYCLE,
-        CollectionModuleId.USER_IDENTIFICATION,
-        CollectionModuleId.UPLOAD_TELEMETRY,
-        CollectionModuleId.SENSOR_AVAILABILITY,
-        CollectionModuleId.QUESTIONNAIRE,
-        CollectionModuleId.BATTERY_TELEMETRY,
-        CollectionModuleId.CONNECTIVITY_STATE,
-        CollectionModuleId.DEVICE_SETTINGS,
-        CollectionModuleId.APP_NETWORK_USAGE,
-    ) + SensorCollectionModules.sensorModuleIds
+        AndroidCollectionSource.USAGE_EVENTS,
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+        AndroidCollectionSource.DEVICE_LIFECYCLE,
+        AndroidCollectionSource.USER_IDENTIFICATION,
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+        AndroidCollectionSource.SENSOR_AVAILABILITY,
+        AndroidCollectionSource.QUESTIONNAIRE,
+        AndroidCollectionSource.BATTERY,
+        AndroidCollectionSource.CONNECTIVITY,
+        AndroidCollectionSource.DEVICE_SETTINGS,
+        AndroidCollectionSource.APP_NETWORK_USAGE,
+    ) + SENSOR_SOURCES
 
-    private val modules = AndroidDataCollectionSetting().effectiveModules().keys
+    private val modules = androidSettings().effectiveSources().keys
     private val environment = CapabilityEnvironment(
         sdkInt = 36,
         distribution = DistributionChannel.current(),
@@ -81,7 +82,7 @@ class OpenPlayRegistryContractTest {
 
     @Test
     fun unapprovedModulesAreRejectedAndApprovedModulesStillRequireTheirCollectors() {
-        val capabilities = CollectionCapabilityResolver.resolveAll(CollectionModuleId.entries, environment)
+        val capabilities = CollectionCapabilityResolver.resolveAll(AndroidCollectionSource.entries, environment)
         capabilities.filterKeys { it !in requiredModules }.forEach { (moduleId, capability) ->
             assertEquals(
                 "${moduleId.id} must be rejected before device/service/permission checks",
@@ -89,7 +90,7 @@ class OpenPlayRegistryContractTest {
                 capability,
             )
         }
-        CollectionModuleId.entries.forEach { moduleId ->
+        AndroidCollectionSource.entries.forEach { moduleId ->
             assertEquals(
                 "${moduleId.id} must follow registry approval even with all collectors compiled in",
                 moduleId in requiredModules,

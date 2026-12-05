@@ -10,7 +10,7 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import androidx.work.WorkManager
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.studyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.CollectionSettingsSyncWorker
@@ -51,6 +51,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowUsageStatsManager
+import com.openlattice.chronicle.collection.settings.effectiveSources
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, shadows = [SyncCollectionFailureTest.FailingUsageProvider::class])
@@ -118,7 +119,7 @@ class SyncCollectionFailureTest {
 
     private fun decide(usage: ParticipantDecision) = onPersistenceWorker {
         val dao = ChronicleDb.getInstance(context).collectionModuleStateDao()
-        dao.upsert(dao.get(CollectionModuleId.USAGE_EVENTS.id)!!.copy(decision = usage.name))
+        dao.upsert(dao.get(AndroidCollectionSource.USAGE_EVENTS.id)!!.copy(decision = usage.name))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(context)
     }
@@ -140,7 +141,7 @@ class SyncCollectionFailureTest {
                 assertTrue(calls.toString(), calls.none { it.startsWith("upload") })
             } else {
                 assertTrue("accepted lifecycle still collects",
-                    onPersistenceWorker { ResearchPersistenceGate.collectsNow(context, CollectionModuleId.DEVICE_LIFECYCLE) })
+                    onPersistenceWorker { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.DEVICE_LIFECYCLE) })
             }
         }
     }
@@ -167,20 +168,20 @@ class SyncCollectionFailureTest {
             .get(10, TimeUnit.SECONDS)
         assertTrue("the sync must queue a settings fetch", queued.any { !it.state.isFinished })
 
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val owner = onPersistenceWorker { ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!! }
         val current = requireNotNull(ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java)
             .fromJson(requireNotNull(owner.studyDisclosureJson))).collectionSettings
         // The revision disables battery; modules this build cannot collect stay off, as a server for it sends them.
-        val newer = current.copy(settingsVersion = current.settingsVersion + 1, modules = current.effectiveModules()
+        val newer = current.copy(settingsVersion = current.settingsVersion + 1, sources = current.effectiveSources()
             .mapValues { (id, setting) -> if (id == module || !DistributionModulePolicy.supports(id)) setting.copy(enabled = false) else setting })
         assertTrue(CollectionLoopStore.of(context).collects(module))
         calls.clear()
-        server { method -> if (method == "getDataCollectionSettings") newer else throw IOException("offline") }.use {
+        server { method -> if (method == "getAndroidCollectionSettings") newer else throw IOException("offline") }.use {
             assertEquals(ListenableWorker.Result.success(),
                 onPersistenceWorker { CollectionSettingsSyncWorker(context, auditWorkerParameters()).doWork() })
         }
-        assertTrue(calls.toString(), "getDataCollectionSettings" in calls)
+        assertTrue(calls.toString(), "getAndroidCollectionSettings" in calls)
         val applied = onPersistenceWorker { CollectionLoopStore.of(context).loadAll().getValue(module) }
         assertEquals(newer.settingsVersion, applied.appliedVersion)
         assertFalse("the disabled module stops collecting", CollectionLoopStore.of(context).collects(module))
@@ -212,7 +213,7 @@ class SyncCollectionFailureTest {
             assertEquals(ListenableWorker.Result.retry(),
                 onPersistenceWorker { CollectionSettingsSyncWorker(context, auditWorkerParameters()).doWork() })
         }
-        assertTrue(calls.toString(), "getDataCollectionSettings" in calls)
+        assertTrue(calls.toString(), "getAndroidCollectionSettings" in calls)
         assertEquals(modules, onPersistenceWorker { CollectionLoopStore.of(context).loadAll() })
     }
 

@@ -24,8 +24,8 @@ import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.device.HealthConnectPlatformGateTest
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
@@ -61,8 +61,8 @@ class DataSharingPermissionRecreationTest {
 
     @Before fun installActiveModulesWithMissingAccess() {
         AuditStores.install(context, true, mapOf(
-            CollectionModuleId.SENSOR_STEP_COUNTER to CollectionModuleSetting(enabled = true),
-            CollectionModuleId.HEALTH_CONNECT to CollectionModuleSetting(enabled = true,
+            AndroidCollectionSource.SENSOR_STEP_COUNTER to AndroidSourceSetting(enabled = true),
+            AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(enabled = true,
                 healthConnectRecordTypes = setOf(HealthConnectRecordType.STEPS)),
         ))
         val app = context as Application

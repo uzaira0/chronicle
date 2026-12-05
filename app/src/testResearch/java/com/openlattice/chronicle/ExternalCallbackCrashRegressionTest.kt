@@ -11,7 +11,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.InteractionPolicy
 import com.openlattice.chronicle.collection.interaction.InteractionCollectionService
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -73,13 +73,13 @@ class ExternalCallbackCrashRegressionTest {
             db.uploadServerDao().insert(UploadServerEntity(name = "study",
             url = "https://localhost", apiKey = "test-device-key", studyId = study.toString(),
                 participantId = "participant", sourceRandomDeviceId = "device"))
-            db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(CollectionModuleId.INTERACTION_EVENTS.id,
+            db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(AndroidCollectionSource.ACCESSIBILITY_INTERACTION.id,
                 true, "ACCEPTED", 1, false, 1)))
             ResearchPersistenceGate.initialize(context)
             val initialized = java.util.concurrent.CountDownLatch(1)
             ResearchPersistenceGate.executeAsync { initialized.countDown() }
             assertTrue(initialized.await(5, TimeUnit.SECONDS))
-            assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.INTERACTION_EVENTS))
+            assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.ACCESSIBILITY_INTERACTION))
             val policy = InteractionPolicySettings(context)
             assertTrue(policy.save(study, 1, true, InteractionPolicy.DEFAULT))
             org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")

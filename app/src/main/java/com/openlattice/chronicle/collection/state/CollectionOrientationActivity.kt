@@ -14,7 +14,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import android.view.accessibility.AccessibilityEvent
 import android.widget.ScrollView
@@ -38,7 +38,7 @@ import android.widget.ScrollView
  */
 class CollectionOrientationActivity : AppCompatActivity() {
 
-    private data class Step(val moduleId: CollectionModuleId, val required: Boolean)
+    private data class Step(val moduleId: AndroidCollectionSource, val required: Boolean)
 
     private lateinit var plan: ConsentPlan
     private lateinit var steps: List<Step>
@@ -51,15 +51,15 @@ class CollectionOrientationActivity : AppCompatActivity() {
             get() = state.get<Int>(CURRENT_STEP) ?: 0
             set(value) { state[CURRENT_STEP] = value }
 
-        fun decide(moduleId: CollectionModuleId, allow: Boolean?) {
+        fun decide(moduleId: AndroidCollectionSource, allow: Boolean?) {
             update(EXTRA_ACCEPTED_IDS, moduleId, allow == true)
             update(EXTRA_DECLINED_IDS, moduleId, allow == false)
         }
 
-        private fun ids(key: String): Set<CollectionModuleId> =
-            state.get<ArrayList<String>>(key).orEmpty().mapNotNull { CollectionModuleId.fromIdOrNull(it) }.toSet()
+        private fun ids(key: String): Set<AndroidCollectionSource> =
+            state.get<ArrayList<String>>(key).orEmpty().mapNotNull { AndroidCollectionSource.fromIdOrNull(it) }.toSet()
 
-        private fun update(key: String, moduleId: CollectionModuleId, selected: Boolean) {
+        private fun update(key: String, moduleId: AndroidCollectionSource, selected: Boolean) {
             val values = ids(key).toMutableSet()
             if (selected) values.add(moduleId) else values.remove(moduleId)
             state[key] = ArrayList(values.map { it.id })
@@ -83,7 +83,7 @@ class CollectionOrientationActivity : AppCompatActivity() {
         val optional = intent.idList(EXTRA_OPTIONAL_IDS)
         val healthConnectRecordTypes = intent.healthConnectRecordTypes()
         if (
-            CollectionModuleId.HEALTH_CONNECT in (required + optional) &&
+            AndroidCollectionSource.HEALTH_CONNECT in (required + optional) &&
             healthConnectRecordTypes.isEmpty()
         ) {
             // Fail closed if an internal caller or a restored/tampered intent omitted the exact
@@ -214,8 +214,8 @@ class CollectionOrientationActivity : AppCompatActivity() {
     private fun bullets(items: List<String>): String =
         if (items.isEmpty()) getString(R.string.orientation_none) else items.joinToString("\n") { "•  $it" }
 
-    private fun Intent.idList(key: String): List<CollectionModuleId> =
-        getStringArrayListExtra(key).orEmpty().mapNotNull { CollectionModuleId.fromIdOrNull(it) }
+    private fun Intent.idList(key: String): List<AndroidCollectionSource> =
+        getStringArrayListExtra(key).orEmpty().mapNotNull { AndroidCollectionSource.fromIdOrNull(it) }
 
     private fun Intent.healthConnectRecordTypes(): Set<HealthConnectRecordType> =
         getStringArrayListExtra(EXTRA_HEALTH_CONNECT_RECORD_TYPES).orEmpty()
@@ -245,13 +245,13 @@ class CollectionOrientationActivity : AppCompatActivity() {
                 )
 
         /** Parses the accepted module-id set from a successful result intent. */
-        fun acceptedFrom(data: Intent?): Set<CollectionModuleId> =
+        fun acceptedFrom(data: Intent?): Set<AndroidCollectionSource> =
             data?.getStringArrayListExtra(EXTRA_ACCEPTED_IDS).orEmpty()
-                .mapNotNull { CollectionModuleId.fromIdOrNull(it) }.toSet()
+                .mapNotNull { AndroidCollectionSource.fromIdOrNull(it) }.toSet()
 
         /** Parses the declined module-id set from a successful result intent. */
-        fun declinedFrom(data: Intent?): Set<CollectionModuleId> =
+        fun declinedFrom(data: Intent?): Set<AndroidCollectionSource> =
             data?.getStringArrayListExtra(EXTRA_DECLINED_IDS).orEmpty()
-                .mapNotNull { CollectionModuleId.fromIdOrNull(it) }.toSet()
+                .mapNotNull { AndroidCollectionSource.fromIdOrNull(it) }.toSet()
     }
 }

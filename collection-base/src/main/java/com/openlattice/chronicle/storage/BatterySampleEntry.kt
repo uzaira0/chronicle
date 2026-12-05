@@ -8,7 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 /**
  * Room row for one battery-telemetry sample, stored in the `battery_samples` table.
  *
- * The structured analogue of [SensorSampleEntry] for the `battery_telemetry` collection
+ * The structured analogue of [SensorSampleEntry] for the `android_battery` collection
  * module (see `docs/SENSING-EXPANSION-DESIGN.md` §5). Enum-valued fields ([chargingState],
  * [plugType], [health]) are persisted as their enum `name` strings — mirroring how
  * [SensorSampleEntry] stores `sensorType` as a string — so the table needs no Room

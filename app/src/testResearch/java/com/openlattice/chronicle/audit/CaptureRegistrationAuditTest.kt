@@ -5,8 +5,8 @@ import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.gms.tasks.Tasks
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.activity.ACTIVITY_REGISTRATION_MODULE_EXTRA
 import com.openlattice.chronicle.collection.activity.ACTIVITY_REGISTRATION_PREFS
 import com.openlattice.chronicle.collection.activity.ACTIVITY_REGISTRATION_SCOPE_EXTRA
@@ -36,8 +36,8 @@ class CaptureRegistrationAuditTest {
     @get:Rule val persistence = BackgroundPersistenceRule()
     @Test fun failedRegistrationOpensOneAccessEpisodeAndRecoveryClosesIt() {
         val context=ApplicationProvider.getApplicationContext<Context>()
-        AuditStores.install(context,true,mapOf(CollectionModuleId.SLEEP to CollectionModuleSetting(true),
-            CollectionModuleId.ACTIVITY_RECOGNITION to CollectionModuleSetting(true)))
+        AuditStores.install(context,true,mapOf(AndroidCollectionSource.SLEEP_SEGMENTS to AndroidSourceSetting(true),
+            AndroidCollectionSource.ACTIVITY_RECOGNITION to AndroidSourceSetting(true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery();ResearchPersistenceGate.initialize(context)
         shadowOf(context as Application).grantPermissions("android.permission.ACTIVITY_RECOGNITION")
         var registrationTask = Tasks.forException<Void>(IOException("unique-private-gms-sentinel"))
@@ -57,7 +57,8 @@ class CaptureRegistrationAuditTest {
             repeat(2){register();shadowOf(Looper.getMainLooper()).idle()}
             repeat(100) { if (losses() < 2) Thread.sleep(20) }
             assertEquals(2,losses())
-            val failed=CollectionCapabilityResolver.resolve(CollectionModuleId.SLEEP,CollectionCapabilityResolver.snapshot(context).copy(
+            val failed=CollectionCapabilityResolver.resolve(AndroidCollectionSource.SLEEP_SEGMENTS,
+                CollectionCapabilityResolver.snapshot(context).copy(
                 googleServicesAvailable=true))
             assertFalse(failed.canCollectNow);assertTrue(failed.message.contains("retry",ignoreCase=true))
             registrationTask = Tasks.forResult<Void>(null)
@@ -65,7 +66,8 @@ class CaptureRegistrationAuditTest {
             val flushed = CountDownLatch(1)
             ResearchPersistenceGate.executeAsync { flushed.countDown() }
             assertTrue(flushed.await(5, TimeUnit.SECONDS))
-            val recovered=CollectionCapabilityResolver.resolve(CollectionModuleId.SLEEP,CollectionCapabilityResolver.snapshot(context).copy(
+            val recovered=CollectionCapabilityResolver.resolve(AndroidCollectionSource.SLEEP_SEGMENTS,
+                CollectionCapabilityResolver.snapshot(context).copy(
                 googleServicesAvailable=true))
             assertTrue(recovered.canCollectNow);assertEquals(2,losses())
             registrationTask = Tasks.forException<Void>(IOException("synthetic"))
@@ -78,8 +80,8 @@ class CaptureRegistrationAuditTest {
     @Test fun unavailablePlayServicesReportsBothEnabledCaptureModules() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         AuditStores.install(context, true, mapOf(
-            CollectionModuleId.SLEEP to CollectionModuleSetting(true),
-            CollectionModuleId.ACTIVITY_RECOGNITION to CollectionModuleSetting(true),
+            AndroidCollectionSource.SLEEP_SEGMENTS to AndroidSourceSetting(true),
+            AndroidCollectionSource.ACTIVITY_RECOGNITION to AndroidSourceSetting(true),
         ))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery(); ResearchPersistenceGate.initialize(context)
         repeat(2) { SleepActivityCaptureController.ensureRegistration(context, { false }) { _, _ -> error("registration must not run") } }

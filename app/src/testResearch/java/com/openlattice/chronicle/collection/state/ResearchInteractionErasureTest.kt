@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.state
 
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.InteractionPolicy
 import com.openlattice.chronicle.collection.interaction.InteractionCollectionService
 import com.openlattice.chronicle.preferences.InteractionPolicySettings
@@ -34,10 +34,10 @@ class ResearchInteractionErasureTest : ResearchErasureTestFixture() {
             service.onAccessibilityEvent(scroll(100, 10))
             awaitInteractionRows(1)
             val initial = db.interactionSampleDao().getOldest(10).single()
-            decide(CollectionModuleId.INTERACTION_EVENTS, false)
+            decide(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, false)
             service.onAccessibilityEvent(scroll(200, -10))
             assertEquals(0, db.interactionSampleDao().count())
-            decide(CollectionModuleId.INTERACTION_EVENTS, true)
+            decide(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, true)
             service.onAccessibilityEvent(scroll(300, -10))
             awaitInteractionRows(1)
             val accepted = db.interactionSampleDao().getOldest(10).single()
@@ -66,7 +66,7 @@ class ResearchInteractionErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun acceptedCallbackMayFinishDuringHoldWhileNewObservationsRemainClosed() {
-        val module = CollectionModuleId.NOTIFICATION_ACTIVITY
+        val module = AndroidCollectionSource.NOTIFICATION_ACTIVITY
         val origin = ResearchPersistenceGate.captureObservation(context, module)
         val expected = owner
         consent(module, ParticipantDecision.ACCEPTED, enabled = false)
@@ -84,7 +84,7 @@ class ResearchInteractionErasureTest : ResearchErasureTestFixture() {
         persistLifecycleEntries(db, listOf(
             QueueEntry(System.currentTimeMillis(), 1, JsonSerializer.serializeQueueEntry(events))))
         assertNotNull(db.lifecycleStateDao().get("network_state"))
-        decide(CollectionModuleId.DEVICE_LIFECYCLE, false)
+        decide(AndroidCollectionSource.DEVICE_LIFECYCLE, false)
         DeviceStateSampler(context).poll()
         assertNull(db.lifecycleStateDao().get("network_state"))
         assertTrue(context.getSharedPreferences("chronicle_device_state", Context.MODE_PRIVATE).all.isEmpty())
@@ -97,8 +97,8 @@ class ResearchInteractionErasureTest : ResearchErasureTestFixture() {
                 DeviceLifecycleEventRecorder.recordObserved(context) {
                     listOfNotNull(DeviceLifecycleEventRecorder.lowMemoryEvent(10))
                 }
-                decideOnWorker(CollectionModuleId.DEVICE_LIFECYCLE, false)
-                decideOnWorker(CollectionModuleId.DEVICE_LIFECYCLE, true)
+                decideOnWorker(AndroidCollectionSource.DEVICE_LIFECYCLE, false)
+                decideOnWorker(AndroidCollectionSource.DEVICE_LIFECYCLE, true)
             }
         }
         val drained = CountDownLatch(1)

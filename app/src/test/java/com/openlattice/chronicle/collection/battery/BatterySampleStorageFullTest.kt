@@ -7,7 +7,7 @@ import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.BatterySampleSink
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -53,7 +53,7 @@ class BatterySampleStorageFullTest {
     /** The module as BatteryTelemetryModuleHolder wires it, built per test so each test has its own store. */
     private fun module(db: ChronicleDb) = BatteryTelemetryCollectionModule(
         sink = BatterySampleSink(db.batterySampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.BATTERY_TELEMETRY)),
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.BATTERY)),
         source = { BatteryReading(37, BatteryChargingState.DISCHARGING, BatteryPlugType.UNPLUGGED, 291, 3812, BatteryHealth.GOOD) },
         enrolled = { true },
         accounting = gateBatchAccounting(context, LocalUploadModuleFamily.BATTERY),

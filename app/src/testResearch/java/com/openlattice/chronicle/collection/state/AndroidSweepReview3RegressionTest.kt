@@ -9,7 +9,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.BatterySampleSink
 import com.openlattice.chronicle.preferences.EnrollmentSettings
@@ -56,7 +56,7 @@ class AndroidSweepReview3RegressionTest {
     private val fence get() = ResearchErasureFence(context)
     private val failReads = AtomicBoolean()
     private val mainQueries = AtomicInteger()
-    private val module = CollectionModuleId.BATTERY_TELEMETRY
+    private val module = AndroidCollectionSource.BATTERY
 
     private fun <T> worker(action: () -> T): T {
         val result = CompletableFuture<T>()
@@ -85,7 +85,7 @@ class AndroidSweepReview3RegressionTest {
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant-A", sourceRandomDeviceId = "device"))
         original = db.uploadServerDao().getConfiguredServer()!!
-        CollectionModuleId.values().filter { it.active }.forEach {
+        AndroidCollectionSource.values().filter { it.active }.forEach {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(it.id, true,
                 ParticipantDecision.ACCEPTED.name, 0, false, 1)))
         }
@@ -232,7 +232,7 @@ class AndroidSweepReview3RegressionTest {
             "UTC", 50, "DISCHARGING", "NONE", 200, 4000, "GOOD") })
         db.usagePollCheckpointDao().upsert(UsagePollCheckpointEntity("old-owner-checkpoint", 100))
         val oldArchive = archive("retiring-owner", original)
-        ResearchPersistenceGate.stop { fence.erase(setOf(module, CollectionModuleId.USAGE_EVENTS),
+        ResearchPersistenceGate.stop { fence.erase(setOf(module, AndroidCollectionSource.USAGE_EVENTS),
             ownerKey = ResearchErasureFence.enrollmentKey(original))
             fence.markRecoveryErasure(scope(original))
         }

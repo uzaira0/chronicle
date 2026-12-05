@@ -1,10 +1,8 @@
 package com.openlattice.chronicle.collection.state
 
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.moduleDecisionSurvives
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.requiredDeclineStands
-
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.sourceDecisionSurvives
 import com.openlattice.chronicle.collection.settings.ResolvedModuleSetting
 
 /**
@@ -59,7 +57,7 @@ public enum class ModuleTransitionType {
 
 /** One module's computed transition: the [type] and the [newState] to persist. */
 public data class ModuleTransition(
-    val moduleId: CollectionModuleId,
+    val moduleId: AndroidCollectionSource,
     val type: ModuleTransitionType,
     val newState: CollectionModuleState,
 ) {
@@ -80,11 +78,11 @@ public data class ModuleTransition(
 
 /** Result of applying participant decisions to a set of modules. */
 public data class DecisionResult(
-    val newStates: Map<CollectionModuleId, CollectionModuleState>,
+    val newStates: Map<AndroidCollectionSource, CollectionModuleState>,
     /** Modules that transitioned to ACTIVE as a result (start these + report them). */
-    val activated: Set<CollectionModuleId>,
+    val activated: Set<AndroidCollectionSource>,
     /** Modules that transitioned to DECLINED as a result (stop these + report them). */
-    val deactivated: Set<CollectionModuleId>,
+    val deactivated: Set<AndroidCollectionSource>,
 )
 
 /**
@@ -109,26 +107,26 @@ public object CollectionStateMachine {
      * whose collection seam consults `CollectionGate`. Only these enter the consent
      * lifecycle and surface on the consent screens / Data Sharing tab.
      *
-     * The operational modules — `upload_telemetry` (diagnostics), `sensor_availability`
-     * (device capability), `questionnaire` (local notification scheduling; the
+     * The operational modules — `android_upload_diagnostics` (diagnostics), `android_sensor_availability`
+     * (device capability), `android_questionnaire` (local notification scheduling; the
      * questionnaire itself is a web form) — are deliberately **excluded**: their behaviour
      * is not gated by `CollectionGate`, so listing them on a consent screen would imply a
      * control the decision does not exert (misleading consent) while changing nothing about
      * whether they run.
      *
-     * `user_identification` is consent-gated as well as locally enabled. The authoritative
+     * `android_user_identification` is consent-gated as well as locally enabled. The authoritative
      * collection decision controls whether unlock prompts and participant labels may run; the
      * local "Identify user" switch can only narrow that authorization, never expand it.
      *
-     * Each hardware sensor is its own consent-gated module: every `sensor_*` id is included individually, so a participant decides
+     * Each hardware sensor is its own consent-gated module: every `android_sensor_*` id is included individually, so a participant decides
      * each sensor on its own.
      *
      * **Invariant:** this set MUST equal the set of `CollectionGate.collects(...)` call
      * sites in the module holders.
      */
     @JvmStatic
-    public val ACK_GATED_MODULES: Set<CollectionModuleId> =
-        AndroidDataCollectionSetting.androidSupportedModuleIds.filterTo(LinkedHashSet()) { it.consentGated }
+    public val ACK_GATED_MODULES: Set<AndroidCollectionSource> =
+        AndroidCollectionSource.activeSources.filterTo(LinkedHashSet()) { it.consentGated }
 
     /**
      * Computes the transition for every **consent-gated** module in [resolved] (see
@@ -137,12 +135,12 @@ public object CollectionStateMachine {
      * modules in [resolved] are ignored. A module absent from [previous] is treated as
      * INACTIVE (fresh install / first enrollment).
      *
-     * @param settingVersion the version of the `AndroidDataCollectionSetting` being applied.
+     * @param settingVersion the `settingsVersion` of the Android collection settings being applied.
      */
     @JvmStatic
     public fun reconcile(
-        previous: Map<CollectionModuleId, CollectionModuleState>,
-        resolved: Map<CollectionModuleId, ResolvedModuleSetting>,
+        previous: Map<AndroidCollectionSource, CollectionModuleState>,
+        resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>,
         settingVersion: Int,
     ): List<ModuleTransition> = resolved
         .filterKeys { it in ACK_GATED_MODULES }
@@ -153,7 +151,7 @@ public object CollectionStateMachine {
             // C3: a decision survives every edit of an enabled module; only a disable then re-enable (the server's
             // consent epoch past the version this phone last applied) asks again.
             val prev = if (resolvedSetting.enabled && !declineStands &&
-                !moduleDecisionSurvives(resolvedSetting.setting, prior.appliedVersion, prior.serverEnabled)) {
+                !sourceDecisionSurvives(resolvedSetting.setting, prior.appliedVersion, prior.serverEnabled)) {
                 prior.toInactive(settingVersion)
             } else prior
             when {
@@ -165,7 +163,7 @@ public object CollectionStateMachine {
 
     /** Study intent = NOT COLLECTED. */
     private fun disableTransition(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         prev: CollectionModuleState,
         version: Int,
     ): ModuleTransition = transition(moduleId,
@@ -176,7 +174,7 @@ public object CollectionStateMachine {
 
     /** Study intent = REQUIRED. */
     private fun requiredTransition(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         prev: CollectionModuleState,
         version: Int
     ): ModuleTransition = when (prev.decision) {
@@ -207,7 +205,7 @@ public object CollectionStateMachine {
 
     /** Study intent = OPTIONAL. */
     private fun optionalTransition(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         prev: CollectionModuleState,
         version: Int
     ): ModuleTransition = when (prev.decision) {
@@ -243,12 +241,12 @@ public object CollectionStateMachine {
      */
     @JvmStatic
     public fun decide(
-        previous: Map<CollectionModuleId, CollectionModuleState>,
-        decisions: Map<CollectionModuleId, ParticipantDecision>,
+        previous: Map<AndroidCollectionSource, CollectionModuleState>,
+        decisions: Map<AndroidCollectionSource, ParticipantDecision>,
         nowEpochMillis: Long,
     ): DecisionResult {
-        val activated = mutableSetOf<CollectionModuleId>()
-        val deactivated = mutableSetOf<CollectionModuleId>()
+        val activated = mutableSetOf<AndroidCollectionSource>()
+        val deactivated = mutableSetOf<AndroidCollectionSource>()
         val newStates = previous.mapValues { (moduleId, state) ->
             val decision = decisions[moduleId] ?: return@mapValues state
             if (!state.serverEnabled) return@mapValues state
@@ -337,7 +335,7 @@ public object CollectionStateMachine {
         )
 
     private fun transition(
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         type: ModuleTransitionType,
         newState: CollectionModuleState,
     ): ModuleTransition = ModuleTransition(moduleId, type, newState)

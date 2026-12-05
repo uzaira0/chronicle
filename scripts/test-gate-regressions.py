@@ -347,7 +347,7 @@ index = int(counter.read_text()) if counter.exists() else 0
 counter.write_text(str(index + 1))
 args = sys.argv[1:]
 url = next(arg for arg in args if arg.startswith('http'))
-assert '/chronicle/v4/study/' in url and url.endswith('/android/sensors'), url
+assert '/chronicle/v4/study/' in url and url.endswith('/android/sensors/receipt'), url
 assert 'X-Api-Key: synthetic-fixture-key' in args
 assert 'X-Chronicle-Random-Device-Id: synthetic-device' in args
 assert '--connect-timeout' in args and '--max-time' in args

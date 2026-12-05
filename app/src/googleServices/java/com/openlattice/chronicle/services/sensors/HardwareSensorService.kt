@@ -19,7 +19,6 @@ import androidx.core.content.ContextCompat
 import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.directboot.DirectBootDrainWorker
 import com.openlattice.chronicle.collection.directboot.DirectBootSampleBuffer
 import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
@@ -57,6 +56,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 
 private val TAG = HardwareSensorService::class.java.simpleName
 
@@ -600,7 +600,7 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
                 built.onPersistentRegistrationLost(sensorType)
             }
         },
-        captureAdmission = { ResearchPersistenceGate.captureObservation(appContext, SensorCollectionModules.moduleFor(it)) },
+        captureAdmission = { ResearchPersistenceGate.captureObservation(appContext, AndroidCollectionSource.forSensor(it)) },
         // The step counter without activity recognition: a COLLECTION_ACCESS_MISSING diagnostic for the study, and the
         // dashboard's access card, instead of three silent registration retries.
         onAccessMissing = { _, _ -> recordCollectionAccessLoss(appContext) },
@@ -610,7 +610,7 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
         settings = SensorSettingsRuntimeSettings(appContext),
         retainOnStop = true,
         sampleLease = { ResearchPersistenceGate.withReadLease(it) },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(appContext, SensorCollectionModules.moduleFor(it)) },
+        observationAdmission = { ResearchPersistenceGate.captureObservation(appContext, AndroidCollectionSource.forSensor(it)) },
         sink = SensorSampleSink(
             db.sensorSampleDao(),
             persistenceGuard = ResearchPersistenceGate.guard(appContext),
@@ -620,7 +620,7 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
         // legacy path started this service, no sample for a given sensor is persisted until
         // that sensor's module is server-enabled AND acknowledged on-device. Fail-closed.
         collectionGate = { sensorType ->
-            ResearchPersistenceGate.collectsNow(appContext, SensorCollectionModules.moduleFor(sensorType))
+            ResearchPersistenceGate.collectsNow(appContext, AndroidCollectionSource.forSensor(sensorType))
         },
         collectionAdmission = { !isDestroyed() && StorageAdmission.cachedAllowed(appContext) },
         prepareCollection = { !isDestroyed() && StorageAdmission.allowed(appContext) },

@@ -3,9 +3,11 @@ package com.openlattice.chronicle.collection.state
 import android.content.Context
 import android.util.Log
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidFlavour
 import com.openlattice.chronicle.collection.ConsentTrigger
+import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LifecycleStateEntity
@@ -14,6 +16,7 @@ import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.PendingCollectionAckEntity
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.nextDecisionSeq
+import com.openlattice.chronicle.storage.PendingCollectionAckKey
 import com.squareup.moshi.JsonDataException
 import java.io.IOException
 import java.time.OffsetDateTime
@@ -26,9 +29,12 @@ data class PendingCollectionAckRecord(
     val studyId: String? = null,
     val participantId: String? = null,
     val sourceRandomDeviceId: String? = null,
-    val acceptedModuleIds: List<String>,
-    val declinedModuleIds: List<String>,
-    val unavailableModuleIds: List<String>? = null,
+    /** [com.openlattice.chronicle.collection.AndroidCollectionSource] ids the participant accepted. */
+    val acceptedSourceIds: List<String>,
+    /** Source ids the participant declined. */
+    val declinedSourceIds: List<String>,
+    /** Device-dependent source ids this phone cannot collect. */
+    val unavailableSourceIds: List<String>? = null,
     val trigger: String,
     val acknowledgedAt: String,
     val settingsVersion: Int? = null,
@@ -39,24 +45,12 @@ data class PendingCollectionAckRecord(
     /** B8: the decision's sequence number; a retry after a lost response is recognized by it. */
     val decisionSeq: Long? = null,
 ) {
-    fun stableKey(): String =
-        listOf(
-            serverId.toString(),
-            studyId.orEmpty(),
-            participantId.orEmpty(),
-            sourceRandomDeviceId.orEmpty(),
-            acceptedModuleIds.sorted().joinToString(","),
-            declinedModuleIds.sorted().joinToString(","),
-            unavailableModuleIds.orEmpty().sorted().joinToString(","),
-            trigger,
-            acknowledgedAt,
-            settingsVersion?.toString().orEmpty(),
-            disclosureVersion.orEmpty(),
-            manifestDigest.orEmpty(),
-            decisionSeq?.toString().orEmpty(),
-        ).joinToString("|")
+    fun stableKey(): String = PendingCollectionAckKey(
+        serverId, studyId, participantId, sourceRandomDeviceId, acceptedSourceIds, declinedSourceIds,
+        unavailableSourceIds.orEmpty(), trigger, acknowledgedAt, settingsVersion, disclosureVersion, manifestDigest, decisionSeq,
+    ).stableKey
 
-    fun discardReason(acknowledgment: CollectionAcknowledgment?): PendingCollectionAckDiscardReason? = when {
+    fun discardReason(acknowledgment: AndroidCollectionAcknowledgment?): PendingCollectionAckDiscardReason? = when {
         acknowledgment == null -> PendingCollectionAckDiscardReason.INVALID_ACKNOWLEDGMENT
         !hasCompleteEnrollmentIdentity() ->
             PendingCollectionAckDiscardReason.INCOMPLETE_IDENTITY
@@ -78,55 +72,64 @@ data class PendingCollectionAckRecord(
             disclosureVersion == server.disclosureVersion &&
             manifestDigest == server.manifestDigest
 
-    fun toAcknowledgmentOrNull(): CollectionAcknowledgment? {
-        fun decodeExact(ids: List<String>): Set<CollectionModuleId>? {
-            val decoded = ids.map { id -> CollectionModuleId.fromIdOrNull(id) ?: return null }
+    /**
+     * The acknowledgment to send, reported for this build's flavour ([DistributionChannel.flavour]): the install that
+     * took the decision is the one that sends it. Null when the record cannot be sent as recorded: an id this build
+     * does not know, nothing decided, or a decision the flavour cannot take (the model's own validation).
+     */
+    fun toAcknowledgmentOrNull(
+        flavour: AndroidFlavour = DistributionChannel.current().flavour,
+    ): AndroidCollectionAcknowledgment? {
+        fun decodeExact(ids: List<String>): Set<AndroidCollectionSource>? {
+            val decoded = ids.map { id -> AndroidCollectionSource.fromIdOrNull(id) ?: return null }
             return decoded.toSet()
         }
-        val accepted = decodeExact(acceptedModuleIds) ?: return null
-        val declined = decodeExact(declinedModuleIds) ?: return null
-        val unavailable = decodeExact(unavailableModuleIds.orEmpty()) ?: return null
+        val accepted = decodeExact(acceptedSourceIds) ?: return null
+        val declined = decodeExact(declinedSourceIds) ?: return null
+        val unavailable = decodeExact(unavailableSourceIds.orEmpty()) ?: return null
         if (accepted.isEmpty() && declined.isEmpty() && unavailable.isEmpty()) return null
         val parsedTrigger = runCatching { ConsentTrigger.valueOf(trigger) }.getOrNull() ?: return null
         val parsedAt = runCatching { OffsetDateTime.parse(acknowledgedAt) }.getOrNull() ?: return null
-        return CollectionAcknowledgment(
-            acknowledgedModules = accepted,
-            acknowledgedAt = parsedAt,
-            declinedModules = declined,
-            unavailableModules = unavailable,
-            trigger = parsedTrigger,
-            appVersion = appVersion,
-            settingsVersion = settingsVersion,
-            disclosureVersion = disclosureVersion?.takeIf { manifestDigest != null },
-            manifestDigest = manifestDigest?.takeIf { disclosureVersion != null },
-            decisionSeq = decisionSeq,
-        )
+        return runCatching {
+            AndroidCollectionAcknowledgment(
+                flavour = flavour,
+                acknowledgedSources = accepted,
+                acknowledgedAt = parsedAt,
+                declinedSources = declined,
+                unavailableSources = unavailable,
+                trigger = parsedTrigger,
+                appVersion = appVersion,
+                settingsVersion = settingsVersion,
+                disclosureVersion = disclosureVersion?.takeIf { manifestDigest != null },
+                manifestDigest = manifestDigest?.takeIf { disclosureVersion != null },
+                decisionSeq = decisionSeq,
+            )
+        }.getOrNull()
     }
 
     companion object {
         fun from(
             server: UploadServerEntity,
-            accepted: Set<CollectionModuleId>,
-            declined: Set<CollectionModuleId>,
-            unavailable: Set<CollectionModuleId> = emptySet(),
+            accepted: Set<AndroidCollectionSource>,
+            declined: Set<AndroidCollectionSource>,
+            unavailable: Set<AndroidCollectionSource> = emptySet(),
             trigger: ConsentTrigger,
             acknowledgedAt: OffsetDateTime,
             settingsVersion: Int? = null,
-            appVersion: String? = currentAppVersion(),
         ): PendingCollectionAckRecord = PendingCollectionAckRecord(
             serverId = server.id,
             studyId = server.studyId,
             participantId = server.participantId,
             sourceRandomDeviceId = server.sourceRandomDeviceId,
-            acceptedModuleIds = accepted.map { it.id }.sorted(),
-            declinedModuleIds = declined.map { it.id }.sorted(),
-            unavailableModuleIds = unavailable.map { it.id }.sorted(),
+            acceptedSourceIds = accepted.map { it.id }.sorted(),
+            declinedSourceIds = declined.map { it.id }.sorted(),
+            unavailableSourceIds = unavailable.map { it.id }.sorted(),
             trigger = trigger.name,
             acknowledgedAt = acknowledgedAt.toString(),
             settingsVersion = settingsVersion,
             disclosureVersion = server.disclosureVersion,
             manifestDigest = server.manifestDigest,
-            appVersion = appVersion,
+            appVersion = currentAppVersion(),
         )
     }
 }

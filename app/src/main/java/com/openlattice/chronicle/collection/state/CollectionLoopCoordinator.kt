@@ -14,15 +14,15 @@ import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidFlavour
+import com.openlattice.chronicle.collection.DeviceCollectionCapability
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.InteractionPolicy
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.device.AndroidAppNetworkUsageSource
@@ -66,11 +66,15 @@ import com.openlattice.chronicle.storage.nextDecisionSeq
 import java.net.HttpURLConnection
 import java.time.OffsetDateTime
 import java.util.UUID
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
+import com.openlattice.chronicle.collection.settings.effectiveSources
+import com.openlattice.chronicle.collection.settings.isSensorSource
 
 internal data class EnrollmentModulePartition(
-    val accepted: Set<CollectionModuleId>,
-    val declined: Set<CollectionModuleId>,
-    val unavailable: Set<CollectionModuleId>,
+    val accepted: Set<AndroidCollectionSource>,
+    val declined: Set<AndroidCollectionSource>,
+    val unavailable: Set<AndroidCollectionSource>,
     val settingsVersion: Int,
 )
 
@@ -96,30 +100,32 @@ internal class UnsupportedStudyModulesException(message: String) : IllegalArgume
 
 internal enum class SettingsApplicationOutcome { APPLIED, UNAPPLIABLE, RETRY }
 
-internal fun requireSupportedCollectionPolicies(fetched: AndroidDataCollectionSetting) {
+internal fun requireSupportedCollectionPolicies(fetched: AndroidCollectionSettings) {
     val distribution = DistributionChannel.current()
-    val requestedEnabledModules = fetched.effectiveEnabledModuleIds() +
-        fetched.modules.filterValues { it.enabled }.keys
+    // A reserved source the projection names as enabled is refused too: no collector implements it.
+    val requestedEnabledModules = fetched.effectiveEnabledSources() +
+        fetched.sources.filterValues { it.enabled }.keys
     val unsupportedModules = requestedEnabledModules
-        .filterNot { DistributionModulePolicy.supports(distribution, it) }
+        .filterNot { it.active && DistributionModulePolicy.supports(distribution, it) }
     if (unsupportedModules.isNotEmpty()) {
         throw UnsupportedStudyModulesException(
-            "Modules not available on this build (${distribution.name.lowercase()}): " +
+            "Sources not collected by the ${distribution.flavour.name} build: " +
                 unsupportedModules.joinToString { it.id },
         )
     }
     if (distribution.minimalPublic) {
-        require(fetched.effectiveModules().getValue(CollectionModuleId.UPLOAD_TELEMETRY).enabled) {
+        require(fetched.effectiveSources().getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled) {
             "${distribution.name.lowercase()} release requires disclosed upload diagnostics"
         }
     }
 
-    fetched.effectiveModules().forEach { (moduleId, setting) ->
-        val customCollectionCadenceSupported = moduleId in ExpansionPullSchedule.INTERVAL_GATED_MODULES
-        require(customCollectionCadenceSupported || setting.collectionCadence == CollectionCadence.DEFAULT_COLLECTION) {
+    fetched.effectiveSources().forEach { (moduleId, setting) ->
+        // effectiveSources() keeps a collectionCadence only on a source whose ontology options accept one.
+        val cadence = setting.collectionCadence ?: return@forEach
+        require(moduleId in ExpansionPullSchedule.INTERVAL_GATED_SOURCES) {
             "${moduleId.id} uses a collection cadence that its runtime collector does not honor"
         }
-        require(setting.collectionCadence.jitterSeconds == 0L) {
+        require(cadence.jitterSeconds == 0L) {
             "${moduleId.id} uses unsupported collection-cadence jitter"
         }
     }
@@ -127,18 +133,22 @@ internal fun requireSupportedCollectionPolicies(fetched: AndroidDataCollectionSe
 
 /** Validates the exact server-stamped enrollment consent/capability partition. */
 internal fun validateEnrollmentModulePartition(
-    fetched: AndroidDataCollectionSetting,
-    accepted: Set<CollectionModuleId>,
-    declined: Set<CollectionModuleId>,
-    unavailable: Set<CollectionModuleId>,
+    fetched: AndroidCollectionSettings,
+    accepted: Set<AndroidCollectionSource>,
+    declined: Set<AndroidCollectionSource>,
+    unavailable: Set<AndroidCollectionSource>,
+    flavour: AndroidFlavour = DistributionChannel.current().flavour,
 ): EnrollmentModulePartition {
-    val effectiveModules = fetched.effectiveModules()
-    val enabled = fetched.effectiveEnabledModuleIds()
+    val effectiveModules = fetched.effectiveSources()
+    val enabled = fetched.effectiveEnabledSources()
     require(accepted.intersect(declined).isEmpty()) { "Accepted and declined modules overlap" }
     require(accepted.intersect(unavailable).isEmpty()) { "Accepted and unavailable modules overlap" }
     require(declined.intersect(unavailable).isEmpty()) { "Declined and unavailable modules overlap" }
-    require(unavailable.all(SensorCollectionModules::isSensorModule)) {
-        "Only per-sensor hardware modules may be unavailable"
+    // The server's rule (DeviceCollectionCapability): only a source this build does not collect, or a device-dependent
+    // one, may be unavailable. This build refuses a study that enables a source it does not collect
+    // (requireSupportedCollectionPolicies), so here that leaves the device-dependent hardware sensors.
+    require(unavailable.all { DeviceCollectionCapability.mayBeUnavailable(flavour, it) }) {
+        "Only a device-dependent source may be unavailable on the ${flavour.name} build"
     }
     require(accepted + declined + unavailable == enabled) {
         "Enrollment evidence must partition every effective enabled module exactly once"
@@ -157,16 +167,19 @@ internal fun validateEnrollmentModulePartition(
     )
 }
 
-/** Derives unavailable sensors from hardware, then validates the exhaustive partition. */
+/**
+ * Derives the unavailable sources (the device-dependent ones this phone lacks: every device-dependent source samples a
+ * hardware sensor), then validates the exhaustive partition.
+ */
 internal fun enrollmentModulePartition(
-    fetched: AndroidDataCollectionSetting,
-    availableSensorModules: Set<CollectionModuleId>,
-    accepted: Set<CollectionModuleId>,
-    declined: Set<CollectionModuleId>,
+    fetched: AndroidCollectionSettings,
+    availableSensorModules: Set<AndroidCollectionSource>,
+    accepted: Set<AndroidCollectionSource>,
+    declined: Set<AndroidCollectionSource>,
 ): EnrollmentModulePartition {
-    val enabled = fetched.effectiveEnabledModuleIds()
+    val enabled = fetched.effectiveEnabledSources()
     val unavailable = enabled.filterTo(linkedSetOf()) { moduleId ->
-        SensorCollectionModules.isSensorModule(moduleId) && moduleId !in availableSensorModules
+        moduleId.deviceDependent && moduleId !in availableSensorModules
     }
     // The orientation wizard intentionally presents only modules whose runtime collection seam is
     // participant-controlled. Enabled operational modules (for example upload telemetry and sensor
@@ -219,7 +232,7 @@ class CollectionLoopCoordinator(context: Context) {
         /**
          * Drops per-sensor modules whose hardware this device does not physically have from
          * [resolved], leaving every non-sensor module and every device-present sensor module
-         * intact. [availableSensorModules] is the set of `sensor_*` module ids the device
+         * intact. [availableSensorModules] is the set of `android_sensor_*` module ids the device
          * actually carries (see [availableSensorModules]).
          *
          * Sensor consent must be hardware-aware: a study may enable a sensor (for example a
@@ -233,11 +246,11 @@ class CollectionLoopCoordinator(context: Context) {
          */
         @JvmStatic
         public fun retainCollectableSensors(
-            resolved: Map<CollectionModuleId, ResolvedModuleSetting>,
-            availableSensorModules: Set<CollectionModuleId>,
-        ): Map<CollectionModuleId, ResolvedModuleSetting> =
+            resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>,
+            availableSensorModules: Set<AndroidCollectionSource>,
+        ): Map<AndroidCollectionSource, ResolvedModuleSetting> =
             resolved.filterKeys { id ->
-                !SensorCollectionModules.isSensorModule(id) || id in availableSensorModules
+                !id.isSensorSource || id in availableSensorModules
             }
 
         @JvmStatic
@@ -245,7 +258,7 @@ class CollectionLoopCoordinator(context: Context) {
             pending: List<PendingCollectionAckRecord>,
             servers: List<UploadServerEntity>,
             provisionalEnrollmentServer: UploadServerEntity? = null,
-            report: (server: UploadServerEntity, studyId: UUID, acknowledgment: CollectionAcknowledgment) -> Unit,
+            report: (server: UploadServerEntity, studyId: UUID, acknowledgment: AndroidCollectionAcknowledgment) -> Unit,
             onFailure: (server: UploadServerEntity, error: Exception) -> Unit = { _, _ -> },
             onDiscard: (
                 record: PendingCollectionAckRecord,
@@ -322,8 +335,8 @@ class CollectionLoopCoordinator(context: Context) {
          */
         @JvmStatic
         internal fun interactionPolicyFor(
-            resolved: Map<CollectionModuleId, ResolvedModuleSetting>,
-        ): InteractionPolicy = resolved[CollectionModuleId.INTERACTION_EVENTS]
+            resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>,
+        ): InteractionPolicy = resolved[AndroidCollectionSource.ACCESSIBILITY_INTERACTION]
             ?.takeIf { it.enabled }
             ?.setting
             ?.interactionPolicy
@@ -336,14 +349,14 @@ class CollectionLoopCoordinator(context: Context) {
          */
         @JvmStatic
         internal fun applyRuntimeSettingsBeforeGate(
-            resolved: Map<CollectionModuleId, ResolvedModuleSetting>,
+            resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>,
             persistSensors: (Map<AndroidSensorType, AndroidSensorSetting>) -> Boolean,
             persistInteraction: (enabled: Boolean, policy: InteractionPolicy) -> Boolean,
         ): Boolean {
             val perSensor = resolved.values
                 .filter { it.enabled }
                 .mapNotNull { resolvedSetting ->
-                    val sensorType = SensorCollectionModules.sensorTypeOf(resolvedSetting.moduleId)
+                    val sensorType = resolvedSetting.moduleId.sensorType
                         ?: return@mapNotNull null
                     val policy = resolvedSetting.setting.sensorPolicy
                         ?: AndroidSensorSetting(sensors = setOf(sensorType))
@@ -352,7 +365,7 @@ class CollectionLoopCoordinator(context: Context) {
                 .toMap()
             if (!persistSensors(perSensor)) return false
 
-            val interactionEnabled = resolved[CollectionModuleId.INTERACTION_EVENTS]?.enabled == true
+            val interactionEnabled = resolved[AndroidCollectionSource.ACCESSIBILITY_INTERACTION]?.enabled == true
             return persistInteraction(interactionEnabled, interactionPolicyFor(resolved))
         }
     }
@@ -372,11 +385,11 @@ class CollectionLoopCoordinator(context: Context) {
      * gated-out set for on-device visibility.
      */
     private fun resolveCollectableSettings(
-        fetched: AndroidDataCollectionSetting,
-    ): Pair<Map<CollectionModuleId, ResolvedModuleSetting>, Map<CollectionModuleId, ResolvedModuleSetting>> {
-        val raw = CollectionSettingsResolver().resolveAll(generalized = fetched.copy(modules = fetched.effectiveModules()))
+        fetched: AndroidCollectionSettings,
+    ): Pair<Map<AndroidCollectionSource, ResolvedModuleSetting>, Map<AndroidCollectionSource, ResolvedModuleSetting>> {
+        val raw = CollectionSettingsResolver().resolveAll(fetched)
         val resolved = retainCollectableSensors(raw, availableSensorModules(appContext))
-        val gatedOut = raw.keys.filter { SensorCollectionModules.isSensorModule(it) && it !in resolved }
+        val gatedOut = raw.keys.filter { it.isSensorSource && it !in resolved }
         if (gatedOut.isNotEmpty()) {
             Log.i(TAG, "Hardware-gated out ${gatedOut.size} device-absent sensor module(s): ${gatedOut.map { it.id }}")
         }
@@ -384,9 +397,9 @@ class CollectionLoopCoordinator(context: Context) {
     }
 
     internal fun enrollmentModulePartitionFor(
-        fetched: AndroidDataCollectionSetting,
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
+        fetched: AndroidCollectionSettings,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
     ): EnrollmentModulePartition = enrollmentModulePartition(
         fetched = fetched,
         availableSensorModules = availableSensorModules(appContext),
@@ -395,7 +408,7 @@ class CollectionLoopCoordinator(context: Context) {
     )
 
     /**
-     * Fetches the current [com.openlattice.chronicle.collection.AndroidDataCollectionSetting],
+     * Fetches the current [com.openlattice.chronicle.collection.AndroidCollectionSettings],
      * reconciles it against persisted state, persists the result, and dispatches side
      * effects. Returns false for transient failures so the worker retries. A policy this build
      * cannot apply is recorded and ends this run; periodic polling can discover the next revision.
@@ -419,7 +432,7 @@ class CollectionLoopCoordinator(context: Context) {
         }
         val fetched = try {
             UploadWorker.getChronicleStudyApi(server.url)
-                .getDataCollectionSettings(studyId)
+                .getAndroidCollectionSettings(studyId)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch data collection settings; will retry", e)
             return false
@@ -432,7 +445,7 @@ class CollectionLoopCoordinator(context: Context) {
     internal fun applyFetchedSettings(
         expected: UploadServerEntity,
         responseGeneration: Long,
-        fetched: AndroidDataCollectionSetting,
+        fetched: AndroidCollectionSettings,
     ): SettingsApplicationOutcome {
         var outcome = SettingsApplicationOutcome.RETRY
         try {
@@ -540,7 +553,7 @@ class CollectionLoopCoordinator(context: Context) {
     internal fun reconcileVerifiedRecoveryErasures(ownerScope: String?) = ResearchPersistenceGate.stop {
         val fence = ResearchErasureFence(appContext)
         prepareRecoveryErasures(ownerScope)
-        fence.erase(CollectionModuleId.values().toSet(), durableIntent = false)
+        fence.erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
         UploadQueueSingleFlight.withExclusiveMutation {
             fence.pending().forEach { eraseModuleAuxiliaryState(appContext, it) }
         }
@@ -556,8 +569,8 @@ class CollectionLoopCoordinator(context: Context) {
      * and failed server reports are stored for the next collection-settings sync.
      */
     fun applyDecisions(
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
         trigger: ConsentTrigger,
     ): Boolean = when (
         val outcome = applyDecisionsIf(accepted, declined, trigger) { true }
@@ -584,7 +597,7 @@ class CollectionLoopCoordinator(context: Context) {
         trigger: ConsentTrigger,
     ): Boolean = when (
         applyDecisionsIf(
-            accepted = setOf(CollectionModuleId.HEALTH_CONNECT),
+            accepted = setOf(AndroidCollectionSource.HEALTH_CONNECT),
             declined = emptySet(),
             trigger = trigger,
         ) {
@@ -598,13 +611,13 @@ class CollectionLoopCoordinator(context: Context) {
     }
 
     private fun applyDecisionsIf(
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
         trigger: ConsentTrigger,
         reportChanges: Boolean = true,
         precondition: () -> Boolean,
     ): DecisionApplicationOutcome {
-        val decisions = buildMap<CollectionModuleId, ParticipantDecision> {
+        val decisions = buildMap<AndroidCollectionSource, ParticipantDecision> {
             accepted.forEach { put(it, ParticipantDecision.ACCEPTED) }
             declined.forEach { put(it, ParticipantDecision.DECLINED) }
         }
@@ -629,11 +642,11 @@ class CollectionLoopCoordinator(context: Context) {
             if (result.deactivated.isNotEmpty()) fence.erase(result.deactivated, states = result.newStates.values, ownerKey = currentErasureOwner())
             else fence.settingsChanged()
             DistributionRestrictedRuntime.retireDirectBootSensors(appContext,
-                result.deactivated.mapNotNull { SensorCollectionModules.sensorTypeOf(it)?.name }.toSet())
+                result.deactivated.mapNotNull { it.sensorType?.name }.toSet())
             // No decision admits history captured before the acceptance, the enrollment review included.
             fence.accepted(result.activated)
             // Accepting "who is using the device" turns its unlock prompt on; Settings keeps the participant's off switch.
-            if (CollectionModuleId.USER_IDENTIFICATION in result.activated) EnrollmentSettings(appContext).turnOnUserIdentificationSwitch()
+            if (AndroidCollectionSource.USER_IDENTIFICATION in result.activated) EnrollmentSettings(appContext).turnOnUserIdentificationSwitch()
             // The decision, its sequence number and its acknowledgment commit together, so a crash cannot leave the
             // server untold, and every row captured afterwards carries the new sequence (B7).
             val db = ChronicleDb.getInstance(appContext)
@@ -658,13 +671,10 @@ class CollectionLoopCoordinator(context: Context) {
         // sensor collectable again, even though it isn't `activated`).
         updateSensorService()
         updateUserIdentificationService()
-        if (!reportChanges) {
-            return DecisionApplicationOutcome.Applied(reportsDelivered = true)
-        }
-        if (result.activated.isEmpty() && result.deactivated.isEmpty()) {
-            return DecisionApplicationOutcome.Applied(reportsDelivered = true)
-        }
-        return DecisionApplicationOutcome.Applied(reportsDelivered = acks.isNotEmpty() && retryPendingCollectionAcks())
+        val nothingToReport = !reportChanges || (result.activated.isEmpty() && result.deactivated.isEmpty())
+        return DecisionApplicationOutcome.Applied(
+            reportsDelivered = nothingToReport || (acks.isNotEmpty() && retryPendingCollectionAcks()),
+        )
     }
 
     /** One acknowledgment per enrolled server and settings version for the modules this decision changed. */
@@ -694,9 +704,9 @@ class CollectionLoopCoordinator(context: Context) {
      * over the public endpoint before any enrollment exists. Mirrors the needs-decision set
      * [sync] would produce from an empty baseline.
      */
-    fun consentPlanFor(fetched: AndroidDataCollectionSetting): ConsentPlan {
+    fun consentPlanFor(fetched: AndroidCollectionSettings): ConsentPlan {
         requireSupportedCollectionPolicies(fetched)
-        val healthConnectSetting = fetched.modules[CollectionModuleId.HEALTH_CONNECT]
+        val healthConnectSetting = fetched.effectiveSources()[AndroidCollectionSource.HEALTH_CONNECT]
         val healthConnectRecordTypes = healthConnectSetting
             ?.takeIf { it.enabled }
             ?.healthConnectRecordTypes
@@ -708,9 +718,8 @@ class CollectionLoopCoordinator(context: Context) {
         // sensor the hardware lacks (e.g. a Samsung-only sensor on a Pixel) must not get a step.
         val resolved = resolveCollectableSettings(fetched).second
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolved, fetched.settingsVersion)
-        // Present sensor steps in the canonical relevance order (SensorCollectionModules.
-        // sensorDisplayOrder). Non-sensor modules get rank -1 and keep their relative order ahead
-        // of the sensors via the stable sort.
+        // Present sensor steps in ontology order (SENSOR_SOURCES). Non-sensor sources get rank -1 and keep their
+        // relative order ahead of the sensors via the stable sort.
         return ConsentPlan.fromTransitions(transitions, healthConnectRecordTypes)
     }
 
@@ -725,10 +734,10 @@ class CollectionLoopCoordinator(context: Context) {
      */
     fun seedAndApplyDecisions(
         studyId: UUID,
-        fetched: AndroidDataCollectionSetting,
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
-        unavailable: Set<CollectionModuleId>,
+        fetched: AndroidCollectionSettings,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
+        unavailable: Set<AndroidCollectionSource>,
         expectedEnrollment: UploadServerEntity? = null,
     ): Boolean {
         val expected = expectedEnrollment ?: ChronicleDb.getInstance(appContext).uploadServerDao().getConfiguredServer()
@@ -745,23 +754,25 @@ class CollectionLoopCoordinator(context: Context) {
 
     private fun seedCurrentEnrollmentDecisions(
         studyId: UUID,
-        fetched: AndroidDataCollectionSetting,
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
-        unavailable: Set<CollectionModuleId>,
+        fetched: AndroidCollectionSettings,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
+        unavailable: Set<AndroidCollectionSource>,
     ): Boolean {
-        try {
+        val supported = try {
             requireSupportedCollectionPolicies(fetched)
+            true
         } catch (error: IllegalArgumentException) {
             Log.e(TAG, "Unsupported enrollment collection policy", error)
-            return false
+            false
         }
-        val partition = try {
+        val partition = if (!supported) null else try {
             validateEnrollmentModulePartition(fetched, accepted, declined, unavailable)
         } catch (error: IllegalArgumentException) {
             Log.e(TAG, "Invalid enrollment module partition", error)
-            return false
+            null
         }
+        if (partition == null) return false
         // Seed initial state from the same hardware-gated view the wizard was shown, so a
         // device-absent sensor isn't seeded into AWAITING_DECISION behind the participant's back.
         val (requested, collectable) = resolveCollectableSettings(fetched)
@@ -770,19 +781,21 @@ class CollectionLoopCoordinator(context: Context) {
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolved, fetched.settingsVersion)
         // Close every module gate before installing any newly accepted runtime scope. This also
         // makes same-study credential refreshes fail closed if the process stops midway.
-        try {
+        val gatesClosed = try {
             ResearchPersistenceGate.stop {
                 store.save(transitions.map { it.newState })
                 persistHealthConnectScope(fetched)
             }
+            true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to persist the initial Health Connect scope", e)
-            return false
+            false
         }
-        if (!applyRuntimeSettings(studyId, fetched, requested)) {
+        val runtimeApplied = gatesClosed && applyRuntimeSettings(studyId, fetched, requested)
+        if (gatesClosed && !runtimeApplied) {
             Log.e(TAG, "Failed to persist initial runtime settings; collection gates remain closed")
-            return false
         }
+        if (!runtimeApplied) return false
         applyPullIntervals(resolved)
         val localOutcome = applyDecisionsIf(
             accepted = partition.accepted,
@@ -807,15 +820,15 @@ class CollectionLoopCoordinator(context: Context) {
         if (!reportOutcome.allDelivered) {
             Log.w(TAG, "Initial collection decision report was queued for retry")
         }
-        if (!reportOutcome.allDelivered && !reportOutcome.retryDurable) return false
-        updateUserIdentificationService()
         // Local consent and runtime settings are authoritative for setup completion. A transient
         // acknowledgment delivery failure is already durable in CollectionAckRetryQueue.
-        return true
+        val reported = reportOutcome.allDelivered || reportOutcome.retryDurable
+        if (reported) updateUserIdentificationService()
+        return reported
     }
 
-    private fun persistHealthConnectScope(fetched: AndroidDataCollectionSetting) {
-        val setting = fetched.modules[CollectionModuleId.HEALTH_CONNECT]
+    private fun persistHealthConnectScope(fetched: AndroidCollectionSettings) {
+        val setting = fetched.effectiveSources()[AndroidCollectionSource.HEALTH_CONNECT]
         val approved = setting
             ?.takeIf { it.enabled }
             ?.healthConnectRecordTypes
@@ -824,7 +837,7 @@ class CollectionLoopCoordinator(context: Context) {
     }
 
     /** Modules currently awaiting acknowledgment (PENDING_ACK) — what the ack screen shows. */
-    fun pendingAcknowledgmentModules(): Set<CollectionModuleId> =
+    fun pendingAcknowledgmentModules(): Set<AndroidCollectionSource> =
         pendingAcknowledgmentSnapshot().modules
 
     /**
@@ -843,7 +856,7 @@ class CollectionLoopCoordinator(context: Context) {
 
     // ----- side effects -----
 
-    private fun dispatch(transitions: List<ModuleTransition>, previous: Map<CollectionModuleId, CollectionModuleState>) {
+    private fun dispatch(transitions: List<ModuleTransition>, previous: Map<AndroidCollectionSource, CollectionModuleState>) {
         val suppressDecisionNotification = previous.isEmpty()
         // Notify for modules that NEWLY need a participant decision on THIS sync — both an
         // optional NEEDS_DECISION and a mandatory NEWLY_REQUIRED_NEEDS_CONSENT. A module
@@ -898,7 +911,7 @@ class CollectionLoopCoordinator(context: Context) {
      * deleted per type. Usage, in-app activity, and lifecycle rows share `dataQueue`; the
      * shared-queue eraser retains sibling samples and redacts only the declined activity field.
      */
-    private fun eraseModuleQueue(moduleId: CollectionModuleId) {
+    private fun eraseModuleQueue(moduleId: AndroidCollectionSource) {
         ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(
             ResearchPersistenceGate.PrivacyOperationKind.MODULE_DISCARD, moduleId.id, currentErasureOwner())) {
             val fence = ResearchErasureFence(appContext)
@@ -911,7 +924,7 @@ class CollectionLoopCoordinator(context: Context) {
         }
     }
 
-    private fun executeErasure(moduleId: CollectionModuleId) {
+    private fun executeErasure(moduleId: AndroidCollectionSource) {
         // Which queue holds the module's rows is decided by planModuleErasure (JVM-tested); this method only
         // performs the Android side effects.
         when (val action = planModuleErasure(moduleId)) {
@@ -922,7 +935,7 @@ class CollectionLoopCoordinator(context: Context) {
         }
     }
 
-    private fun clearDedicatedQueue(moduleId: CollectionModuleId, queue: ModuleQueue) = ResearchPersistenceGate.stop {
+    private fun clearDedicatedQueue(moduleId: AndroidCollectionSource, queue: ModuleQueue) = ResearchPersistenceGate.stop {
         UploadQueueSingleFlight.withExclusiveMutation {
             if (queue == ModuleQueue.APP_NETWORK_USAGE_SAMPLES) {
                 AndroidAppNetworkUsageSource.clearCheckpoint(appContext)
@@ -980,7 +993,7 @@ class CollectionLoopCoordinator(context: Context) {
         }
     }
 
-    private fun clearSensorQueue(moduleId: CollectionModuleId, sensorType: String) = ResearchPersistenceGate.stop {
+    private fun clearSensorQueue(moduleId: AndroidCollectionSource, sensorType: String) = ResearchPersistenceGate.stop {
         UploadQueueSingleFlight.withExclusiveMutation {
             Log.i(TAG, "Erasure for '${moduleId.id}': dropping only $sensorType rows")
             val ramErased = SensorSampleWriter.discardSensorSamples(sensorType)
@@ -1008,9 +1021,9 @@ class CollectionLoopCoordinator(context: Context) {
 
     /** The enrollment's first decision report; later decisions are acknowledged from [applyDecisionsIf]. */
     private fun reportEnrollmentDecisions(
-        accepted: Set<CollectionModuleId>,
-        declined: Set<CollectionModuleId>,
-        unavailable: Set<CollectionModuleId>,
+        accepted: Set<AndroidCollectionSource>,
+        declined: Set<AndroidCollectionSource>,
+        unavailable: Set<AndroidCollectionSource>,
         settingsVersion: Int,
         servers: List<UploadServerEntity>,
         provisionalEnrollmentServer: UploadServerEntity?,
@@ -1138,7 +1151,7 @@ class CollectionLoopCoordinator(context: Context) {
     /** A pause closes the listeners, preserving the foreground service for background resume. */
     internal fun sensorServiceDesired(): Boolean = ResearchPersistenceGate.runIfEnrolled(appContext) {
         participationRetainsServices(EnrollmentSettings(appContext).getParticipationStatus()) &&
-            SensorCollectionModules.sensorModuleIds.any { CollectionLoopStore.of(appContext).collects(it) }
+            SENSOR_SOURCES.any { CollectionLoopStore.of(appContext).collects(it) }
     } == true
 
     /**
@@ -1184,8 +1197,8 @@ class CollectionLoopCoordinator(context: Context) {
     /** Persists the exact study generation consumed by sensor and accessibility collectors. */
     private fun applyRuntimeSettings(
         studyId: UUID,
-        fetched: AndroidDataCollectionSetting,
-        requested: Map<CollectionModuleId, ResolvedModuleSetting>,
+        fetched: AndroidCollectionSettings,
+        requested: Map<AndroidCollectionSource, ResolvedModuleSetting>,
     ): Boolean = applyRuntimeSettingsBeforeGate(
         resolved = requested,
         persistSensors = {
@@ -1207,10 +1220,10 @@ class CollectionLoopCoordinator(context: Context) {
      * study-configured cadence rather than on every fixed worker tick. Modules absent from the
      * resolved set keep their previously-stored interval (or the default until first sync).
      */
-    private fun applyPullIntervals(resolved: Map<CollectionModuleId, ResolvedModuleSetting>) {
+    private fun applyPullIntervals(resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>) {
         val schedule = ExpansionPullSchedule(appContext)
-        ExpansionPullSchedule.INTERVAL_GATED_MODULES.forEach { moduleId ->
-            resolved[moduleId]?.let { schedule.setIntervalSeconds(moduleId, it.setting.collectionCadence.intervalSeconds) }
+        ExpansionPullSchedule.INTERVAL_GATED_SOURCES.forEach { moduleId ->
+            resolved[moduleId]?.setting?.collectionCadence?.let { schedule.setIntervalSeconds(moduleId, it.intervalSeconds) }
         }
     }
 
@@ -1288,7 +1301,7 @@ internal fun healthConnectScopeMatchesReview(
 ): Boolean = reviewed.isNotEmpty() && reviewed == current
 
 data class PendingAcknowledgmentSnapshot(
-    val modules: Set<CollectionModuleId>,
+    val modules: Set<AndroidCollectionSource>,
     val fingerprint: String,
 )
 
@@ -1300,13 +1313,13 @@ data class PendingAcknowledgmentSnapshot(
  * skipped entirely (enroll directly).
  */
 data class ConsentPlan(
-    val required: List<CollectionModuleId>,
-    val optional: List<CollectionModuleId>,
+    val required: List<AndroidCollectionSource>,
+    val optional: List<AndroidCollectionSource>,
     val healthConnectRecordTypes: Set<HealthConnectRecordType> = emptySet(),
 ) {
     init {
         require(
-            CollectionModuleId.HEALTH_CONNECT !in (required + optional) ||
+            AndroidCollectionSource.HEALTH_CONNECT !in (required + optional) ||
                 healthConnectRecordTypes.isNotEmpty(),
         ) { "Enabled Health Connect consent requires at least one study-approved record type" }
     }
@@ -1315,7 +1328,7 @@ data class ConsentPlan(
      * Required first, then optional — the exact screen order the wizard steps through. Both lists
      * already carry the canonical sensor-relevance order (established in [consentPlanFor]).
      */
-    val orderedModules: List<CollectionModuleId> get() = required + optional
+    val orderedModules: List<AndroidCollectionSource> get() = required + optional
     val isEmpty: Boolean get() = required.isEmpty() && optional.isEmpty()
 
     companion object {
@@ -1323,10 +1336,10 @@ data class ConsentPlan(
             transitions: List<ModuleTransition>,
             healthConnectRecordTypes: Set<HealthConnectRecordType> = emptySet(),
         ): ConsentPlan {
-            fun List<ModuleTransition>.idsFor(type: ModuleTransitionType): List<CollectionModuleId> =
+            fun List<ModuleTransition>.idsFor(type: ModuleTransitionType): List<AndroidCollectionSource> =
                 filter { it.type == type }
                     .map { it.moduleId }
-                    .sortedBy { SensorCollectionModules.sensorDisplayOrder.indexOf(it) }
+                    .sortedBy { SENSOR_SOURCES.indexOf(it) }
 
             return ConsentPlan(
                 required = transitions.idsFor(ModuleTransitionType.NEWLY_REQUIRED_NEEDS_CONSENT),
@@ -1423,29 +1436,29 @@ internal sealed interface ModuleErasure {
 }
 
 /** The dedicated on-device queue for [moduleId], or a shared/none marker. */
-internal fun dedicatedQueueFor(moduleId: CollectionModuleId): ModuleQueue = when {
-    moduleId == CollectionModuleId.BATTERY_TELEMETRY -> ModuleQueue.BATTERY_SAMPLES
-    moduleId == CollectionModuleId.USER_IDENTIFICATION -> ModuleQueue.USER_QUEUE
-    moduleId == CollectionModuleId.INTERACTION_EVENTS -> ModuleQueue.INTERACTION_SAMPLES
-    moduleId == CollectionModuleId.AUDIO_ACTIVITY -> ModuleQueue.AUDIO_ACTIVITY_SAMPLES
-    moduleId == CollectionModuleId.AUDIO_CONTENT -> ModuleQueue.AUDIO_CONTENT_SAMPLES
-    moduleId == CollectionModuleId.NOTIFICATION_ACTIVITY -> ModuleQueue.NOTIFICATION_ACTIVITY_SAMPLES
-    moduleId == CollectionModuleId.SLEEP -> ModuleQueue.SLEEP_SAMPLES
-    moduleId == CollectionModuleId.ACTIVITY_RECOGNITION -> ModuleQueue.ACTIVITY_RECOGNITION_SAMPLES
-    moduleId == CollectionModuleId.HEALTH_CONNECT -> ModuleQueue.HEALTH_METRIC_SAMPLES
-    moduleId == CollectionModuleId.CONNECTIVITY_STATE -> ModuleQueue.CONNECTIVITY_STATE_SAMPLES
-    moduleId == CollectionModuleId.APP_NETWORK_USAGE -> ModuleQueue.APP_NETWORK_USAGE_SAMPLES
-    moduleId == CollectionModuleId.DEVICE_SETTINGS -> ModuleQueue.DEVICE_SETTINGS_SAMPLES
+internal fun dedicatedQueueFor(moduleId: AndroidCollectionSource): ModuleQueue = when {
+    moduleId == AndroidCollectionSource.BATTERY -> ModuleQueue.BATTERY_SAMPLES
+    moduleId == AndroidCollectionSource.USER_IDENTIFICATION -> ModuleQueue.USER_QUEUE
+    moduleId == AndroidCollectionSource.ACCESSIBILITY_INTERACTION -> ModuleQueue.INTERACTION_SAMPLES
+    moduleId == AndroidCollectionSource.AUDIO_ACTIVITY -> ModuleQueue.AUDIO_ACTIVITY_SAMPLES
+    moduleId == AndroidCollectionSource.AUDIO_CONTENT -> ModuleQueue.AUDIO_CONTENT_SAMPLES
+    moduleId == AndroidCollectionSource.NOTIFICATION_ACTIVITY -> ModuleQueue.NOTIFICATION_ACTIVITY_SAMPLES
+    moduleId == AndroidCollectionSource.SLEEP_SEGMENTS -> ModuleQueue.SLEEP_SAMPLES
+    moduleId == AndroidCollectionSource.ACTIVITY_RECOGNITION -> ModuleQueue.ACTIVITY_RECOGNITION_SAMPLES
+    moduleId == AndroidCollectionSource.HEALTH_CONNECT -> ModuleQueue.HEALTH_METRIC_SAMPLES
+    moduleId == AndroidCollectionSource.CONNECTIVITY -> ModuleQueue.CONNECTIVITY_STATE_SAMPLES
+    moduleId == AndroidCollectionSource.APP_NETWORK_USAGE -> ModuleQueue.APP_NETWORK_USAGE_SAMPLES
+    moduleId == AndroidCollectionSource.DEVICE_SETTINGS -> ModuleQueue.DEVICE_SETTINGS_SAMPLES
     // usage + in-app activity + lifecycle share dataQueue with no per-module tag.
-    moduleId == CollectionModuleId.USAGE_EVENTS ||
-        moduleId == CollectionModuleId.IN_APP_ACTIVITY_CLASS ||
-        moduleId == CollectionModuleId.DEVICE_LIFECYCLE -> ModuleQueue.SHARED_DATA_QUEUE
+    moduleId == AndroidCollectionSource.USAGE_EVENTS ||
+        moduleId == AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS ||
+        moduleId == AndroidCollectionSource.DEVICE_LIFECYCLE -> ModuleQueue.SHARED_DATA_QUEUE
     else -> ModuleQueue.NONE
 }
 
 /** Pure plan for a module erasure, JVM-testable without Android (`ChronicleDb`, `Context`, the upload worker). */
-internal fun planModuleErasure(moduleId: CollectionModuleId): ModuleErasure =
-    SensorCollectionModules.sensorTypeOf(moduleId)?.let { ModuleErasure.ClearSensor(it.name) }
+internal fun planModuleErasure(moduleId: AndroidCollectionSource): ModuleErasure =
+    moduleId.sensorType?.let { ModuleErasure.ClearSensor(it.name) }
         ?: when (val queue = dedicatedQueueFor(moduleId)) {
             ModuleQueue.NONE -> ModuleErasure.NoDedicatedQueue
             else -> ModuleErasure.ClearDedicated(queue)
@@ -1457,10 +1470,10 @@ private fun reviewedModuleIsCurrent(appContext: Context, reviewed: CollectionMod
         reviewed.serverEnabled && CollectionLoopStore.of(appContext).loadAll()[reviewed.moduleId] == reviewed
 }
 
-private fun availableSensorModules(appContext: Context): Set<CollectionModuleId> {
+private fun availableSensorModules(appContext: Context): Set<AndroidCollectionSource> {
     val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-    return SensorCollectionModules.sensorModuleIds.filterTo(mutableSetOf()) { moduleId ->
-        val sensorType = SensorCollectionModules.sensorTypeOf(moduleId) ?: return@filterTo false
+    return SENSOR_SOURCES.filterTo(mutableSetOf()) { moduleId ->
+        val sensorType = moduleId.sensorType ?: return@filterTo false
         sensorManager.getDefaultSensor(SensorTypeMapping.toAndroidType(sensorType)) != null
     }
 }

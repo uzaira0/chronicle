@@ -6,7 +6,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.CollectionGate
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 
@@ -60,7 +60,7 @@ object TargetUserRouter {
                     targetUserWriteRoute(
                         studyAuthorized = settings.isUserIdentificationStudyAuthorized(),
                         participantEnabled = settings.isUserIdentificationEnabled() &&
-                            CollectionGate.collects(context, CollectionModuleId.USER_IDENTIFICATION),
+                            CollectionGate.collects(context, AndroidCollectionSource.USER_IDENTIFICATION),
                         resettingToUnassigned = user == DeviceUser.NOT_SET,
                     )
                 ) {

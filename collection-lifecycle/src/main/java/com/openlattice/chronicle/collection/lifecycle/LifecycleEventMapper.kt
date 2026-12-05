@@ -17,7 +17,7 @@ import java.time.ZoneOffset
 import java.util.TimeZone
 
 /**
- * Centralized device-lifecycle event mapping (design §1A.2 `device_lifecycle`, refactor
+ * Centralized device-lifecycle event mapping (design §1A.2 `android_device_lifecycle`, refactor
  * plan §8.1 steps 2–17, guardrail §8.1.2 "lifecycle event mapping must be centralized
  * in lifecycle module").
  *

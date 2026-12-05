@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import androidx.work.ListenableWorker
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
@@ -35,7 +35,7 @@ class ResearchWithdrawalErasureTest : ResearchErasureTestFixture() {
         InvitedServerCa.replace(context, expected.url, HeldCertificate.Builder().certificateAuthority(1).build().certificate)
         val reports = CollectionAckRetryQueue.of(context)
         reports.enqueue(listOf(PendingCollectionAckRecord.from(expected,
-            setOf(CollectionModuleId.USAGE_EVENTS), emptySet(), trigger = ConsentTrigger.values().first(),
+            setOf(AndroidCollectionSource.USAGE_EVENTS), emptySet(), trigger = ConsentTrigger.values().first(),
             acknowledgedAt = OffsetDateTime.now())))
         db.queueEntryData().insertEntry(row())
         assertTrue(onPersistenceWorker { ParticipantWithdrawalManager.begin(context) })
@@ -143,10 +143,10 @@ class ResearchWithdrawalErasureTest : ResearchErasureTestFixture() {
             "UTC", 80, "DISCHARGING", "NONE", 250, 4000, "GOOD")))
         db.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER fail_erasure BEFORE DELETE ON battery_samples BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
-        assertThrows(SQLiteException::class.java) { decide(CollectionModuleId.BATTERY_TELEMETRY, false) }
-        assertTrue(fence.pending().contains(CollectionModuleId.BATTERY_TELEMETRY))
+        assertThrows(SQLiteException::class.java) { decide(AndroidCollectionSource.BATTERY, false) }
+        assertTrue(fence.pending().contains(AndroidCollectionSource.BATTERY))
         assertEquals(ParticipantDecision.DECLINED, CollectionLoopStore.of(context).loadAll()
-            .getValue(CollectionModuleId.BATTERY_TELEMETRY).decision)
+            .getValue(AndroidCollectionSource.BATTERY).decision)
         assertNull(ResearchPersistenceGate.runIfActive(context) { db.batterySampleDao().count() })
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_erasure")
         ResearchPersistenceGate.runIfActive(context) { assertEquals(0, db.batterySampleDao().count()) }

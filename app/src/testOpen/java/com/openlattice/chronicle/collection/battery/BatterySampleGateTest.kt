@@ -3,7 +3,7 @@ package com.openlattice.chronicle.collection.battery
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.device.ExpansionPullSchedule
 import com.openlattice.chronicle.collection.state.eraseResearchSourceState
@@ -26,8 +26,8 @@ class BatterySampleGateTest {
 
     @Test fun sampleInsideIntervalIsSkipped() {
         ExpansionPullSchedule(context).apply {
-            setIntervalSeconds(CollectionModuleId.BATTERY_TELEMETRY, 900)
-            markRan(CollectionModuleId.BATTERY_TELEMETRY, System.currentTimeMillis() - 60_000)
+            setIntervalSeconds(AndroidCollectionSource.BATTERY, 900)
+            markRan(AndroidCollectionSource.BATTERY, System.currentTimeMillis() - 60_000)
         }
 
         assertNull(collectBatterySampleIfDue(context))
@@ -35,7 +35,7 @@ class BatterySampleGateTest {
 
     @Test fun overlappingDueCallersTakeOnlyOneSample() {
         context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE).edit().clear().commit()
-        ExpansionPullSchedule(context).setIntervalSeconds(CollectionModuleId.BATTERY_TELEMETRY, 3600)
+        ExpansionPullSchedule(context).setIntervalSeconds(AndroidCollectionSource.BATTERY, 3600)
         val sampleEntered = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val sampleCount = AtomicInteger()
@@ -78,11 +78,11 @@ class BatterySampleGateTest {
 
     @Test fun failedSampleLeavesTheModuleDue() {
         context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE).edit().clear().commit()
-        ExpansionPullSchedule(context).setIntervalSeconds(CollectionModuleId.BATTERY_TELEMETRY, 3600)
+        ExpansionPullSchedule(context).setIntervalSeconds(AndroidCollectionSource.BATTERY, 3600)
 
         collectBatterySampleIfDue(context) { ModuleResult.Failed(IllegalStateException("no battery")) }
 
-        assertTrue(ExpansionPullSchedule(context).isDue(CollectionModuleId.BATTERY_TELEMETRY, System.currentTimeMillis()))
+        assertTrue(ExpansionPullSchedule(context).isDue(AndroidCollectionSource.BATTERY, System.currentTimeMillis()))
     }
 
     /** A process killed mid-sample must not count as a sample; its claim lapses after ten minutes. */
@@ -90,16 +90,16 @@ class BatterySampleGateTest {
         val prefs = context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         val schedule = ExpansionPullSchedule(context)
-        schedule.setIntervalSeconds(CollectionModuleId.BATTERY_TELEMETRY, 86_400)
+        schedule.setIntervalSeconds(AndroidCollectionSource.BATTERY, 86_400)
 
-        assertTrue(schedule.claimIfDue(CollectionModuleId.BATTERY_TELEMETRY) != null) // then the process dies
+        assertTrue(schedule.claimIfDue(AndroidCollectionSource.BATTERY) != null) // then the process dies
 
-        assertTrue(schedule.isDue(CollectionModuleId.BATTERY_TELEMETRY, System.currentTimeMillis()))
+        assertTrue(schedule.isDue(AndroidCollectionSource.BATTERY, System.currentTimeMillis()))
         assertNull(collectBatterySampleIfDue(context) { ModuleResult.Ok(1) })
-        prefs.edit().putLong("claim_${CollectionModuleId.BATTERY_TELEMETRY.id}",
+        prefs.edit().putLong("claim_${AndroidCollectionSource.BATTERY.id}",
             System.currentTimeMillis() - ExpansionPullSchedule.CLAIM_ABANDONED_MS - 1).commit()
         assertTrue(collectBatterySampleIfDue(context) { ModuleResult.Ok(1) } is ModuleResult.Ok)
-        assertFalse(schedule.isDue(CollectionModuleId.BATTERY_TELEMETRY, System.currentTimeMillis()))
+        assertFalse(schedule.isDue(AndroidCollectionSource.BATTERY, System.currentTimeMillis()))
     }
 
     /** A sample whose claim was cleared (erasure) or superseded meanwhile must not write a last run. */
@@ -107,7 +107,7 @@ class BatterySampleGateTest {
         val prefs = context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         val schedule = ExpansionPullSchedule(context)
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         schedule.setIntervalSeconds(module, 3600)
 
         val cleared = checkNotNull(collectBatterySampleIfDue(context) {
@@ -130,7 +130,7 @@ class BatterySampleGateTest {
         val prefs = context.getSharedPreferences("expansion_pull_schedule", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         val schedule = ExpansionPullSchedule(context)
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         schedule.setIntervalSeconds(module, 3600)
         val claimedMs = checkNotNull(schedule.claimIfDue(module))
         // Erasure clears the store before the schedule; without one installed the thread dies before the monitor.

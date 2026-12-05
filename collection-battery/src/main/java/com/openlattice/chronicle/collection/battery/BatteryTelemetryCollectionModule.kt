@@ -12,7 +12,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * The `battery_telemetry` data collection module (design §1A.2; see
+ * The `android_battery` data collection module (design §1A.2; see
  * `docs/SENSING-EXPANSION-DESIGN.md` §5).
  *
  * A **pull-style** module: each [sample] reads the current device battery state through

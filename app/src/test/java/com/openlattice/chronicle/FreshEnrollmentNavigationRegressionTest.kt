@@ -15,8 +15,8 @@ import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.device.EXPANSION_COLLECTION_WORK_NAME
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.SettingsApplicationOutcome
@@ -47,6 +47,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /** Runs on the actual Play, Open and Research source graphs, starting with empty local stores. */
 @RunWith(RobolectricTestRunner::class)
@@ -66,9 +67,9 @@ class FreshEnrollmentNavigationRegressionTest {
 
     @Test fun row3_freshInstallEnrollsAndDoneReachesMainWithCollectionScheduled() {
         val db = installStores()
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val preview = EnrollmentTestStores.enrollmentPreview(
-            enabled = setOf(module, CollectionModuleId.UPLOAD_TELEMETRY), issuedAt = OffsetDateTime.now())
+            enabled = setOf(module, AndroidCollectionSource.UPLOAD_DIAGNOSTICS), issuedAt = OffsetDateTime.now())
         val enrollments = AtomicInteger()
         installApi(preview, enrollments).use {
             EnrollmentTestStores.expectedApiRequest = EnrollmentTestStores.ApiRequest(
@@ -112,7 +113,7 @@ class FreshEnrollmentNavigationRegressionTest {
     @Test fun rotationWhileReservationIsPendingStillReceivesSubmissionCompletion() {
         val db = installStores()
         val preview = EnrollmentTestStores.enrollmentPreview(
-            enabled = setOf(CollectionModuleId.BATTERY_TELEMETRY, CollectionModuleId.UPLOAD_TELEMETRY))
+            enabled = setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.UPLOAD_DIAGNOSTICS))
         val submitted = CountDownLatch(1)
         val release = CountDownLatch(1)
         try {
@@ -156,7 +157,7 @@ class FreshEnrollmentNavigationRegressionTest {
             worker {
                 reserveEnrollment(context, EnrollmentSubmission(
                     preview = preview,
-                    partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+                    partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
                     serverUrl = preview.manifest.serverOrigin,
                     enrollmentAccessCode = "recovery-invitation",
                 ))
@@ -185,7 +186,7 @@ class FreshEnrollmentNavigationRegressionTest {
             worker {
                 reserveEnrollment(context, EnrollmentSubmission(
                     preview = preview,
-                    partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+                    partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
                     serverUrl = preview.manifest.serverOrigin,
                     enrollmentAccessCode = "after-recovery",
                 ))
@@ -251,7 +252,7 @@ class FreshEnrollmentNavigationRegressionTest {
         }
     }
 
-    private fun assertScheduledCollection(module: CollectionModuleId) {
+    private fun assertScheduledCollection(module: AndroidCollectionSource) {
         val wm = WorkManager.getInstance(context)
         assertTrue(wm.getWorkInfosForUniqueWork(CHRONICLE_SYNC_WORK_NAME).get(5, TimeUnit.SECONDS).isNotEmpty())
         assertTrue(wm.getWorkInfosForUniqueWork(EXPANSION_COLLECTION_WORK_NAME).get(5, TimeUnit.SECONDS).isNotEmpty())
@@ -270,7 +271,7 @@ class FreshEnrollmentNavigationRegressionTest {
         assertEquals("fresh enrollment announces nothing", 0, announced())
         val enrolled = preview.manifest.collectionSettings
         val later = enrolled.copy(settingsVersion = enrolled.settingsVersion + 1,
-            modules = enrolled.modules + (CollectionModuleId.DEVICE_LIFECYCLE to CollectionModuleSetting(enabled = true)))
+            sources = enrolled.sources + (AndroidCollectionSource.DEVICE_LIFECYCLE to AndroidSourceSetting(enabled = true)))
         fun apply() = assertEquals(SettingsApplicationOutcome.APPLIED, worker {
             val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!!
             CollectionLoopCoordinator(context).applyFetchedSettings(server, ResearchErasureFence(context).settingsGeneration(), later)
@@ -312,7 +313,7 @@ class FreshEnrollmentNavigationRegressionTest {
         val orientationIntent = shadowOf(enrollment).nextStartedActivityForResult.intent
         val orientationController = Robolectric.buildActivity(CollectionOrientationActivity::class.java, orientationIntent).setup()
         val orientation = orientationController.get()
-        repeat(CollectionModuleId.values().size) {
+        repeat(AndroidCollectionSource.values().size) {
             if (!orientation.isFinishing) assertTrue(orientation.findViewById<View>(R.id.orientationAccept).performClick())
         }
         assertEquals(Activity.RESULT_OK, shadowOf(orientation).resultCode)

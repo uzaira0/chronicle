@@ -10,8 +10,8 @@ import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.Gson
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.constants.NotificationType
@@ -59,13 +59,13 @@ class SurveyReminderColdStartTest {
 
     @Test fun coldStartReminderIsPostedOnceAuthorizationPublishes() {
         AuditStores.install(context, enrolled = true,
-            manifestOverrides = mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = true)))
+            manifestOverrides = mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         val owner = runOffMain {
             ResearchPersistenceGate.initialize(context)
             ResearchPersistenceGate.captureOwner(context)!!
         }
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)!!.key
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)!!.key
         // Cold process: nothing published yet.
         EnrollmentTestStores.leaveEnrollmentUnpublished(context)
         assertNull(ResearchPersistenceGate.captureOwner(context))
@@ -106,13 +106,13 @@ class SurveyReminderColdStartTest {
     /** Fix 4: an alarm whose request code a sync retired meanwhile posts nothing. */
     @Test fun retiredRequestCodeIsNotPosted() {
         AuditStores.install(context, enrolled = true,
-            manifestOverrides = mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = true)))
+            manifestOverrides = mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         val owner = runOffMain {
             ResearchPersistenceGate.initialize(context)
             ResearchPersistenceGate.captureOwner(context)!!
         }
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)!!.key
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)!!.key
         val details = NotificationDetails("form", NotificationType.QUESTIONNAIRE, "FREQ=DAILY", "Check-in",
             "Tap", serverUrl = "https://localhost", accessCode = "b".repeat(40))
         EnrollmentSettings(context).setMobileReminderRequestCodes(emptySet())
@@ -136,7 +136,7 @@ class SurveyReminderColdStartTest {
     /** MR-P1: with notifications blocked the reminder cannot be posted; the study is told through a diagnostic. */
     @Test fun blockedNotificationsRecordTheUndeliveredReminder() {
         AuditStores.install(context, enrolled = true,
-            manifestOverrides = mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = true)))
+            manifestOverrides = mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         val owner = runOffMain {
             ResearchPersistenceGate.initialize(context)
@@ -145,7 +145,7 @@ class SurveyReminderColdStartTest {
         val notifications = shadowOf(context.getSystemService(NotificationManager::class.java))
         notifications.setNotificationsEnabled(false)
 
-        deliverReminder(owner, ResearchPersistenceGate.observationScope(context, CollectionModuleId.QUESTIONNAIRE)!!.key)
+        deliverReminder(owner, ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.QUESTIONNAIRE)!!.key)
 
         assertTrue(notifications.allNotifications.isEmpty())
         val undelivered = runOffMain {

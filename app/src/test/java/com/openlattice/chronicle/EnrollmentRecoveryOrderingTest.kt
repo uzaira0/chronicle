@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.studyApi
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
@@ -12,7 +12,7 @@ import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.services.enrollment.pollParticipationStatus
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.eraseModuleAuxiliaryState
 import com.openlattice.chronicle.collection.state.eraseResearchSourceState
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
@@ -60,6 +60,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 @RunWith(RobolectricTestRunner::class)
 class EnrollmentRecoveryOrderingTest {
@@ -77,7 +78,7 @@ class EnrollmentRecoveryOrderingTest {
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,
-            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             serverUrl = preview.manifest.serverOrigin,
             enrollmentAccessCode = "replay-test-invitation",
         ))
@@ -219,14 +220,14 @@ class EnrollmentRecoveryOrderingTest {
 
     @Test fun recoveryAfterServerAckCommitReplaysTheOriginalEvidence() {
         val dao = db.uploadServerDao()
-        var first: CollectionAcknowledgment? = null
+        var first: AndroidCollectionAcknowledgment? = null
         var reports = 0
         var issuedBeforeSetup: UploadServerEntity? = null
         val api = studyApi { method, args ->
             when (method) {
                 "enroll" -> EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String)
                 "reportCollectionAck" -> {
-                    val ack = args!![4] as CollectionAcknowledgment
+                    val ack = args!![4] as AndroidCollectionAcknowledgment
                     reports++
                     if (first == null) {
                         first = ack
@@ -262,7 +263,7 @@ class EnrollmentRecoveryOrderingTest {
         dao.upsert(metadata)
         val dedupe = RoomLifecycleDedupeStore(db)
         assertTrue(events.none { dedupe.shouldPersist(it, System.currentTimeMillis()) })
-        eraseModuleAuxiliaryState(context, CollectionModuleId.DEVICE_LIFECYCLE)
+        eraseModuleAuxiliaryState(context, AndroidCollectionSource.DEVICE_LIFECYCLE)
         events.forEach { event ->
             assertTrue(dedupe.shouldPersist(event, System.currentTimeMillis()))
             assertNull(dao.get(checkNotNull(sampledState(event)).first))

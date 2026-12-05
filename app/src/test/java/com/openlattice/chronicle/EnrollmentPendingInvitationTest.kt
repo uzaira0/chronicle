@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /**
  * The invitation waiting to be handled: a link that arrives while the screen runs its own startup check (a fresh
@@ -196,7 +197,7 @@ class EnrollmentPendingInvitationTest {
         val preview = EnrollmentTestStores.enrollmentPreview()
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(preview,
-            validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             preview.manifest.serverOrigin, code))
     }
 

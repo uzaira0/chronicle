@@ -16,7 +16,7 @@ import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.SensorSettings
 import com.openlattice.chronicle.storage.BatterySampleEntry
@@ -46,8 +46,8 @@ class MainActivityDecisionTest {
 
         AppTestState.enrollActiveStudy(
             enabledModules = setOf(
-                CollectionModuleId.SENSOR_ACCELEROMETER,
-                CollectionModuleId.SENSOR_GYROSCOPE,
+                AndroidCollectionSource.SENSOR_ACCELEROMETER,
+                AndroidCollectionSource.SENSOR_GYROSCOPE,
             ),
         )
         val setting = AndroidSensorSetting(samplingRateHz = 1, dutyCycleActiveSeconds = 10, dutyCyclePeriodSeconds = 120)

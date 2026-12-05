@@ -8,7 +8,7 @@ import android.content.Intent
 import android.os.PowerManager
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.android.AndroidSensorSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -29,7 +29,7 @@ class BackgroundSensorRecoveryTest : ResearchErasureTestFixture() {
                     fence.settingsGeneration(), ParticipationStatus.PAUSED, emptyList())
             })
             assertFalse(ResearchPersistenceGate.collectsNow(context,
-                CollectionModuleId.SENSOR_ACCELEROMETER))
+                AndroidCollectionSource.SENSOR_ACCELEROMETER))
             gateway.registeredContinuous.clear()
             assertTrue(onPersistenceWorker {
                 ResearchPersistenceGate.applyParticipationStatus(background, owner,

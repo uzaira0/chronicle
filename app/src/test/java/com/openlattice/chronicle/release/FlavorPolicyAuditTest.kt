@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import android.content.res.Configuration
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import java.util.Locale
@@ -35,7 +35,7 @@ class FlavorPolicyAuditTest {
      * legal-compliance P2: the policy named only the sensor list), so every flavor that sends it says so, in each language.
      */
     @Test fun aFlavorThatReportsSensorAvailabilityDisclosesTheScreenContext() {
-        assumeTrue(DistributionModulePolicy.supports(CollectionModuleId.SENSOR_AVAILABILITY))
+        assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.SENSOR_AVAILABILITY))
         val phrases = mapOf(
             "en" to listOf("hardware sensors the device has", "size in pixels", "pixel density", "rotation"),
             "es" to listOf("sensores de hardware del dispositivo", "tamaño de la pantalla en píxeles", "densidad de píxeles", "rotación"),

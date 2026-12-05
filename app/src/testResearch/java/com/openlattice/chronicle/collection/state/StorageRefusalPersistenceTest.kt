@@ -1,7 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.WorkManagerRule
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.storage.activityRecognitionSampleDao
 import com.openlattice.chronicle.storage.healthMetricSampleDao
 import com.openlattice.chronicle.storage.sleepSampleDao
@@ -13,7 +12,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.directboot.KeystoreDirectBootRecordCipher
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
@@ -96,7 +95,7 @@ class StorageRefusalPersistenceTest {
             participantId = "participant", sourceRandomDeviceId = "device",
         ))
         consent(ParticipantDecision.ACCEPTED)
-        consent(ParticipantDecision.ACCEPTED, CollectionModuleId.SENSOR_GYROSCOPE)
+        consent(ParticipantDecision.ACCEPTED, AndroidCollectionSource.SENSOR_GYROSCOPE)
         ResearchPersistenceGate.initialize(context)
         storage(LOCAL_STORAGE_RESERVE_BYTES)
         assertTrue(ResearchPersistenceGate.isActiveEnrollment(context))
@@ -110,7 +109,7 @@ class StorageRefusalPersistenceTest {
         db.close()
     }
 
-    private fun consent(decision: ParticipantDecision, module: CollectionModuleId = CollectionModuleId.SENSOR_ACCELEROMETER) {
+    private fun consent(decision: ParticipantDecision, module: AndroidCollectionSource = AndroidCollectionSource.SENSOR_ACCELEROMETER) {
         ResearchPersistenceGate.captureObservation(context, module)
         ResearchPersistenceGate.stop {
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
@@ -127,11 +126,11 @@ class StorageRefusalPersistenceTest {
     private fun runtime(): SensorRuntimeController = SensorRuntimeController(
         gateway = FakeSensorGateway(), settings = FakeSensorRuntimeSettings(),
         sink = SensorSampleSink(db.sensorSampleDao(),
-            ResearchPersistenceGate.guard(context, CollectionModuleId.SENSOR_ACCELEROMETER)),
+            ResearchPersistenceGate.guard(context, AndroidCollectionSource.SENSOR_ACCELEROMETER)),
         scheduler = ManualSensorRuntimeScheduler(executeImmediately = false),
         collectionGate = { true },
         observationAdmission = { ResearchPersistenceGate.captureObservation(context,
-            SensorCollectionModules.moduleFor(it)) },
+            AndroidCollectionSource.forSensor(it)) },
         reportLoss = { code, count -> losses += code to count },
     ).also { controller ->
         repeat(3) { controller.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3) }
@@ -153,7 +152,7 @@ class StorageRefusalPersistenceTest {
     }
 
     private fun discardAccelerometer() = ResearchPersistenceGate.stop {
-        ResearchErasureFence(context).erase(setOf(CollectionModuleId.SENSOR_ACCELEROMETER), ownerKey =
+        ResearchErasureFence(context).erase(setOf(AndroidCollectionSource.SENSOR_ACCELEROMETER), ownerKey =
             ResearchErasureFence.enrollmentKey(db.uploadServerDao().getConfiguredServer()!!))
         CollectionLoopCoordinator(context).replayPendingErasures()
     }
@@ -241,7 +240,7 @@ class StorageRefusalPersistenceTest {
     @Test fun withdrawalRefusalStillDropsCollectedBatch() {
         val controller = runtime()
         ResearchPersistenceGate.stop {
-            ResearchErasureFence(context).erase(CollectionModuleId.values().toSet(), durableIntent = false)
+            ResearchErasureFence(context).erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
             WithdrawalStateStore(context).setState(WithdrawalState.PENDING)
         }
 
@@ -262,7 +261,7 @@ class StorageRefusalPersistenceTest {
                 DeviceSettingsSampleEntry("settings", timestamp, "UTC", false, 1f, false, false, false, null, true, true, 1000, 2000))) },
             "app network" to { AppNetworkUsageSampleSink(db.appNetworkUsageSampleDao(), guard).write(listOf(
                 AppNetworkUsageSampleEntry("network", timestamp, "UTC", "test.app", "WIFI", 100, 200, 0, 1000))) },
-            CollectionModuleId.SLEEP.id to { SleepSampleSink(db.sleepSampleDao(), guard).write(listOf(
+            AndroidCollectionSource.SLEEP_SEGMENTS.id to { SleepSampleSink(db.sleepSampleDao(), guard).write(listOf(
                 SleepSampleEntry("sleep-sample", timestamp, "UTC", "CLASSIFY", null, null, null, 90, 1, 1))) },
             "activity" to { ActivityRecognitionSampleSink(db.activityRecognitionSampleDao(), guard).write(listOf(
                 ActivityRecognitionSampleEntry("activity", timestamp, "UTC", "WALKING", 100, "ENTER"))) },

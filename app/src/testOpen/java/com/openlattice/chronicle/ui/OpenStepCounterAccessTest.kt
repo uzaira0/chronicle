@@ -17,8 +17,8 @@ import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
@@ -54,7 +54,7 @@ class OpenStepCounterAccessTest {
 
     @Before fun enrolledWithTheStepCounterAndNoPhysicalActivityPermission() {
         AuditStores.install(context, true, mapOf(
-            CollectionModuleId.SENSOR_STEP_COUNTER to CollectionModuleSetting(enabled = true),
+            AndroidCollectionSource.SENSOR_STEP_COUNTER to AndroidSourceSetting(enabled = true),
         ))
         val app = context as Application
         shadowOf(app).denyPermissions(ModulePermissions.ACTIVITY_RECOGNITION)
@@ -80,12 +80,12 @@ class OpenStepCounterAccessTest {
             .getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().toSet()
         assertTrue("merged open manifest: $requested", ModulePermissions.ACTIVITY_RECOGNITION in requested)
 
-        assertTrue(CollectionModuleId.SENSOR_STEP_COUNTER.id in BuildConfig.DISTRIBUTION_APPROVED_MODULE_IDS.split(','))
-        assertTrue(DistributionModulePolicy.supports(DistributionChannel.OPEN, CollectionModuleId.SENSOR_STEP_COUNTER))
+        assertTrue(AndroidCollectionSource.SENSOR_STEP_COUNTER.id in BuildConfig.DISTRIBUTION_APPROVED_MODULE_IDS.split(','))
+        assertTrue(DistributionModulePolicy.supports(DistributionChannel.OPEN, AndroidCollectionSource.SENSOR_STEP_COUNTER))
         val registry = listOf(File("src/open/assets/approved-module-registry.json"),
             File("app/src/open/assets/approved-module-registry.json")).first(File::isFile)
         val module = (checkNotNull(JsonSerializer.fromJson<Map<String, Any>>(registry.readText()))["modules"] as List<*>)
-            .map { it as Map<*, *> }.single { it["id"] == CollectionModuleId.SENSOR_STEP_COUNTER.id }
+            .map { it as Map<*, *> }.single { it["id"] == AndroidCollectionSource.SENSOR_STEP_COUNTER.id }
         assertTrue(ModulePermissions.ACTIVITY_RECOGNITION in (module["permissions"] as List<*>))
     }
 

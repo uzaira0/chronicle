@@ -11,7 +11,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.constants.ANDROID_SYSTEM_PACKAGE
 import com.openlattice.chronicle.constants.INTERACTION_BATTERY_LOW
 import com.openlattice.chronicle.models.ExtractedUsageEvent
@@ -76,7 +76,7 @@ class ModuleQuarantineErasureTest {
         rawData = raw, reason = LocalOperationalIssue.SAMPLE_QUARANTINED.name, createdAt = "2026-09-28T00:00:00Z",
     ).also { db.localDataQuarantineDao().insert(it) }
 
-    private fun discard(moduleId: CollectionModuleId) {
+    private fun discard(moduleId: AndroidCollectionSource) {
         ResearchPersistenceGate.stop {
             ResearchErasureFence(context).erase(setOf(moduleId), ownerKey =
                 ResearchErasureFence.enrollmentKey(db.uploadServerDao().getConfiguredServer()!!))
@@ -89,7 +89,7 @@ class ModuleQuarantineErasureTest {
         val raw = JsonSerializer.serializeQueueEntry(listOf(usage()))
         quarantine("identified", raw)
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
-        discard(CollectionModuleId.USER_IDENTIFICATION)
+        discard(AndroidCollectionSource.USER_IDENTIFICATION)
         Assert.assertFalse(EncryptedPrefsHelper.getEncryptedPrefs(context).contains(CURRENT_USER))
         val live = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single()
         assertEquals("", (JsonSerializer.deserializeQueueEntry(live.data).single() as ExtractedUsageEvent).user)
@@ -102,7 +102,7 @@ class ModuleQuarantineErasureTest {
         quarantine("usage", raw)
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
 
-        discard(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
+        discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
 
         val kept = db.localDataQuarantineDao().get("dataQueue", "usage")!!
         assertEquals(listOf(usage(null)), JsonSerializer.deserializeQueueEntry(kept.rawData).toList())
@@ -114,7 +114,7 @@ class ModuleQuarantineErasureTest {
         val raw = JsonSerializer.serializeQueueEntry(listOf(usage(null)))
         quarantine("usage", raw)
 
-        discard(CollectionModuleId.DEVICE_LIFECYCLE)
+        discard(AndroidCollectionSource.DEVICE_LIFECYCLE)
 
         assertArrayEquals(raw, db.localDataQuarantineDao().get("dataQueue", "usage")!!.rawData)
     }
@@ -123,7 +123,7 @@ class ModuleQuarantineErasureTest {
         quarantine("broken", "not json".toByteArray())
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, "not json".toByteArray()))
 
-        discard(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
+        discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
 
         assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
         assertEquals(0, db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).size)
@@ -135,7 +135,7 @@ class ModuleQuarantineErasureTest {
         quarantine("mixed", JsonSerializer.serializeQueueEntry(listOf(usage(), lifecycle)))
         quarantine("usage", JsonSerializer.serializeQueueEntry(listOf(usage())))
 
-        discard(CollectionModuleId.USAGE_EVENTS)
+        discard(AndroidCollectionSource.USAGE_EVENTS)
 
         assertEquals(listOf(lifecycle), JsonSerializer.deserializeQueueEntry(
             db.localDataQuarantineDao().get("dataQueue", "mixed")!!.rawData).toList())
@@ -151,7 +151,7 @@ class ModuleQuarantineErasureTest {
         )
 
         assertThrows(SQLiteException::class.java) {
-            discard(CollectionModuleId.IN_APP_ACTIVITY_CLASS)
+            discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
         }
 
         assertArrayEquals(raw, db.localDataQuarantineDao().get("dataQueue", "usage")!!.rawData)
@@ -169,7 +169,7 @@ class ModuleQuarantineErasureTest {
             ))
         }
 
-        discard(CollectionModuleId.SENSOR_GYROSCOPE)
+        discard(AndroidCollectionSource.SENSOR_GYROSCOPE)
 
         assertNull(db.localDataQuarantineDao().get("sensor_samples", "gyroscope-row"))
         assertNotNull(db.localDataQuarantineDao().get("sensor_samples", "light-row"))

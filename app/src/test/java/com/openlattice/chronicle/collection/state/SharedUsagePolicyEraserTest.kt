@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.android.fromInteractionType
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.constants.ANDROID_SYSTEM_PACKAGE
 import com.openlattice.chronicle.constants.INTERACTION_BATTERY_LOW
 import com.openlattice.chronicle.models.ExtractedUsageEvent
@@ -20,21 +20,21 @@ class SharedUsagePolicyEraserTest {
 
     @Test fun disablingUsagePreservesSupplementalLifecycle() {
         assertEquals(SharedUsageDisposition.KEEP,
-            sharedUsageDisposition(CollectionModuleId.USAGE_EVENTS,
+            sharedUsageDisposition(AndroidCollectionSource.USAGE_EVENTS,
                 event(ANDROID_SYSTEM_PACKAGE, INTERACTION_BATTERY_LOW)))
         assertEquals(SharedUsageDisposition.KEEP,
-            sharedUsageDisposition(CollectionModuleId.USAGE_EVENTS,
+            sharedUsageDisposition(AndroidCollectionSource.USAGE_EVENTS,
                 event(ANDROID_SYSTEM_PACKAGE, INTERACTION_NETWORK_CONNECTED)))
         assertEquals(SharedUsageDisposition.ERASE,
-            sharedUsageDisposition(CollectionModuleId.USAGE_EVENTS,
+            sharedUsageDisposition(AndroidCollectionSource.USAGE_EVENTS,
                 event("app.example", "MOVE_TO_FOREGROUND")))
     }
 
     @Test fun disablingLifecyclePreservesUsageAndActivityClassDecisionRedactsOnlyItsField() {
         val usage = event("app.example", "MOVE_TO_FOREGROUND", "MainActivity")
         assertEquals(SharedUsageDisposition.KEEP,
-            sharedUsageDisposition(CollectionModuleId.DEVICE_LIFECYCLE, usage))
+            sharedUsageDisposition(AndroidCollectionSource.DEVICE_LIFECYCLE, usage))
         assertEquals(SharedUsageDisposition.REDACT_ACTIVITY_CLASS,
-            sharedUsageDisposition(CollectionModuleId.IN_APP_ACTIVITY_CLASS, usage))
+            sharedUsageDisposition(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, usage))
     }
 }

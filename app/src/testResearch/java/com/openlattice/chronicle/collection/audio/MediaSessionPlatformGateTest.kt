@@ -9,8 +9,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.services.notifications.NotificationListener
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.EnrollmentTestStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -47,7 +47,7 @@ class MediaSessionPlatformGateTest {
         val sessions = org.robolectric.shadow.api.Shadow.extract<CountedSessions>(
             requireNotNull(app.getSystemService(MediaSessionManager::class.java)) { "media session manager available" })
         val controller = AudioCaptureController(app)
-        AuditStores.install(app, true, mapOf(CollectionModuleId.AUDIO_ACTIVITY to CollectionModuleSetting(enabled = true)))
+        AuditStores.install(app, true, mapOf(AndroidCollectionSource.AUDIO_ACTIVITY to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(app)
         val db = ChronicleDb.getInstance(app)

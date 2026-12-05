@@ -18,8 +18,8 @@ import androidx.room.Room
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -67,14 +67,14 @@ internal object EnrollmentTestStores {
     }
 
     fun enrollmentPreview(
-        enabled: Set<CollectionModuleId> = setOf(CollectionModuleId.UPLOAD_TELEMETRY),
+        enabled: Set<AndroidCollectionSource> = setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
         issuedAt: OffsetDateTime = OffsetDateTime.now(),
     ) = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(EnrollmentTestStores::class.java.getResource("/enrollment-preview.json")!!.readText())!!.let {
                 it.copy(manifest = it.manifest.copy(serverOrigin = TEST_SERVER_URL, issuedAt = issuedAt, expiresAt = issuedAt.plusHours(1),
                     collectionSettings = it.manifest.collectionSettings.copy(
-                        modules = CollectionModuleId.values().associateWith { module ->
-                            CollectionModuleSetting(
+                        sources = AndroidCollectionSource.values().associateWith { module ->
+                            AndroidSourceSetting(
                                 enabled = module in enabled)
                         },
                     )))
@@ -93,7 +93,7 @@ internal object EnrollmentTestStores {
     fun install(
         context: Context,
         enrolled: Boolean = false,
-        manifestOverrides: Map<CollectionModuleId, CollectionModuleSetting> = emptyMap(),
+        manifestOverrides: Map<AndroidCollectionSource, AndroidSourceSetting> = emptyMap(),
         mainThreadQueries: Boolean = true,
     ): ChronicleDb {
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
@@ -143,13 +143,13 @@ internal object EnrollmentTestStores {
                 database = current
                 module = DeviceLifecycleCollectionModule(
                     sink = LifecycleEventSink(current.queueEntryData(),
-                        ResearchPersistenceGate.guard(context, CollectionModuleId.DEVICE_LIFECYCLE),
+                        ResearchPersistenceGate.guard(context, AndroidCollectionSource.DEVICE_LIFECYCLE),
                         writeEntries = { persistLifecycleEntries(current, it) }),
                     dedupeStore = RoomLifecycleDedupeStore(current),
                     enrolled = {
                         EnrollmentSettings(context).getParticipationStatus() ==
                             ParticipationStatus.ENROLLED &&
-                            CollectionGate.collects(context, CollectionModuleId.DEVICE_LIFECYCLE)
+                            CollectionGate.collects(context, AndroidCollectionSource.DEVICE_LIFECYCLE)
                     },
                     serializeQueueEntry = { JsonSerializer.serializeQueueEntry(it) },
                     nextWriteTimestamp = { current.nextQueueWriteTimestamp(it) },

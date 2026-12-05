@@ -14,8 +14,8 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -89,7 +89,7 @@ class SurveyReminderDeliveryTest {
         ))
         val alarm = onPersistenceWorker {
             AuditStores.install(context, enrolled = true,
-                mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = false)))
+                mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = false)))
             ResearchPersistenceGate.initialize(context)
             EnrollmentTestStores.api = Proxy.newProxyInstance(ChronicleStudyApi::class.java.classLoader,
                 arrayOf(ChronicleStudyApi::class.java)) { _, method, _ ->

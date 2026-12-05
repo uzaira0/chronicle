@@ -26,8 +26,9 @@ import com.openlattice.chronicle.storage.sleepSampleDao
 internal object ActivityHealthCollectors : ActivityHealthCollection {
     private const val TAG = "ActivityHealthCollectors"
 
-    override fun eraseActivityRegistration(context: Context, module: CollectionModuleId) =
-        SleepActivityCaptureController.eraseRegistration(context, module)
+    override fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource, storedId: String) =
+        if (storedId == module.id) SleepActivityCaptureController.eraseRegistration(context, module)
+        else SleepActivityCaptureController.retireStoredRegistration(context, storedId, module)
 
     override fun eraseHealthSource(context: Context) = AndroidHealthMetricSource.clearCheckpoint(context)
 
@@ -46,7 +47,7 @@ internal object ActivityHealthCollectors : ActivityHealthCollection {
         HealthConnectPermissions.requestContract()
 
     override fun collect(context: Context, schedule: ExpansionPullSchedule?, nowMs: Long): Boolean {
-        val health = pullExpansionModule(CollectionModuleId.HEALTH_CONNECT, schedule, nowMs) {
+        val health = pullExpansionModule(AndroidCollectionSource.HEALTH_CONNECT, schedule, nowMs) {
             HealthMetricModuleHolder.get(context).sample()
         }
         runCatching { ActivityRecognitionIntegration.ensureRegistration(context) }

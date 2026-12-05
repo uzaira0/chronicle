@@ -2,7 +2,7 @@ package com.openlattice.chronicle
 
 import android.content.Context
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.EnrollmentModulePartition
 import java.util.UUID
@@ -11,7 +11,7 @@ internal sealed interface WizardStep {
     data object Idle : WizardStep
     class Invited(val accessCode: String) : WizardStep
     class Reviewed(val invitation: EnrollmentInvitation, val preview: EnrollmentPreviewResponse) : WizardStep {
-        fun submission(context: Context, accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId>): EnrollmentSubmission {
+        fun submission(context: Context, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>): EnrollmentSubmission {
             val partition = CollectionLoopCoordinator(context).enrollmentModulePartitionFor(
                 fetched = preview.manifest.collectionSettings, accepted = accepted, declined = declined)
             return EnrollmentSubmission(preview = preview, partition = partition,

@@ -17,7 +17,7 @@ import com.google.gson.Gson
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.api.ChronicleStudyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.constants.NotificationType
@@ -214,7 +214,7 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
     private fun createNotificationIntent(notification: NotificationDetails): Intent {
         return reminderAlarmIntent(applicationContext).apply {
             val scope = ResearchPersistenceGate.observationScope(
-                applicationContext, CollectionModuleId.QUESTIONNAIRE,
+                applicationContext, AndroidCollectionSource.QUESTIONNAIRE,
             ) ?: error("Reminder enrollment retired")
             putExtra(SURVEY_ENROLLMENT_SCOPE, scope.key)
             putExtra(NOTIFICATION_DETAILS, Gson().toJson(notification))

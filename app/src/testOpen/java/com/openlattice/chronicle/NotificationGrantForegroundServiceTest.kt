@@ -9,8 +9,8 @@ import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.sensors.HardwareSensorService
@@ -60,7 +60,7 @@ class NotificationGrantForegroundServiceTest {
     private fun launchWithNotificationsDenied(): MainActivity {
         assertTrue(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS)
         AuditStores.install(context, enrolled = true, manifestOverrides = mapOf(
-            CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(enabled = true)))
+            AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true)))
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         EnrollmentSettings(context).toggleBatteryOptimizationDialog(false)
         EnrollmentSettings(context).toggleHibernationExemptionDialog(false)

@@ -3,14 +3,14 @@ package com.openlattice.chronicle.collection.device
 import com.openlattice.chronicle.generated.CollectionDefaultValues
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionCadenceModules
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.state.LocalSourceIdMigration
 import kotlin.math.abs
 
 /**
  * Per-module collection-interval schedule for the pull-style collection modules whose periodic
- * worker would otherwise sample on every fixed tick (connectivity_state, device_settings,
- * distribution-contributed research modules, health_connect, and battery_telemetry).
+ * worker would otherwise sample on every fixed tick (android_connectivity, android_device_settings,
+ * distribution-contributed research modules, android_health_connect, and android_battery).
  *
  * [CollectionLoopCoordinator] writes each module's resolved `collectionCadence.intervalSeconds`
  * here on every settings sync; the periodic workers ([ExpansionCollectionWorker],
@@ -25,23 +25,24 @@ import kotlin.math.abs
  */
 public class ExpansionPullSchedule(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.also(LocalSourceIdMigration::ensure)
+        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Records the study-configured collection interval for [moduleId] (from resolved settings). */
-    public fun setIntervalSeconds(moduleId: CollectionModuleId, seconds: Long) {
+    public fun setIntervalSeconds(moduleId: AndroidCollectionSource, seconds: Long) {
         prefs.edit().putLong(intervalKey(moduleId), seconds).apply()
     }
 
     /** The configured interval for [moduleId], or the model default until a sync sets one. */
-    public fun intervalSeconds(moduleId: CollectionModuleId): Long =
+    public fun intervalSeconds(moduleId: AndroidCollectionSource): Long =
         prefs.getLong(intervalKey(moduleId), CollectionDefaultValues.INTERVAL_SECONDS)
 
     /** Whether [moduleId] is due to sample at [nowMs] given its interval and last successful run. */
-    public fun isDue(moduleId: CollectionModuleId, nowMs: Long): Boolean =
+    public fun isDue(moduleId: AndroidCollectionSource, nowMs: Long): Boolean =
         dueByElapsed(lastRunMs(moduleId), intervalSeconds(moduleId), nowMs)
 
     /** Records a successful sample of [moduleId] at [nowMs], resetting its interval clock. */
-    public fun markRan(moduleId: CollectionModuleId, nowMs: Long) {
+    public fun markRan(moduleId: AndroidCollectionSource, nowMs: Long) {
         prefs.edit().putLong(lastRunKey(moduleId), nowMs).apply()
     }
 
@@ -52,7 +53,7 @@ public class ExpansionPullSchedule(context: Context) {
      * to hand to [completeClaim], or null. Never sample under this lock: the sample takes a
      * persistence lease, and holding the lock across it can deadlock with uploads.
      */
-    public fun claimIfDue(moduleId: CollectionModuleId): Long? = synchronized(ExpansionPullSchedule::class.java) {
+    public fun claimIfDue(moduleId: AndroidCollectionSource): Long? = synchronized(ExpansionPullSchedule::class.java) {
         val nowMs = System.currentTimeMillis()
         val claimedMs = prefs.getLong(claimKey(moduleId), 0L)
         if (claimedMs > 0L && abs(nowMs - claimedMs) < CLAIM_ABANDONED_MS) return@synchronized null
@@ -66,7 +67,7 @@ public class ExpansionPullSchedule(context: Context) {
      * while the claim is still ours: a claim cleared by erasure or taken over by a newer claimant
      * writes nothing.
      */
-    public fun completeClaim(moduleId: CollectionModuleId, claimedMs: Long, succeeded: Boolean) {
+    public fun completeClaim(moduleId: AndroidCollectionSource, claimedMs: Long, succeeded: Boolean) {
         synchronized(ExpansionPullSchedule::class.java) {
             if (prefs.getLong(claimKey(moduleId), 0L) != claimedMs) return
             val editor = prefs.edit().remove(claimKey(moduleId))
@@ -75,15 +76,15 @@ public class ExpansionPullSchedule(context: Context) {
         }
     }
 
-    private fun lastRunMs(moduleId: CollectionModuleId): Long? =
+    private fun lastRunMs(moduleId: AndroidCollectionSource): Long? =
         prefs.getLong(lastRunKey(moduleId), 0L).takeIf { it > 0L }
 
-    private fun intervalKey(moduleId: CollectionModuleId) = "interval_${moduleId.id}"
-    private fun lastRunKey(moduleId: CollectionModuleId) = "lastrun_${moduleId.id}"
-    private fun claimKey(moduleId: CollectionModuleId) = "claim_${moduleId.id}"
+    private fun intervalKey(moduleId: AndroidCollectionSource) = "interval_${moduleId.id}"
+    private fun lastRunKey(moduleId: AndroidCollectionSource) = "lastrun_${moduleId.id}"
+    private fun claimKey(moduleId: AndroidCollectionSource) = "claim_${moduleId.id}"
 
     public companion object {
-        private const val PREFS = "expansion_pull_schedule"
+        private const val PREFS = LocalSourceIdMigration.PULL_SCHEDULE_PREFS
 
         /**
          * Erasure's reset, under the monitor [claimIfDue] and [completeClaim] hold, so a claim
@@ -91,7 +92,8 @@ public class ExpansionPullSchedule(context: Context) {
          * persistence write lease: nothing under this monitor ever takes a lease.
          */
         internal fun erase(context: Context): Boolean = synchronized(ExpansionPullSchedule::class.java) {
-            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+            context.applicationContext.also(LocalSourceIdMigration::ensure)
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         }
 
         /** Drift tolerance so a worker firing slightly early still fires an N-tick interval on tick N. */
@@ -106,7 +108,7 @@ public class ExpansionPullSchedule(context: Context) {
          * Defined once in chronicle-models; the web study form reads the same list.
          */
         @JvmField
-        public val INTERVAL_GATED_MODULES: List<CollectionModuleId> = CollectionCadenceModules.intervalGated
+        public val INTERVAL_GATED_SOURCES: List<AndroidCollectionSource> = AndroidCollectionSource.entries.filter { it.intervalGated }
 
         /**
          * Pure due check: due when never run before, or when the elapsed time since the last

@@ -18,8 +18,12 @@ internal object DistributionRestrictedRuntime {
     fun scheduleSensorSettingsRefresh(context: Context): Unit = Unit
     fun drainDirectBootSamples(context: Context): Unit = Unit
     fun retireDirectBootSensors(context: Context, sensorTypes: Set<String>): Unit = Unit
-    fun eraseActivityRegistration(context: Context, module: CollectionModuleId) =
+    fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource) =
         UnlinkedActivityHealth.eraseActivityRegistration(context, module)
+
+    @Suppress("UNUSED_PARAMETER")
+    fun retireStoredActivityRegistration(context: Context, storedId: String, module: AndroidCollectionSource) =
+        UnlinkedActivityHealth.forgetStoredActivityRegistration(context, storedId)
 
     fun eraseHealthSource(context: Context) = UnlinkedActivityHealth.eraseHealthSource(context)
 

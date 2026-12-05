@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.state
 
 import android.content.Context
 import android.util.Log
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.CollectionModuleStateDao
@@ -20,7 +20,7 @@ import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
 
     /** All persisted module states, keyed by id (unknown ids dropped). */
-    fun loadAll(): Map<CollectionModuleId, CollectionModuleState> =
+    fun loadAll(): Map<AndroidCollectionSource, CollectionModuleState> =
         dao.getAll().mapNotNull { it.toStateOrNull() }.associateBy { it.moduleId }
 
     /** Upserts the given states. */
@@ -42,7 +42,7 @@ class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
      * halt: already-accepted modules keep collecting during the grace window until the
      * participant accepts or declines it.
      */
-    fun collects(moduleId: CollectionModuleId): Boolean {
+    fun collects(moduleId: AndroidCollectionSource): Boolean {
         if (!DistributionModulePolicy.supports(moduleId)) return false
         if (haltedByDeclinedRequired()) return false
         return dao.get(moduleId.id)?.toStateOrNull()?.collectsWhenEnrolled == true
@@ -57,7 +57,7 @@ class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
 
     companion object {
         fun CollectionModuleStateEntity.toStateOrNull(): CollectionModuleState? {
-            val id = CollectionModuleId.fromIdOrNull(moduleId) ?: return null
+            val id = AndroidCollectionSource.fromIdOrNull(moduleId) ?: return null
             return CollectionModuleState(
                 moduleId = id,
                 serverEnabled = serverEnabled,
@@ -96,7 +96,7 @@ class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
 object CollectionGate {
     private const val TAG = "CollectionGate"
 
-    fun collects(context: Context, moduleId: CollectionModuleId): Boolean =
+    fun collects(context: Context, moduleId: AndroidCollectionSource): Boolean =
         try {
             CollectionLoopStore.of(context).collects(moduleId) && StorageAdmission.allowed(context)
         } catch (e: Exception) {

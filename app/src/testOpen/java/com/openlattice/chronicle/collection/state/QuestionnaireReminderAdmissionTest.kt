@@ -5,8 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
@@ -17,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.openlattice.chronicle.collection.settings.effectiveSources
 
 /**
  * QUESTIONNAIRE is a non-choice module: it never has a consent decision, so reminder admission
@@ -32,7 +33,7 @@ class QuestionnaireReminderAdmissionTest {
         AuditStores.install(
             context,
             enrolled = true,
-            manifestOverrides = mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = questionnaireEnabled)),
+            manifestOverrides = mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = questionnaireEnabled)),
         )
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(context)
@@ -40,7 +41,7 @@ class QuestionnaireReminderAdmissionTest {
 
     private fun admitted(): Boolean {
         var posted = false
-        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, CollectionModuleId.QUESTIONNAIRE)
+        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, AndroidCollectionSource.QUESTIONNAIRE)
         return token.persist { posted = true } && posted
     }
 
@@ -60,8 +61,8 @@ class QuestionnaireReminderAdmissionTest {
         val settings = requireNotNull(ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java)
             .fromJson(requireNotNull(owner.studyDisclosureJson))).collectionSettings
         val disabled = settings.copy(settingsVersion = settings.settingsVersion + 1,
-            modules = settings.effectiveModules().mapValues { (id, setting) ->
-                setting.copy(enabled = id != CollectionModuleId.QUESTIONNAIRE && setting.enabled &&
+            sources = settings.effectiveSources().mapValues { (id, setting) ->
+                setting.copy(enabled = id != AndroidCollectionSource.QUESTIONNAIRE && setting.enabled &&
                     DistributionModulePolicy.supports(id))
             })
         assertEquals(SettingsApplicationOutcome.APPLIED, CollectionLoopCoordinator(context)
@@ -71,16 +72,16 @@ class QuestionnaireReminderAdmissionTest {
 
     @Test fun withdrawalAfterCaptureIsRefused() {
         enroll(questionnaireEnabled = true)
-        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, CollectionModuleId.QUESTIONNAIRE)
+        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, AndroidCollectionSource.QUESTIONNAIRE)
         WithdrawalStateStore(context).setState(WithdrawalState.PENDING)
         assertFalse(token.persist { error("must not post") })
     }
 
     @Test fun pendingErasureAfterCaptureIsRefused() {
         enroll(questionnaireEnabled = true)
-        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, CollectionModuleId.QUESTIONNAIRE)
+        val token = ResearchPersistenceGate.captureStudyEnabledObservation(context, AndroidCollectionSource.QUESTIONNAIRE)
         context.getSharedPreferences("research_erasure_fence", Context.MODE_PRIVATE).edit()
-            .putStringSet("pending", setOf(CollectionModuleId.USAGE_EVENTS.id)).commit()
+            .putStringSet("pending", setOf(AndroidCollectionSource.USAGE_EVENTS.id)).commit()
         assertFalse(token.persist { error("must not post") })
     }
 }

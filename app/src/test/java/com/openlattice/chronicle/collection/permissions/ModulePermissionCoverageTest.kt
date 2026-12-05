@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.permissions
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.DistributionChannel
@@ -155,7 +155,7 @@ class ModulePermissionCoverageTest {
     @Test
     fun activeModulesRequestOnlyTheirMissingRuntimePermissions() {
         val module = CollectionModuleState(
-            CollectionModuleId.SENSOR_STEP_COUNTER, true,
+            AndroidCollectionSource.SENSOR_STEP_COUNTER, true,
             ParticipantDecision.ACCEPTED, 1L, false, 1)
         val environment = CapabilityEnvironment(
             sdkInt = 36,
@@ -165,7 +165,7 @@ class ModulePermissionCoverageTest {
             notificationListenerEnabled = true, accessibilityEnabled = true, restrictedCollectorsCompiledIn = true)
         val missing = activeModulePermissionStatus(listOf(module), environment)
         assertEquals(listOf("android.permission.ACTIVITY_RECOGNITION"), missing.missingRuntime)
-        assertEquals(setOf(CollectionModuleId.SENSOR_STEP_COUNTER), missing.runtimeAccessModules)
+        assertEquals(setOf(AndroidCollectionSource.SENSOR_STEP_COUNTER), missing.runtimeAccessModules)
         val granted = activeModulePermissionStatus(listOf(module),
             environment.copy(grantedRuntimePermissions = setOf("android.permission.ACTIVITY_RECOGNITION")))
         assertTrue(granted.missingRuntime.isEmpty())
@@ -183,13 +183,13 @@ class ModulePermissionCoverageTest {
     fun keyRequirementsAreLockedSoTheyCannotBeSilentlyDropped() {
         // A snapshot of the requirements behind the two gaps we just fixed — so removing one fails
         // loudly rather than re-shipping an inert module.
-        fun runtimePerms(id: CollectionModuleId) =
+        fun runtimePerms(id: AndroidCollectionSource) =
             ModulePermissions.requirementsFor(id).filter { it.kind == PermissionKind.RUNTIME }.map { it.permission }.toSet()
 
         listOf(
-            CollectionModuleId.ACTIVITY_RECOGNITION,
-            CollectionModuleId.SLEEP,
-            CollectionModuleId.SENSOR_STEP_COUNTER,
+            AndroidCollectionSource.ACTIVITY_RECOGNITION,
+            AndroidCollectionSource.SLEEP_SEGMENTS,
+            AndroidCollectionSource.SENSOR_STEP_COUNTER,
         ).forEach { id ->
             assertEquals(
                 "$id must require ACTIVITY_RECOGNITION at runtime",
@@ -198,20 +198,20 @@ class ModulePermissionCoverageTest {
             )
         }
         assertTrue("Significant motion has no platform permission requirement",
-            runtimePerms(CollectionModuleId.SENSOR_SIGNIFICANT_MOTION).isEmpty())
+            runtimePerms(AndroidCollectionSource.SENSOR_SIGNIFICANT_MOTION).isEmpty())
         assertTrue(
             "health_connect must require the Health Connect grant flow",
-            ModulePermissions.needsHealthConnect(listOf(CollectionModuleId.HEALTH_CONNECT)),
+            ModulePermissions.needsHealthConnect(listOf(AndroidCollectionSource.HEALTH_CONNECT)),
         )
         assertTrue(
             "WorkManager-driven health collection must request background Health Connect reads",
             ModulePermissions.HEALTH_CONNECT_BACKGROUND_READ in
-                ModulePermissions.requirementsFor(CollectionModuleId.HEALTH_CONNECT).map { it.permission },
+                ModulePermissions.requirementsFor(AndroidCollectionSource.HEALTH_CONNECT).map { it.permission },
         )
         listOf(
-            CollectionModuleId.NOTIFICATION_ACTIVITY,
-            CollectionModuleId.AUDIO_ACTIVITY,
-            CollectionModuleId.AUDIO_CONTENT,
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY,
+            AndroidCollectionSource.AUDIO_ACTIVITY,
+            AndroidCollectionSource.AUDIO_CONTENT,
         ).forEach { id ->
             assertEquals(
                 "$id must request notification-listener access because its production collector is listener-hosted",

@@ -6,11 +6,12 @@ import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.BatterySample
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.data.MobileParticipationStatus
 import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest
 import com.openlattice.chronicle.participantaccess.MobileReminderConfiguration
@@ -26,6 +27,7 @@ import retrofit2.http.Header
 import retrofit2.http.HeaderMap
 import retrofit2.http.POST
 import retrofit2.http.Path
+import retrofit2.http.Query
 
 interface ChronicleStudyApi {
     companion object {
@@ -52,6 +54,8 @@ interface ChronicleStudyApi {
         const val DEVICE_SETTINGS_PATH = "/device-settings"
         const val UPLOAD_DIAGNOSTICS_PATH = "/upload-diagnostics"
         const val SETTINGS_PATH = "/settings"
+        const val ANDROID_COLLECTION_SETTINGS_PATH = "/collection/android"
+        const val PLATFORM_QUERY = "platform"
         const val COLLECTION_ACK_PATH = "/collection-ack"
         const val AVAILABILITY_PATH = "/availability"
         const val STATUS_PATH = "/status"
@@ -78,6 +82,8 @@ interface ChronicleStudyApi {
         @Path(STUDY_ID) studyId: UUID,
         @Path(PARTICIPANT_ID) participantId: String,
         @Header(ChronicleHeaders.ENROLLMENT_CODE_HEADER) enrollmentCode: String,
+        // The manifest carries only this platform's projection of the study's collection settings.
+        @Query(PLATFORM_QUERY) platform: CollectionPlatform = CollectionPlatform.android,
     ): EnrollmentPreviewResponse
 
     @DELETE("/chronicle/v4/mobile/enrollments/current")
@@ -156,24 +162,23 @@ interface ChronicleStudyApi {
         @Body data: CollectedUploadBody<AndroidUploadDiagnosticEvent>,
     ): UploadReceipt
 
-    // Generalized per-module data collection setting (collection loop closure). The
-    // server always resolves a value (stored setting -> legacy bridge -> safe default),
-    // so the response is never empty. Public GET, mirroring getAndroidSensorSettings.
-    @GET(V3_BASE + STUDY_ID_PATH + SETTINGS_PATH + "/type/DataCollection")
-    fun getDataCollectionSettings(
+    // The android section of the study's DataCollection setting as an Android device reads it: every active Android
+    // source with its effective setting. The app reads nothing else (settings/type/DataCollection is researcher-only).
+    @GET(V3_BASE + STUDY_ID_PATH + SETTINGS_PATH + ANDROID_COLLECTION_SETTINGS_PATH)
+    fun getAndroidCollectionSettings(
         @Path(STUDY_ID) studyId: UUID,
-    ): AndroidDataCollectionSetting
+    ): AndroidCollectionSettings
 
-    // Reports a participant's on-device acknowledgment of newly-enabled collection
-    // modules. Auth mirrors the v4 uploads (X-Chronicle-Random-Device-Id and/or X-Api-Key;
-    // Retrofit omits null headers).
+    // Reports a participant's on-device decisions on the study's Android collection sources, with the flavour that
+    // took them. Auth mirrors the v4 uploads (X-Chronicle-Random-Device-Id and/or X-Api-Key; Retrofit omits null
+    // headers).
     @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + COLLECTION_ACK_PATH)
     fun reportCollectionAck(
         @Path(STUDY_ID) studyId: UUID,
         @Path(PARTICIPANT_ID) participantId: String,
         @Header(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
         @Header(API_KEY_HEADER) apiKey: String?,
-        @Body acknowledgment: CollectionAcknowledgment,
+        @Body acknowledgment: AndroidCollectionAcknowledgment,
     ): OK
 
     @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH

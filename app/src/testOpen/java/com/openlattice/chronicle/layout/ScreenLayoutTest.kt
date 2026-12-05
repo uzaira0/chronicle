@@ -8,7 +8,10 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
 import android.view.View
+import android.widget.TextView
+import androidx.appcompat.widget.Toolbar
 import androidx.core.graphics.Insets
+import androidx.core.view.children
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.drawToBitmap
@@ -25,7 +28,7 @@ import com.openlattice.chronicle.StudyDisclosureActivity
 import com.openlattice.chronicle.UserIdentificationActivity
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionOrientationActivity
 import com.openlattice.chronicle.collection.state.ConsentPlan
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -101,6 +104,11 @@ class ScreenLayoutTest(
                 val bars = if (Build.VERSION.SDK_INT >= 35) applySystemBars(root) else Rect()
                 issues = LayoutChecks.run(root, bars) + LayoutChecks.accessibility(root,
                     if (device == Device.PHONE_DARK) root.drawToBitmap() else null)
+                if (screen == Screen.CONSENT && locale == "es") {
+                    val toolbar = root.findViewById<Toolbar>(androidx.appcompat.R.id.action_bar)
+                    val title = toolbar.children.filterIsInstance<TextView>().single { it.text == toolbar.title }
+                    assertEquals("Spanish collection setup title must fit", 0, title.layout.getEllipsisCount(0))
+                }
                 if (device == Device.TABLET_LANDSCAPE) {
                     listOf(R.id.overviewContent, R.id.uploadsContent, R.id.settingsHomeContent, R.id.dataSharingContent)
                         .mapNotNull { root.findViewById<View>(it) }
@@ -214,16 +222,16 @@ class ScreenLayoutTest(
 
         private val EIGHT_MODULE_PLAN = ConsentPlan(
             required = listOf(
-                CollectionModuleId.USAGE_EVENTS,
-                CollectionModuleId.DEVICE_LIFECYCLE,
-                CollectionModuleId.UPLOAD_TELEMETRY,
+                AndroidCollectionSource.USAGE_EVENTS,
+                AndroidCollectionSource.DEVICE_LIFECYCLE,
+                AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
             ),
             optional = listOf(
-                CollectionModuleId.USER_IDENTIFICATION,
-                CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-                CollectionModuleId.BATTERY_TELEMETRY,
-                CollectionModuleId.CONNECTIVITY_STATE,
-                CollectionModuleId.DEVICE_SETTINGS,
+                AndroidCollectionSource.USER_IDENTIFICATION,
+                AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+                AndroidCollectionSource.BATTERY,
+                AndroidCollectionSource.CONNECTIVITY,
+                AndroidCollectionSource.DEVICE_SETTINGS,
             ),
         )
 

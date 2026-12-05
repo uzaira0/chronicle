@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.annotation.ArrayRes
 import androidx.annotation.StringRes
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.capability.DistributionChannel
@@ -49,44 +49,44 @@ object CollectionConsentCopy {
         @param:StringRes val approvedScopeTrailer: Int? = null,
     )
 
-    private val SHARED: Map<CollectionModuleId, Resources> = mapOf(
-        CollectionModuleId.USAGE_EVENTS to Resources(
+    private val SHARED: Map<AndroidCollectionSource, Resources> = mapOf(
+        AndroidCollectionSource.USAGE_EVENTS to Resources(
             R.string.consent_usage_events_label,
             R.string.consent_usage_events_privacy_class,
             R.array.consent_usage_events_collects,
             R.array.consent_usage_events_not_collects,
         ),
-        CollectionModuleId.DEVICE_LIFECYCLE to Resources(
+        AndroidCollectionSource.DEVICE_LIFECYCLE to Resources(
             R.string.consent_device_lifecycle_label,
             R.string.consent_device_lifecycle_privacy_class,
             R.array.consent_device_lifecycle_collects,
             R.array.consent_device_lifecycle_not_collects,
         ),
-        CollectionModuleId.USER_IDENTIFICATION to Resources(
+        AndroidCollectionSource.USER_IDENTIFICATION to Resources(
             R.string.consent_user_identification_label,
             R.string.consent_user_identification_privacy_class,
             R.array.consent_user_identification_collects,
             R.array.consent_user_identification_not_collects,
         ),
-        CollectionModuleId.BATTERY_TELEMETRY to Resources(
+        AndroidCollectionSource.BATTERY to Resources(
             R.string.consent_battery_telemetry_label,
             R.string.consent_battery_telemetry_privacy_class,
             R.array.consent_battery_telemetry_collects,
             R.array.consent_battery_telemetry_not_collects,
         ),
-        CollectionModuleId.IN_APP_ACTIVITY_CLASS to Resources(
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS to Resources(
             R.string.consent_in_app_activity_class_label,
             R.string.consent_in_app_activity_class_privacy_class,
             R.array.consent_in_app_activity_class_collects,
             R.array.consent_in_app_activity_class_not_collects,
         ),
-        CollectionModuleId.CONNECTIVITY_STATE to Resources(
+        AndroidCollectionSource.CONNECTIVITY to Resources(
             R.string.consent_connectivity_state_label,
             R.string.consent_connectivity_state_privacy_class,
             R.array.consent_connectivity_state_collects,
             R.array.consent_connectivity_state_not_collects,
         ),
-        CollectionModuleId.DEVICE_SETTINGS to Resources(
+        AndroidCollectionSource.DEVICE_SETTINGS to Resources(
             R.string.consent_device_settings_label,
             R.string.consent_device_settings_privacy_class,
             R.array.consent_device_settings_collects,
@@ -98,20 +98,20 @@ object CollectionConsentCopy {
      * Names of the enabled study functions that are not a participant choice (the study disclosure
      * lists them). They have no collect lists, but the plan and Data Sharing screens still name them.
      */
-    private val OPERATIONAL_NAMES: Map<CollectionModuleId, Pair<Int, Int>> = mapOf(
-        CollectionModuleId.UPLOAD_TELEMETRY to
+    private val OPERATIONAL_NAMES: Map<AndroidCollectionSource, Pair<Int, Int>> = mapOf(
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS to
             (R.string.consent_upload_telemetry_label to R.string.consent_upload_telemetry_privacy_class),
-        CollectionModuleId.SENSOR_AVAILABILITY to
+        AndroidCollectionSource.SENSOR_AVAILABILITY to
             (R.string.consent_sensor_availability_label to R.string.consent_sensor_availability_privacy_class),
     )
 
     /** Copy for [moduleId] when this artifact supports it; the restricted modules come from the flavor. */
-    private fun resourcesFor(moduleId: CollectionModuleId): Resources? =
+    private fun resourcesFor(moduleId: AndroidCollectionSource): Resources? =
         (SHARED[moduleId] ?: DistributionCollectionContributions.consentResources[moduleId])
             ?.takeIf { DistributionModulePolicy.supports(DistributionChannel.current(), moduleId) }
 
     /** The structured template for [moduleId], synthesizing a safe fallback for an unmapped id. */
-    fun template(context: Context, moduleId: CollectionModuleId): ModuleTemplate {
+    fun template(context: Context, moduleId: AndroidCollectionSource): ModuleTemplate {
         val res = resourcesFor(moduleId) ?: return OPERATIONAL_NAMES[moduleId]
             ?.let { (label, privacyClass) ->
                 ModuleTemplate(context.getString(label), emptyList(), emptyList(), context.getString(privacyClass))
@@ -132,10 +132,10 @@ object CollectionConsentCopy {
         )
     }
 
-    fun label(context: Context, moduleId: CollectionModuleId): String = template(context, moduleId).label
+    fun label(context: Context, moduleId: AndroidCollectionSource): String = template(context, moduleId).label
 
     /** False when [template] would show the id-derived English fallback for [moduleId]. */
-    internal fun hasCuratedNames(moduleId: CollectionModuleId): Boolean = resourcesFor(moduleId) != null || moduleId in OPERATIONAL_NAMES
+    internal fun hasCuratedNames(moduleId: AndroidCollectionSource): Boolean = resourcesFor(moduleId) != null || moduleId in OPERATIONAL_NAMES
 
     /**
      * Template used when the participant is making a consent decision. Health Connect is
@@ -144,7 +144,7 @@ object CollectionConsentCopy {
      */
     fun consentTemplate(
         context: Context,
-        moduleId: CollectionModuleId,
+        moduleId: AndroidCollectionSource,
         healthConnectRecordTypes: Set<HealthConnectRecordType>,
     ): ModuleTemplate {
         val template = template(context, moduleId)
@@ -185,13 +185,13 @@ object CollectionConsentCopy {
         HealthConnectRecordType.SKIN_TEMPERATURE -> R.string.hc_record_skin_temperature
     }
 
-    /** "battery_telemetry" -> "Battery Telemetry" (fallback label for an unmapped id). */
-    private fun moduleLabel(id: CollectionModuleId): String =
-        id.id.split('_').joinToString(" ") { part ->
+    /** "android_device_settings" -> "Device Settings" (fallback label for an unmapped id). */
+    private fun moduleLabel(id: AndroidCollectionSource): String =
+        id.id.removePrefix("android_").split('_').joinToString(" ") { part ->
             part.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }
 
-    private fun privacyLabel(id: CollectionModuleId): String =
+    private fun privacyLabel(id: AndroidCollectionSource): String =
         id.privacyClass.name.split('_').joinToString(" ") { part ->
             part.lowercase().replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }

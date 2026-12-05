@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.study.WithdrawalMode
 import org.junit.Assert.assertEquals
@@ -60,9 +60,9 @@ class StudyDisclosureCopyTest {
             parsed.copy(
                 manifest = parsed.manifest.copy(
                     collectionSettings = parsed.manifest.collectionSettings.copy(
-                        modules = parsed.manifest.collectionSettings.modules +
-                            (CollectionModuleId.USER_IDENTIFICATION to
-                                CollectionModuleSetting(enabled = true)),
+                        sources = parsed.manifest.collectionSettings.sources +
+                            (AndroidCollectionSource.USER_IDENTIFICATION to
+                                AndroidSourceSetting(enabled = true)),
                     ),
                 ),
             )
@@ -86,8 +86,8 @@ class StudyDisclosureCopyTest {
         val withReservedModule = baseline.copy(
             manifest = baseline.manifest.copy(
                 collectionSettings = baseline.manifest.collectionSettings.copy(
-                    modules = baseline.manifest.collectionSettings.modules +
-                        (CollectionModuleId.GAZE_TRACKING to CollectionModuleSetting(enabled = true)),
+                    sources = baseline.manifest.collectionSettings.sources +
+                        (AndroidCollectionSource.LOCATION to AndroidSourceSetting(enabled = true)),
                 ),
             ),
         )

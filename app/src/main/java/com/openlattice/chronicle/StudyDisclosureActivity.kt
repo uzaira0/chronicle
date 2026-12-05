@@ -8,18 +8,19 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionStateMachine
 import com.openlattice.chronicle.utils.ExternalLinks
 import com.openlattice.chronicle.utils.Utils
 import java.net.URI
 import com.openlattice.chronicle.study.WithdrawalMode
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 internal fun nonChoiceModuleDisclosureLines(
     preview: EnrollmentPreviewResponse,
-    disclosure: (CollectionModuleId) -> String?,
+    disclosure: (AndroidCollectionSource) -> String?,
 ): List<String> {
-    val enabledNonChoiceModules = preview.manifest.collectionSettings.effectiveEnabledModuleIds() -
+    val enabledNonChoiceModules = preview.manifest.collectionSettings.effectiveEnabledSources() -
         CollectionStateMachine.ACK_GATED_MODULES
     return enabledNonChoiceModules.map { moduleId ->
         requireNotNull(disclosure(moduleId)) {
@@ -29,10 +30,10 @@ internal fun nonChoiceModuleDisclosureLines(
 }
 
 /** Resource id of a non-choice module's disclosure line, or null when the module has none. */
-private fun nonChoiceModuleDisclosureRes(moduleId: CollectionModuleId): Int? = when (moduleId) {
-    CollectionModuleId.UPLOAD_TELEMETRY -> R.string.disclosure_function_upload_telemetry
-    CollectionModuleId.SENSOR_AVAILABILITY -> R.string.disclosure_function_sensor_availability
-    CollectionModuleId.QUESTIONNAIRE -> R.string.disclosure_function_questionnaire
+private fun nonChoiceModuleDisclosureRes(moduleId: AndroidCollectionSource): Int? = when (moduleId) {
+    AndroidCollectionSource.UPLOAD_DIAGNOSTICS -> R.string.disclosure_function_upload_telemetry
+    AndroidCollectionSource.SENSOR_AVAILABILITY -> R.string.disclosure_function_sensor_availability
+    AndroidCollectionSource.QUESTIONNAIRE -> R.string.disclosure_function_questionnaire
     else -> null
 }
 
@@ -62,7 +63,7 @@ data class StudyDisclosureCopy(
         val withdrawalKeeps: String,
         val effectiveAt: (String) -> String,
         val version: (String) -> String,
-        val nonChoiceDisclosure: (CollectionModuleId) -> String?,
+        val nonChoiceDisclosure: (AndroidCollectionSource) -> String?,
     ) {
         companion object {
             fun fromResources(context: Context) = Labels(

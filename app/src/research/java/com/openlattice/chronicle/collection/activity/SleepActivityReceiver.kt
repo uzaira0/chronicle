@@ -9,7 +9,7 @@ import com.google.android.gms.location.ActivityTransitionResult
 import com.google.android.gms.location.SleepClassifyEvent
 import com.google.android.gms.location.SleepSegmentEvent
 import com.openlattice.chronicle.collection.ActivityTransitionType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.SleepEventType
 import com.openlattice.chronicle.collection.sink.ActivityRecognitionSampleSink
@@ -47,8 +47,8 @@ public class SleepActivityReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val appContext = context.applicationContext
-        val module = CollectionModuleId.fromIdOrNull(intent.getStringExtra(ACTIVITY_REGISTRATION_MODULE_EXTRA) ?: "") ?: return
-        if (module !in setOf(CollectionModuleId.SLEEP, CollectionModuleId.ACTIVITY_RECOGNITION)) return
+        val module = AndroidCollectionSource.fromIdOrNull(intent.getStringExtra(ACTIVITY_REGISTRATION_MODULE_EXTRA) ?: "") ?: return
+        if (module !in setOf(AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION)) return
         val observedAt = System.currentTimeMillis()
         val observedElapsed = SystemClock.elapsedRealtimeNanos()
         val pending = goAsync()
@@ -63,7 +63,7 @@ public class SleepActivityReceiver : BroadcastReceiver() {
                 owner = ResearchPersistenceGate.captureOwner(appContext)
                 val scope = ResearchPersistenceGate.observationScope(appContext, module)
                 val admits = { at: Long -> scope?.admits(at) == true }
-                observedCount = if (module == CollectionModuleId.SLEEP) {
+                observedCount = if (module == AndroidCollectionSource.SLEEP_SEGMENTS) {
                     SleepSegmentEvent.extractEvents(intent).count { admits(it.startTimeMillis) } +
                         SleepClassifyEvent.extractEvents(intent).count { admits(it.timestampMillis) }
                 } else {
@@ -77,7 +77,8 @@ public class SleepActivityReceiver : BroadcastReceiver() {
                 Log.e(TAG, "Sleep/activity receive failed: ${e.javaClass.simpleName}")
                 recordForExpectedOwner(
                     appContext, owner,
-                    if (module == CollectionModuleId.SLEEP) LocalUploadModuleFamily.SLEEP else LocalUploadModuleFamily.ACTIVITY_RECOGNITION,
+                    if (module == AndroidCollectionSource.SLEEP_SEGMENTS) LocalUploadModuleFamily.SLEEP
+                    else LocalUploadModuleFamily.ACTIVITY_RECOGNITION,
                     LocalOperationalIssue.LOCAL_WRITE_FAILED, observedCount,
                 )
             } finally {
@@ -93,12 +94,12 @@ public class SleepActivityReceiver : BroadcastReceiver() {
         val delivery = Delivery(appContext, ChronicleDb.getInstance(appContext), intent, owner, origin, admits)
 
         if (SleepSegmentEvent.hasEvents(intent) || SleepClassifyEvent.hasEvents(intent)) {
-            if (CollectionGate.collects(appContext, CollectionModuleId.SLEEP)) {
+            if (CollectionGate.collects(appContext, AndroidCollectionSource.SLEEP_SEGMENTS)) {
                 persistSleep(delivery)
             }
         }
         if (ActivityTransitionResult.hasResult(intent)) {
-            if (CollectionGate.collects(appContext, CollectionModuleId.ACTIVITY_RECOGNITION)) {
+            if (CollectionGate.collects(appContext, AndroidCollectionSource.ACTIVITY_RECOGNITION)) {
                 persistActivity(delivery, nowMillis, elapsedNowNanos)
             }
         }

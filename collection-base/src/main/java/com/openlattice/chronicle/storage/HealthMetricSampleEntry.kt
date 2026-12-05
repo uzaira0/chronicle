@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Buffered `health_connect` record read from the system Health Connect store, one row per
+ * Buffered `android_health_connect` record read from the system Health Connect store, one row per
  * AndroidHealthMetricEvent before upload. HEALTH_METRICS-class. value is stored as REAL
  * (Double); metricType is the enum name.
  */

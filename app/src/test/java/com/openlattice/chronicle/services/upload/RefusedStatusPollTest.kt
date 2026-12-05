@@ -33,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 /**
  * A server that cannot serve this app version refuses the status step every upload worker runs first, so no queue is
@@ -54,7 +55,7 @@ class RefusedStatusPollTest {
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,
-            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            partition = validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             serverUrl = preview.manifest.serverOrigin,
             enrollmentAccessCode = "refused-status-invitation",
         ))

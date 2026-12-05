@@ -6,8 +6,7 @@ import android.service.notification.StatusBarNotification
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
@@ -35,17 +34,17 @@ class ResearchSensorErasureTest : ResearchErasureTestFixture() {
     @Test fun acceptedSensorRamSurvivesTemporaryClosureAndServiceReplacement() {
         val first = runtime(retain = true)
         first.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3)
-        consent(CollectionModuleId.SENSOR_ACCELEROMETER, ParticipantDecision.ACCEPTED, enabled = false)
+        consent(AndroidCollectionSource.SENSOR_ACCELEROMETER, ParticipantDecision.ACCEPTED, enabled = false)
         assertTrue(first.flushBuffer() is ModuleResult.Retry)
         first.stop(isServiceDestroy = true)
-        consent(CollectionModuleId.SENSOR_ACCELEROMETER, ParticipantDecision.ACCEPTED)
+        consent(AndroidCollectionSource.SENSOR_ACCELEROMETER, ParticipantDecision.ACCEPTED)
         val replacement = runtime(retain = true)
         assertEquals(ModuleResult.Ok(1), replacement.flushBuffer())
         assertEquals(1, db.sensorSampleDao().count())
     }
 
     @Test fun erasedSensorRegistrationCannotCaptureAfterReacceptance() {
-        val module = CollectionModuleId.SENSOR_ACCELEROMETER
+        val module = AndroidCollectionSource.SENSOR_ACCELEROMETER
         val registration = ResearchPersistenceGate.captureObservation(context, module)
         eraseAndReaccept(module)
         val controller = runtime()
@@ -60,13 +59,13 @@ class ResearchSensorErasureTest : ResearchErasureTestFixture() {
         val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
         val controller = SensorRuntimeController(gateway, FakeSensorRuntimeSettings(sensors = setOf(sensor)),
             SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)), scheduler,
-            collectionGate = { ResearchPersistenceGate.collectsNow(context, SensorCollectionModules.moduleFor(it)) },
-            observationAdmission = { ResearchPersistenceGate.captureObservation(context, SensorCollectionModules.moduleFor(it)) },
+            collectionGate = { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(it)) },
+            observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
             sampleLease = { ResearchPersistenceGate.withReadLease(it) })
         controller.start()
         scheduler.runNextExecution()
         assertEquals(1, gateway.persistentRegistrationAttempts.size)
-        eraseAndReaccept(SensorCollectionModules.moduleFor(sensor))
+        eraseAndReaccept(AndroidCollectionSource.forSensor(sensor))
         controller.reconcile()
         scheduler.runNextExecution()
         assertEquals(2, gateway.persistentRegistrationAttempts.size)
@@ -75,7 +74,7 @@ class ResearchSensorErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun sleepRegistrationAndDelayedReceiverAdmissionAreInvalidatedByErasure() {
-        val module = CollectionModuleId.SLEEP
+        val module = AndroidCollectionSource.SLEEP_SEGMENTS
         val stamp = ResearchPersistenceGate.observationScope(context, module)!!.key
         val received = ResearchPersistenceGate.guardForRegistration(context, module, stamp)
         eraseAndReaccept(module)
@@ -131,8 +130,8 @@ class ResearchSensorErasureTest : ResearchErasureTestFixture() {
             onPersistenceWorker {
                 ResearchPersistenceGate.stop {
                     service.onNotificationPosted(sbn)
-                    decideOnWorker(CollectionModuleId.NOTIFICATION_ACTIVITY, false)
-                    decideOnWorker(CollectionModuleId.NOTIFICATION_ACTIVITY, true)
+                    decideOnWorker(AndroidCollectionSource.NOTIFICATION_ACTIVITY, false)
+                    decideOnWorker(AndroidCollectionSource.NOTIFICATION_ACTIVITY, true)
                 }
             }
             val current = StatusBarNotification("current.app", "current.app", 2, null, 1, 1, 0, notification,

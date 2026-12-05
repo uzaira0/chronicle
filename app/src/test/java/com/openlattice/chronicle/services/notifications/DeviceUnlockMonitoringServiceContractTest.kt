@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.services.notifications
 
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import android.Manifest
 import android.app.AppOpsManager
@@ -172,7 +172,7 @@ class DeviceUnlockMonitoringServiceContractTest {
     @Test fun declinedIdentificationStopsTheMonitorThoughDeviceStateIsCollected() {
         onPersistenceWorker {
             val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
-            dao.upsert(dao.get(CollectionModuleId.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
+            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
             ResearchPersistenceGate.initialize(app)
         }
         val controller = startForReboot()
@@ -306,7 +306,7 @@ class DeviceUnlockMonitoringServiceContractTest {
     @Test fun statusChangesNeverStartAMonitorForDeviceStateAlone() {
         onPersistenceWorker {
             val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
-            dao.upsert(dao.get(CollectionModuleId.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
+            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
             ResearchPersistenceGate.initialize(app)
         }
         generateSequence { shadowOf(app).nextStartedService }.toList()
@@ -420,7 +420,7 @@ class DeviceUnlockMonitoringServiceContractTest {
     @Test fun disabledIdentificationNeverPromptsAndStopsTheMonitor() {
         onPersistenceWorker {
             val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
-            dao.upsert(dao.get(CollectionModuleId.USER_IDENTIFICATION.id)!!.copy(serverEnabled = false))
+            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(serverEnabled = false))
             ResearchPersistenceGate.initialize(app)
         }
         receiveUnlock()

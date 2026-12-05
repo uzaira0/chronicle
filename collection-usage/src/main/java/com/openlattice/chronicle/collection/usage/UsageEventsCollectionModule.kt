@@ -24,7 +24,7 @@ public data class UsagePollOutcome(
 )
 
 /**
- * The usage events data collection module (design §1A.2 `usage_events`, refactor plan §7.1).
+ * The usage events data collection module (design §1A.2 `android_usage_events`, refactor plan §7.1).
  *
  * The wrapper around the usage-events
  * polling. It owns the *poll step* and the *checkpoint cursor* without changing any
@@ -114,6 +114,8 @@ public class UsageEventsCollectionModule(
      * A stale poll never rewinds the cursor. Only a confirmed wall-clock rewind can establish a new frame.
      */
     public fun commitCheckpoint(outcome: UsagePollOutcome) {
+        // UsageStats may have answered after a step moved its history: the window belongs to the old frame.
+        if (checkpointStore.clockSteppedDuringPoll()) throw UsageCursorMovedException("wall clock stepped during the usage poll")
         val cursor = previousPollTimestamp()
         if (cursor != outcome.previousPollTimestamp) throw UsageCursorMovedException()
         val end = outcome.currentPollTimestamp
@@ -130,5 +132,5 @@ public class UsageEventsCollectionModule(
         checkpointStore.readPreviousPollTimestamp() ?: previousPollTimestampFallback()
 }
 
-/** A concurrent poll changed the usage cursor; retry its remaining window. */
-public class UsageCursorMovedException : IllegalStateException("usage cursor moved by another poll")
+/** A concurrent poll changed the usage cursor, or the clock moved its frame; retry its remaining window. */
+public class UsageCursorMovedException(message: String = "usage cursor moved by another poll") : IllegalStateException(message)

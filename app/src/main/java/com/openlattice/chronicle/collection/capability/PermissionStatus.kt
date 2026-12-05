@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.capability
 
 import android.content.Context
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
@@ -16,8 +16,8 @@ internal data class PermissionStatus(
     val needUsageAccess: Boolean = false,
     val needNotificationListener: Boolean = false,
     val needAccessibility: Boolean = false,
-    val notificationAccessModules: Set<CollectionModuleId> = emptySet(),
-    val runtimeAccessModules: Set<CollectionModuleId> = emptySet(),
+    val notificationAccessModules: Set<AndroidCollectionSource> = emptySet(),
+    val runtimeAccessModules: Set<AndroidCollectionSource> = emptySet(),
 ) {
     val hasMissing: Boolean
         get() = missingRuntime.isNotEmpty() || needHealthConnect || needUsageAccess ||
@@ -68,7 +68,7 @@ internal fun activePermissionModules(
     states: Collection<CollectionModuleState>,
     distribution: DistributionChannel = DistributionChannel.current(),
     restrictedCollectorsCompiledIn: Boolean = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-): List<CollectionModuleId> = states.asSequence()
+): List<AndroidCollectionSource> = states.asSequence()
     .filter { it.phase == CollectionModulePhase.ACTIVE }
     .map(CollectionModuleState::moduleId)
     .filter { DistributionModulePolicy.supports(distribution, it, restrictedCollectorsCompiledIn) }

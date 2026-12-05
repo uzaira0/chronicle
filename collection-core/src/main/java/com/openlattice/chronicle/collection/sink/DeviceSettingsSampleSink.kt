@@ -8,7 +8,7 @@ import com.openlattice.chronicle.storage.DeviceSettingsSampleDao
 import com.openlattice.chronicle.storage.DeviceSettingsSampleEntry
 
 /**
- * The sanctioned writer for `device_settings` snapshots into the `device_settings_samples`
+ * The sanctioned writer for `android_device_settings` snapshots into the `device_settings_samples`
  * table — mirrors [BatterySampleSink]. Duplicate ids de-duplicate via the DAO's
  * `OnConflictStrategy.IGNORE`.
  */

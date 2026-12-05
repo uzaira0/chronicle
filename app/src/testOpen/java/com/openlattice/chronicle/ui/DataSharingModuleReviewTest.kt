@@ -25,8 +25,8 @@ import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.withStudyApi
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
@@ -56,7 +56,7 @@ import org.robolectric.shadows.SensorBuilder
 class DataSharingModuleReviewTest {
     @get:Rule val workManagerRule = WorkManagerRule()
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val module = CollectionModuleId.DEVICE_SETTINGS
+    private val module = AndroidCollectionSource.DEVICE_SETTINGS
 
     @Test fun requiredAcceptanceSurvivesHostRecreation() = restoredReview(processDeath = false)
 
@@ -83,7 +83,7 @@ class DataSharingModuleReviewTest {
     }
 
     private fun restoredReview(processDeath: Boolean, stale: Boolean = false) {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         AuditStores.install(context, true)
         val db = ChronicleDb.getInstance(context)
         db.collectionModuleStateDao().upsert(db.collectionModuleStateDao().get(module.id)!!.copy(
@@ -133,7 +133,7 @@ class DataSharingModuleReviewTest {
         AuditStores.install(context, false)
         val intent = CollectionOrientationActivity.intent(context,
             ConsentPlan(
-                required = listOf(CollectionModuleId.USAGE_EVENTS), optional = listOf(CollectionModuleId.BATTERY_TELEMETRY)))
+                required = listOf(AndroidCollectionSource.USAGE_EVENTS), optional = listOf(AndroidCollectionSource.BATTERY)))
         val controller = Robolectric.buildActivity(CollectionOrientationActivity::class.java, intent).setup()
         controller.get().findViewById<View>(R.id.orientationAccept).performClick()
         val saved = Bundle()
@@ -143,7 +143,7 @@ class DataSharingModuleReviewTest {
         try {
             assertTrue(restored.get().findViewById<TextView>(R.id.orientationStep).text.startsWith("2 of 2 · "))
             restored.get().findViewById<View>(R.id.orientationAccept).performClick()
-            assertEquals(setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.BATTERY_TELEMETRY),
+            assertEquals(setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY),
                 CollectionOrientationActivity.acceptedFrom(shadowOf(restored.get()).resultIntent))
         } finally { restored.pause().stop().destroy() }
     }
@@ -198,7 +198,7 @@ class DataSharingModuleReviewTest {
     }
 
     private fun requestReview(host: AppCompatActivity, fragment: DataSharingFragment, required: Boolean,
-        moduleId: CollectionModuleId = module) {
+        moduleId: AndroidCollectionSource = module) {
         val view = fragment.requireView()
         if (required) {
             val list = view.findViewById<LinearLayout>(R.id.pendingRequiredList)
@@ -232,8 +232,8 @@ class DataSharingModuleReviewTest {
     }
 
     @Test fun turningASensorBackOnWaitsForItsDisclosure() {
-        val sensor = CollectionModuleId.SENSOR_ACCELEROMETER
-        AuditStores.install(context, true, mapOf(sensor to CollectionModuleSetting(enabled = true)))
+        val sensor = AndroidCollectionSource.SENSOR_ACCELEROMETER
+        AuditStores.install(context, true, mapOf(sensor to AndroidSourceSetting(enabled = true)))
         shadowOf(context.getSystemService(SensorManager::class.java))
             .addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())
         val db = ChronicleDb.getInstance(context)
@@ -344,7 +344,7 @@ class DataSharingModuleReviewTest {
 
     /** A Pilot participant turns battery telemetry off: it stops at once, the decline is acknowledged, usage goes on. */
     @Test fun turningAnAcceptedOptionalModuleOffStopsItAndKeepsTheRest() {
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
+        val battery = AndroidCollectionSource.BATTERY
         AuditStores.install(context, true)
         val db = ChronicleDb.getInstance(context)
         db.collectionModuleStateDao().upsert(db.collectionModuleStateDao().get(battery.id)!!.copy(
@@ -369,14 +369,14 @@ class DataSharingModuleReviewTest {
                 waitUntil { acknowledgments.get() > 0 && !CollectionLoopStore.of(context).collects(battery) }
                 assertEquals(ParticipantDecision.DECLINED.name,
                     onPersistenceWorker { db.collectionModuleStateDao().get(battery.id)!!.decision })
-                assertTrue(CollectionLoopStore.of(context).collects(CollectionModuleId.USAGE_EVENTS))
+                assertTrue(CollectionLoopStore.of(context).collects(AndroidCollectionSource.USAGE_EVENTS))
             } finally { finishReview(controller, fragment) }
         }
     }
 
     /** A study adds a required module and the participant declines it: every module pauses, as the button says. */
     @Test fun decliningANewlyRequiredModulePausesAllCollection() {
-        val battery = CollectionModuleId.BATTERY_TELEMETRY
+        val battery = AndroidCollectionSource.BATTERY
         AuditStores.install(context, true)
         val db = ChronicleDb.getInstance(context)
         db.collectionModuleStateDao().upsert(db.collectionModuleStateDao().get(battery.id)!!.copy(
@@ -385,7 +385,7 @@ class DataSharingModuleReviewTest {
             ResearchPersistenceGate.resetAfterLocalStoreRecovery()
             ResearchPersistenceGate.initialize(context)
         }
-        assertTrue(CollectionLoopStore.of(context).collects(CollectionModuleId.USAGE_EVENTS))
+        assertTrue(CollectionLoopStore.of(context).collects(AndroidCollectionSource.USAGE_EVENTS))
         val (controller, fragment) = dataSharing()
         withStudyApi(onCall = { check(it == ChronicleStudyApi::reportCollectionAck.name); OK() }) {
             try {
@@ -396,7 +396,7 @@ class DataSharingModuleReviewTest {
                 waitUntil {
                     onPersistenceWorker { db.collectionModuleStateDao().get(battery.id)!!.decision } == ParticipantDecision.DECLINED.name
                 }
-                assertFalse(CollectionLoopStore.of(context).collects(CollectionModuleId.USAGE_EVENTS))
+                assertFalse(CollectionLoopStore.of(context).collects(AndroidCollectionSource.USAGE_EVENTS))
             } finally { finishReview(controller, fragment) }
         }
     }

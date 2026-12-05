@@ -9,8 +9,9 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 
 /** The open build links neither Play services location nor Health Connect: sleep, activity and health are absent. */
 internal object ActivityHealthCollectors : ActivityHealthCollection {
-    override fun eraseActivityRegistration(context: Context, module: CollectionModuleId) =
-        UnlinkedActivityHealth.eraseActivityRegistration(context, module)
+    override fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource, storedId: String) =
+        if (storedId == module.id) UnlinkedActivityHealth.eraseActivityRegistration(context, module)
+        else UnlinkedActivityHealth.forgetStoredActivityRegistration(context, storedId)
 
     override fun eraseHealthSource(context: Context) = UnlinkedActivityHealth.eraseHealthSource(context)
 

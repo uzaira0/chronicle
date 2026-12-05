@@ -5,7 +5,7 @@ import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.api.RestrictedChronicleStudyApi
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.audio.AudioUploadWorkerDelegate
 import com.openlattice.chronicle.collection.device.ExpansionUploadWorkerDelegate
@@ -74,10 +74,10 @@ class StudyApiRouteContractTest : ResearchErasureTestFixture() {
 
     @Test fun acknowledgmentsUseTheStudyRoute() {
         enrollWithSensorAvailability(enabled = true)
-        consent(CollectionModuleId.BATTERY_TELEMETRY, ParticipantDecision.DECLINED)
+        consent(AndroidCollectionSource.BATTERY, ParticipantDecision.DECLINED)
         assertRoute(1) {
             onPersistenceWorker {
-                coordinator.applyDecisions(setOf(CollectionModuleId.BATTERY_TELEMETRY), emptySet(), ConsentTrigger.PARTICIPANT_TOGGLE)
+                coordinator.applyDecisions(setOf(AndroidCollectionSource.BATTERY), emptySet(), ConsentTrigger.PARTICIPANT_TOGGLE)
             }
         }
     }
@@ -89,11 +89,11 @@ class StudyApiRouteContractTest : ResearchErasureTestFixture() {
         withStudyApi { method ->
             methods += method
             when (method) {
-                "getDataCollectionSettings" -> settings
+                "getAndroidCollectionSettings" -> settings
                 else -> error("Unexpected settings call")
             }
         }.use { assertTrue(onPersistenceWorker { coordinator.sync() }) }
-        assertEquals(listOf("getDataCollectionSettings"), methods)
+        assertEquals(listOf("getAndroidCollectionSettings"), methods)
         EnrollmentTestStores.assertApiRequests(EnrollmentTestStores.ApiRequest(owner.url), 1)
     }
 

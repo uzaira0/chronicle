@@ -18,8 +18,7 @@ import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
 import com.openlattice.chronicle.services.upload.decodedUploadBody
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
 import com.openlattice.chronicle.collection.sensors.SensorGateway
@@ -153,7 +152,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
                                           origin: CollectionPersistenceGuard, elapsedNanos: Long) {
                 runtime.recordSample(sensorType, values, accuracy, timestamp, origin, clock.sensorCaptureEvidence(elapsedNanos))
             }
-        }, captureAdmission = { ResearchPersistenceGate.captureObservation(context, SensorCollectionModules.moduleFor(it)) })
+        }, captureAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) })
         try {
             assertTrue(gateway.registerContinuousSensor(AndroidSensorType.accelerometer, 200_000, 0))
             val event = SensorEventBuilder.newBuilder(accelerometer, floatArrayOf(1f, 2f, 3f)).setTimestamp(elapsedNanos).build()
@@ -342,7 +341,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
     @Test fun theLastUsagePollBeforeACompletionKeepsWhatCameBeforeIt() {
         val skew = 20_000L
         val phoneNow = System.currentTimeMillis()
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!
         DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
             .commitPollTimestamp(phoneNow - 10 * minute)
         val phoneStop = phoneNow - 5 * minute

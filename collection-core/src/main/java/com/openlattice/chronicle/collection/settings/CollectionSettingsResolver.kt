@@ -1,133 +1,116 @@
 package com.openlattice.chronicle.collection.settings
 
 import android.util.Log
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionDefaults
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.CollectionPrivacyClass
-import com.openlattice.chronicle.collection.SensorCollectionModules
 
 private const val TAG = "CollectionSettingsResolver"
 
 /**
- * Resolved, validated configuration for one collection module.
+ * Resolved, validated configuration for one Android collection source.
  *
- * The [setting] is always a valid [CollectionModuleSetting]; [source] records which tier
- * of the fallback order (design §1B.4) it came from, and [valid] is `false` when the
- * inbound setting was malformed and the module was forced to a safe disabled default.
+ * The [setting] is always a valid [AndroidSourceSetting] as [moduleId] runs it (every option the source accepts
+ * filled in, every other option dropped); [source] records which tier of the fallback order (design §1B.4) it came
+ * from, and [valid] is `false` when the inbound setting was malformed and the source was forced to a safe disabled
+ * default.
  */
 public data class ResolvedModuleSetting(
-    val moduleId: CollectionModuleId,
-    val setting: CollectionModuleSetting,
+    val moduleId: AndroidCollectionSource,
+    val setting: AndroidSourceSetting,
     val source: ResolutionSource,
     val valid: Boolean,
 ) {
-    /** Convenience: whether the resolved module is enabled. */
+    /** Convenience: whether the resolved source is enabled. */
     public val enabled: Boolean get() = setting.enabled
 
-    /** Convenience: whether the study marks the resolved module as required (consent design §4.2). */
+    /** Convenience: whether the study marks the resolved source as required (consent design §4.2). */
     public val required: Boolean get() = setting.required
 }
 
 /** Which tier of the fallback order (design §1B.4) produced a [ResolvedModuleSetting]. */
 public enum class ResolutionSource {
-    /** The generalized `DataCollection` setting supplied an explicit entry. */
+    /** The study's android collection settings supplied an explicit entry. */
     GENERALIZED,
 
-    /** No setting available; safe coded [CollectionDefaults] used. */
+    /** The settings carried no entry for the source; its ontology default ([AndroidSourceSetting.defaultFor]) is used. */
     SAFE_DEFAULT,
 
-    /** Inbound setting was malformed; module forced to a safe disabled default. */
+    /** Inbound setting was malformed; source forced to a safe disabled default. */
     INVALID_DISABLED,
 }
 
-/** Resolves explicit generalized module policies, disabling invalid settings and using safe defaults. */
+/** Resolves explicit per-source policies, disabling invalid settings and using the ontology defaults. */
 public class CollectionSettingsResolver {
 
     /**
-     * Resolves every active module's setting.
+     * Resolves every active source's setting.
      *
-     * @param generalized the generalized `DataCollection` setting if the server
-     *   supplied one, or `null` to fall through to the legacy/default tiers.
-     * @return one [ResolvedModuleSetting] per [CollectionModuleId.activeModules] entry.
+     * @param settings the study's android collection settings (`GET .../settings/collection/android` or the enrollment
+     *   manifest's projection), or `null` when none is available.
+     * @return one [ResolvedModuleSetting] per [AndroidCollectionSource.activeSources] entry.
      */
-    public fun resolveAll(generalized: AndroidDataCollectionSetting?): Map<CollectionModuleId, ResolvedModuleSetting> {
-        return CollectionModuleId.activeModules.associateWith { moduleId -> resolve(moduleId, generalized) }
-    }
+    public fun resolveAll(settings: AndroidCollectionSettings?): Map<AndroidCollectionSource, ResolvedModuleSetting> =
+        AndroidCollectionSource.activeSources.associateWith { source -> resolve(source, settings) }
 
     public fun resolve(
-        moduleId: CollectionModuleId,
-        generalized: AndroidDataCollectionSetting?,
+        source: AndroidCollectionSource,
+        settings: AndroidCollectionSettings?,
     ): ResolvedModuleSetting {
-        require(moduleId.active) { "Cannot resolve a setting for reserved/inactive module id '${moduleId.id}'" }
-        generalized?.modules?.get(moduleId)?.let { explicit ->
-            return validateOrDisable(moduleId, explicit, ResolutionSource.GENERALIZED)
+        require(source.active) { "Cannot resolve a setting for reserved source '${source.id}'" }
+        settings?.sources?.get(source)?.let { explicit ->
+            return validateOrDisable(source, explicit.effectiveFor(source), ResolutionSource.GENERALIZED)
         }
-        val default = CollectionDefaults.moduleSetting(moduleId)
-        return ResolvedModuleSetting(moduleId, default, ResolutionSource.SAFE_DEFAULT, valid = true)
+        return ResolvedModuleSetting(source, AndroidSourceSetting.defaultFor(source), ResolutionSource.SAFE_DEFAULT, valid = true)
     }
 
     /**
-     * Validates an inbound module setting. The chronicle-models DTOs validate cadence,
-     * battery/network policy, sampling rate and duty cycle in their `init`, so a setting
-     * that reached this method is structurally sound; this method enforces the
-     * module-scoped invariants and, on any failure, forces a safe disabled
-     * default rather than propagating an enabled-but-invalid setting.
+     * Validates an inbound source setting. The chronicle-models DTOs validate cadence and sensor rate/duty ranges in
+     * their `init`, and [AndroidSourceSetting.effectiveFor] already dropped every option the source does not accept, so
+     * a setting that reached this method is structurally sound; this method enforces the source-scoped invariants and,
+     * on any failure, forces a safe disabled default rather than propagating an enabled-but-invalid setting.
      */
     private fun validateOrDisable(
-        moduleId: CollectionModuleId,
-        setting: CollectionModuleSetting,
-        source: ResolutionSource,
+        source: AndroidCollectionSource,
+        setting: AndroidSourceSetting,
+        tier: ResolutionSource,
     ): ResolvedModuleSetting {
-        val violation = findViolation(moduleId, setting)
+        val violation = findViolation(source, setting)
         if (violation != null) {
             Log.w(
                 TAG,
-                "Invalid setting for module '${moduleId.id}' from $source ($violation); " +
-                    "disabling module — invalid settings never silently enable a module.",
+                "Invalid setting for source '${source.id}' from $tier ($violation); " +
+                    "disabling source — invalid settings never silently enable a source.",
             )
-            val disabled = CollectionDefaults.moduleSetting(moduleId, enabled = false)
-            return ResolvedModuleSetting(moduleId, disabled, ResolutionSource.INVALID_DISABLED, valid = false)
+            val disabled = AndroidSourceSetting.defaultFor(source).copy(enabled = false)
+            return ResolvedModuleSetting(source, disabled, ResolutionSource.INVALID_DISABLED, valid = false)
         }
-        if (setting.enabled && isPrivacySensitive(moduleId)) {
+        if (setting.enabled && isPrivacySensitive(source)) {
             // An explicit opt-in is allowed; log it so the audit trail shows the flip.
-            Log.i(
-                TAG,
-                "Privacy-sensitive module '${moduleId.id}' (${moduleId.privacyClass}) " +
-                    "explicitly enabled from $source.",
-            )
+            Log.i(TAG, "Privacy-sensitive source '${source.id}' (${source.privacyClass}) explicitly enabled from $tier.")
         }
-        return ResolvedModuleSetting(moduleId, setting, source, valid = true)
+        return ResolvedModuleSetting(source, setting, tier, valid = true)
     }
 
     /**
-     * Module-scoped rules the chronicle-models DTOs cannot see (they do not know which
-     * module a setting is attached to). Cadence, battery and sensor-policy ranges are
-     * owned by the DTO `init` blocks. Returns a violation string, or `null`.
+     * Source-scoped rules the chronicle-models DTOs cannot see (they do not know which source a setting is attached
+     * to). Returns a violation string, or `null`.
      */
-    private fun findViolation(moduleId: CollectionModuleId, setting: CollectionModuleSetting): String? {
-        if (setting.sensorPolicy != null && !SensorCollectionModules.isSensorModule(moduleId)) {
-            return "sensorPolicy is only valid on a per-sensor module"
+    private fun findViolation(source: AndroidCollectionSource, setting: AndroidSourceSetting): String? {
+        val sensors = setting.sensorPolicy?.sensors
+        if (sensors != null && sensors != setOfNotNull(source.sensorType)) {
+            return "sensorPolicy.sensors must name exactly this source's sensor"
         }
-        if (
-            moduleId != CollectionModuleId.HEALTH_CONNECT &&
-            setting.healthConnectRecordTypes.isNotEmpty()
+        if (source == AndroidCollectionSource.HEALTH_CONNECT && setting.enabled &&
+            setting.healthConnectRecordTypes.isNullOrEmpty()
         ) {
-            return "healthConnectRecordTypes is only valid on the health_connect module"
-        }
-        if (
-            moduleId == CollectionModuleId.HEALTH_CONNECT &&
-            setting.enabled &&
-            setting.healthConnectRecordTypes.isEmpty()
-        ) {
-            return "enabled health_connect requires at least one approved record type"
+            return "enabled ${source.id} requires at least one approved record type"
         }
         return null
     }
 
-    private fun isPrivacySensitive(moduleId: CollectionModuleId): Boolean =
-        moduleId.privacyClass == CollectionPrivacyClass.PHYSICAL_TELEMETRY ||
-            moduleId.privacyClass == CollectionPrivacyClass.LOCAL_PARTICIPANT_LABEL
-
+    private fun isPrivacySensitive(source: AndroidCollectionSource): Boolean =
+        source.privacyClass == CollectionPrivacyClass.PHYSICAL_TELEMETRY ||
+            source.privacyClass == CollectionPrivacyClass.LOCAL_PARTICIPANT_LABEL
 }

@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -29,7 +29,7 @@ class ParticipationStopDashboardTest {
         sourceRandomDeviceId = "d", lastUploadTime = "2026-10-01T18:00:00Z", consecutiveFailures = 12,
     )
     private val acceptedRequiredSensor = CollectionModuleState(
-        moduleId = CollectionModuleId.SENSOR_ACCELEROMETER,
+        moduleId = AndroidCollectionSource.SENSOR_ACCELEROMETER,
         serverEnabled = true,
         decision = ParticipantDecision.ACCEPTED,
         decidedAtEpochMillis = 1L,

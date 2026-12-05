@@ -13,7 +13,7 @@ import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 
 /**
- * The Health Connect grant flow for the `health_connect` module. Health Connect does NOT use the
+ * The Health Connect grant flow for the `android_health_connect` module. Health Connect does NOT use the
  * normal Android runtime-permission dialog — the participant grants read access on a dedicated
  * Health Connect screen, launched via [requestContract]. Nothing in the app prompted before, so the
  * module read [getGrantedPermissions][androidx.health.connect.client.PermissionController.getGrantedPermissions]

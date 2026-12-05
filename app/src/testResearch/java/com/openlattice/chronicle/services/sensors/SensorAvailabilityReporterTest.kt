@@ -8,7 +8,7 @@ import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.collection.state.enrollmentIdentity
 import com.openlattice.chronicle.collection.state.stopOnPersistenceWorker
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import org.junit.Assert.assertTrue
 import android.content.Context
@@ -16,7 +16,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.EnrollmentIdentity
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.services.upload.CollectedUploadBody
@@ -28,7 +28,7 @@ import org.robolectric.shadows.SensorBuilder
 class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     @Test fun requiredDeclineSkipsAvailabilityWithoutCallingTheServer() {
         enrollWithSensorAvailability(enabled = true)
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         stopOnPersistenceWorker {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
                 module.id, true, ParticipantDecision.DECLINED.name, 0, true, 1)))
@@ -60,10 +60,10 @@ class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     }
 
     /** The pilot study: usage required, the rest optional, no sensor module at all. */
-    private val pilot = listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-        CollectionModuleId.DEVICE_LIFECYCLE, CollectionModuleId.USER_IDENTIFICATION, CollectionModuleId.UPLOAD_TELEMETRY,
-        CollectionModuleId.BATTERY_TELEMETRY).associateWith {
-        CollectionModuleSetting(enabled = true, required = it == CollectionModuleId.USAGE_EVENTS)
+    private val pilot = listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+        AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+        AndroidCollectionSource.BATTERY).associateWith {
+        AndroidSourceSetting(enabled = true, required = it == AndroidCollectionSource.USAGE_EVENTS)
     }
 
     private fun installSensors(vararg androidTypes: Int) {

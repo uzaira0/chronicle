@@ -18,7 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
@@ -53,6 +53,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 @RunWith(RobolectricTestRunner::class)
 class InvitedServerCaLifecycleTest {
@@ -123,7 +124,7 @@ class InvitedServerCaLifecycleTest {
     }
 
     @Test fun decliningOrientationRevokesInvitationTrust() {
-        val activity = openDisclosure(setOf(CollectionModuleId.USAGE_EVENTS))
+        val activity = openDisclosure(setOf(AndroidCollectionSource.USAGE_EVENTS))
         val disclosure = shadowOf(activity).nextStartedActivityForResult.intent
         shadowOf(activity).receiveResult(disclosure, Activity.RESULT_OK, null)
         await { shadowOf(activity).peekNextStartedActivityForResult() != null }
@@ -409,7 +410,7 @@ class InvitedServerCaLifecycleTest {
         val preview = EnrollmentTestStores.enrollmentPreview()
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(preview,
-            validateEnrollmentModulePartition(settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+            validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             origin, "a".repeat(40)))
     }
 
@@ -450,9 +451,9 @@ class InvitedServerCaLifecycleTest {
         return activity
     }
 
-    private fun openDisclosure(modules: Set<CollectionModuleId> = emptySet()): Enrollment {
+    private fun openDisclosure(modules: Set<AndroidCollectionSource> = emptySet()): Enrollment {
         EnrollmentTestStores.api = studyApi { _, _ ->
-            EnrollmentTestStores.enrollmentPreview(enabled = modules + CollectionModuleId.UPLOAD_TELEMETRY)
+            EnrollmentTestStores.enrollmentPreview(enabled = modules + AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
         }
         val activity = openInvitation(origin, withRoot = true)
         activity.findViewById<View>(R.id.button).performClick()

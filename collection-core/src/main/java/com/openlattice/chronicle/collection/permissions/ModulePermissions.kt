@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.permissions
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 
 /**
@@ -60,7 +60,7 @@ public object ModulePermissions {
         "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
 
     /**
-     * The Health Connect read permissions the `health_connect` module actually reads. This list is
+     * The Health Connect read permissions the `android_health_connect` module actually reads. This list is
      * authoritative: it MUST equal both `HealthConnectPermissions.READ_PERMISSIONS` (what the request
      * launcher asks for) and the `<uses-permission android:name="android.permission.health.READ_*">`
      * set in `collection-device`'s manifest — exactly, no extras. Declaring health permissions the app
@@ -91,7 +91,7 @@ public object ModulePermissions {
     public val HEALTH_CONNECT_REQUEST: List<String> =
         HEALTH_CONNECT_READ + HEALTH_CONNECT_BACKGROUND_READ
 
-    public val REQUIREMENTS: Map<CollectionModuleId, List<PermissionRequirement>> = buildMap {
+    public val REQUIREMENTS: Map<AndroidCollectionSource, List<PermissionRequirement>> = buildMap {
         val usageAccess = PermissionRequirement(PACKAGE_USAGE_STATS, PermissionKind.USAGE_ACCESS)
         val activityRecognition = PermissionRequirement(ACTIVITY_RECOGNITION, PermissionKind.RUNTIME)
         val notificationListener = PermissionRequirement(
@@ -99,46 +99,46 @@ public object ModulePermissions {
             PermissionKind.NOTIFICATION_LISTENER,
         )
 
-        // Usage Access (special) — the app already gates on it at startup for usage_events.
-        put(CollectionModuleId.USAGE_EVENTS, listOf(usageAccess))
-        put(CollectionModuleId.IN_APP_ACTIVITY_CLASS, listOf(usageAccess))
-        put(CollectionModuleId.APP_NETWORK_USAGE, listOf(usageAccess))
+        // Usage Access (special) — the app already gates on it at startup for android_usage_events.
+        put(AndroidCollectionSource.USAGE_EVENTS, listOf(usageAccess))
+        put(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, listOf(usageAccess))
+        put(AndroidCollectionSource.APP_NETWORK_USAGE, listOf(usageAccess))
 
         // Activity/Sleep APIs and TYPE_STEP_COUNTER need runtime access on API 29+.
         // TYPE_SIGNIFICANT_MOTION has no platform permission requirement.
-        put(CollectionModuleId.ACTIVITY_RECOGNITION, listOf(activityRecognition))
-        put(CollectionModuleId.SLEEP, listOf(activityRecognition))
-        put(CollectionModuleId.SENSOR_STEP_COUNTER, listOf(activityRecognition))
+        put(AndroidCollectionSource.ACTIVITY_RECOGNITION, listOf(activityRecognition))
+        put(AndroidCollectionSource.SLEEP_SEGMENTS, listOf(activityRecognition))
+        put(AndroidCollectionSource.SENSOR_STEP_COUNTER, listOf(activityRecognition))
 
         // Health Connect (own grant flow) — read-only.
         put(
-            CollectionModuleId.HEALTH_CONNECT,
+            AndroidCollectionSource.HEALTH_CONNECT,
             HEALTH_CONNECT_REQUEST.map { PermissionRequirement(it, PermissionKind.HEALTH_CONNECT) },
         )
 
         // Normal manifest permission, no runtime prompt.
         put(
-            CollectionModuleId.CONNECTIVITY_STATE,
+            AndroidCollectionSource.CONNECTIVITY,
             listOf(PermissionRequirement(ACCESS_NETWORK_STATE, PermissionKind.MANIFEST_NORMAL)),
         )
 
         // Service-bound special accesses granted in system Settings.
         put(
-            CollectionModuleId.NOTIFICATION_ACTIVITY,
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY,
             listOf(notificationListener),
         )
         // The current mic-free audio collector is hosted by NotificationListenerService so it can
         // observe MediaSession state continuously. Both independently consented audio modules need
-        // that access even when notification_activity itself is disabled.
-        put(CollectionModuleId.AUDIO_ACTIVITY, listOf(notificationListener))
-        put(CollectionModuleId.AUDIO_CONTENT, listOf(notificationListener))
+        // that access even when android_notification_activity itself is disabled.
+        put(AndroidCollectionSource.AUDIO_ACTIVITY, listOf(notificationListener))
+        put(AndroidCollectionSource.AUDIO_CONTENT, listOf(notificationListener))
         put(
-            CollectionModuleId.INTERACTION_EVENTS,
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
             listOf(PermissionRequirement(BIND_ACCESSIBILITY_SERVICE, PermissionKind.ACCESSIBILITY)),
         )
     }
 
-    public fun requirementsFor(moduleId: CollectionModuleId): List<PermissionRequirement> =
+    public fun requirementsFor(moduleId: AndroidCollectionSource): List<PermissionRequirement> =
         REQUIREMENTS[moduleId] ?: emptyList()
 
     /** Exact Health Connect read permissions for a study-approved record-type subset. */
@@ -150,12 +150,12 @@ public object ModulePermissions {
      * The runtime (dangerous) permissions the given modules need — the set requestable in one
      * `RequestMultiplePermissions` launch. Empty if none of [moduleIds] needs a runtime permission.
      */
-    public fun runtimePermissionsFor(moduleIds: Collection<CollectionModuleId>): Set<String> =
+    public fun runtimePermissionsFor(moduleIds: Collection<AndroidCollectionSource>): Set<String> =
         runtimePermissionsFor(moduleIds, sdkInt = Int.MAX_VALUE)
 
     /** Runtime permissions applicable at [sdkInt]; activity recognition is runtime-only on API 29+. */
     public fun runtimePermissionsFor(
-        moduleIds: Collection<CollectionModuleId>,
+        moduleIds: Collection<AndroidCollectionSource>,
         sdkInt: Int,
     ): Set<String> =
         moduleIds.asSequence()
@@ -166,10 +166,10 @@ public object ModulePermissions {
             .toCollection(LinkedHashSet())
 
     /** Whether any of [moduleIds] needs a permission of the given [kind]. */
-    public fun needsKind(moduleIds: Collection<CollectionModuleId>, kind: PermissionKind): Boolean =
+    public fun needsKind(moduleIds: Collection<AndroidCollectionSource>, kind: PermissionKind): Boolean =
         moduleIds.any { id -> requirementsFor(id).any { it.kind == kind } }
 
     /** Whether any of [moduleIds] needs the Health Connect grant flow. */
-    public fun needsHealthConnect(moduleIds: Collection<CollectionModuleId>): Boolean =
+    public fun needsHealthConnect(moduleIds: Collection<AndroidCollectionSource>): Boolean =
         needsKind(moduleIds, PermissionKind.HEALTH_CONNECT)
 }

@@ -2,11 +2,11 @@ package com.openlattice.chronicle.collection.directboot
 
 import android.content.Context
 import android.util.Log
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.preferences.DirectBootSensorSnapshot
 import com.openlattice.chronicle.preferences.SensorSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 
 private val TAG = DirectBootSnapshotWriter::class.java.simpleName
 
@@ -22,7 +22,7 @@ object DirectBootSnapshotWriter {
                 val owner = ResearchPersistenceGate.captureOwner(context) ?: return@runIfActive false
                 val settings = SensorSettings(context)
                 val collectable = settings.getConfiguredSensors()
-                    .filter { CollectionGate.collects(context, SensorCollectionModules.moduleFor(it)) }
+                    .filter { CollectionGate.collects(context, AndroidCollectionSource.forSensor(it)) }
                     .associateWith {
                         DirectBootSensorSnapshot.SensorConfig(settings.getSamplingRateHz(it),
                             settings.getDutyCycleActiveSeconds(it), settings.getDutyCyclePeriodSeconds(it))

@@ -9,8 +9,8 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
@@ -42,20 +42,20 @@ internal fun studyApi(onCall: (String, Array<out Any?>?) -> Any?): ChronicleStud
  */
 object AuditStores {
     private val EIGHT_MODULES = listOf(
-        CollectionModuleId.USAGE_EVENTS,
-        CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-        CollectionModuleId.DEVICE_LIFECYCLE,
-        CollectionModuleId.USER_IDENTIFICATION,
-        CollectionModuleId.UPLOAD_TELEMETRY,
-        CollectionModuleId.BATTERY_TELEMETRY,
-        CollectionModuleId.CONNECTIVITY_STATE,
-        CollectionModuleId.DEVICE_SETTINGS,
+        AndroidCollectionSource.USAGE_EVENTS,
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+        AndroidCollectionSource.DEVICE_LIFECYCLE,
+        AndroidCollectionSource.USER_IDENTIFICATION,
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+        AndroidCollectionSource.BATTERY,
+        AndroidCollectionSource.CONNECTIVITY,
+        AndroidCollectionSource.DEVICE_SETTINGS,
     )
 
     fun install(
         context: Context,
         enrolled: Boolean,
-        manifestOverrides: Map<CollectionModuleId, CollectionModuleSetting> = emptyMap(),
+        manifestOverrides: Map<AndroidCollectionSource, AndroidSourceSetting> = emptyMap(),
     ) {
         EnrollmentTestStores.install(context, enrolled, manifestOverrides)
     }
@@ -72,7 +72,7 @@ object AuditStores {
         context: Context,
         db: ChronicleDb,
         prefs: SharedPreferences,
-        manifestOverrides: Map<CollectionModuleId, CollectionModuleSetting>,
+        manifestOverrides: Map<AndroidCollectionSource, AndroidSourceSetting>,
     ) {
         // A participant who allowed notifications, so identification is active, not paused.
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -98,7 +98,7 @@ object AuditStores {
                     serverEnabled = true,
                     decision = ParticipantDecision.ACCEPTED.name,
                     decidedAtEpochMillis = 1_760_000_000_000,
-                    requiredApplied = it == CollectionModuleId.USAGE_EVENTS,
+                    requiredApplied = it == AndroidCollectionSource.USAGE_EVENTS,
                     appliedVersion = manifest.collectionSettings.settingsVersion,
                 )
             },
@@ -113,7 +113,7 @@ object AuditStores {
 
     /** The shared unit-test enrollment fixture with the eight modules switched on. */
     private fun eightModulePreview(
-        overrides: Map<CollectionModuleId, CollectionModuleSetting>,
+        overrides: Map<AndroidCollectionSource, AndroidSourceSetting>,
     ): EnrollmentPreviewResponse {
         val json = AuditStores::class.java.getResource("/enrollment-preview.json")!!.readText()
         val parsed = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java).fromJson(json)!!
@@ -121,8 +121,8 @@ object AuditStores {
             manifest = parsed.manifest.copy(
                 serverOrigin = "https://localhost",
                 collectionSettings = parsed.manifest.collectionSettings.copy(
-                    modules = parsed.manifest.collectionSettings.modules +
-                        EIGHT_MODULES.associateWith { CollectionModuleSetting(enabled = true) } + overrides,
+                    sources = parsed.manifest.collectionSettings.sources +
+                        EIGHT_MODULES.associateWith { AndroidSourceSetting(enabled = true) } + overrides,
                 ),
             ),
         )

@@ -10,10 +10,10 @@ import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.CollectionCadence
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
@@ -47,6 +47,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import retrofit2.HttpException
 import retrofit2.Response
+import com.openlattice.chronicle.collection.settings.effectiveSources
 
 /** The study-settings run on an enrolled phone when the server's answer, the phone's state or local storage is unusual. */
 @RunWith(RobolectricTestRunner::class)
@@ -81,24 +82,24 @@ class CollectionSettingsRevisionEdgeTest {
 
     private fun owner() = onPersistenceWorker { ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!! }
 
-    private fun currentSettings(): AndroidDataCollectionSetting = requireNotNull(ChronicleJson.moshi
+    private fun currentSettings(): AndroidCollectionSettings = requireNotNull(ChronicleJson.moshi
         .adapter(MobileEnrollmentManifest::class.java).fromJson(requireNotNull(owner().studyDisclosureJson))).collectionSettings
 
-    private fun supportedCurrentSettings(): AndroidDataCollectionSetting = currentSettings().let { current ->
-        current.copy(modules = current.effectiveModules().mapValues { (id, setting) ->
+    private fun supportedCurrentSettings(): AndroidCollectionSettings = currentSettings().let { current ->
+        current.copy(sources = current.effectiveSources().mapValues { (id, setting) ->
             if (DistributionModulePolicy.supports(id)) setting else setting.copy(enabled = false)
         })
     }
 
     /** The next revision; [change] edits each module this build collects, the others stay off as a server sends them. */
-    private fun nextRevision(change: (CollectionModuleId, CollectionModuleSetting) -> CollectionModuleSetting): AndroidDataCollectionSetting {
+    private fun nextRevision(change: (AndroidCollectionSource, AndroidSourceSetting) -> AndroidSourceSetting): AndroidCollectionSettings {
         val current = supportedCurrentSettings()
-        return current.copy(settingsVersion = current.settingsVersion + 1, modules = current.effectiveModules().mapValues { (id, setting) ->
+        return current.copy(settingsVersion = current.settingsVersion + 1, sources = current.effectiveSources().mapValues { (id, setting) ->
             if (DistributionModulePolicy.supports(id)) change(id, setting) else setting.copy(enabled = false)
         })
     }
 
-    private fun appliedVersion(module: CollectionModuleId) =
+    private fun appliedVersion(module: AndroidCollectionSource) =
         onPersistenceWorker { CollectionLoopStore.of(context).loadAll().getValue(module).appliedVersion }
 
     /** The study team paused the participant: the settings run asks the server nothing and succeeds. */
@@ -110,19 +111,19 @@ class CollectionSettingsRevisionEdgeTest {
 
     /** Permanent policy failures are reported without retrying or applying any part of the revision. */
     @Test fun aRevisionThisBuildCannotHonourIsNotApplied() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val before = appliedVersion(module)
         val jittered = nextRevision { id, setting ->
             if (id == module) setting.copy(collectionCadence = CollectionCadence(intervalSeconds = 900, jitterSeconds = 30)) else setting
         }
-        val unsupported = CollectionModuleId.entries.firstOrNull { !DistributionModulePolicy.supports(it) }
+        val unsupported = AndroidCollectionSource.entries.firstOrNull { !DistributionModulePolicy.supports(it) }
         val revisions = listOf(jittered to "IllegalArgumentException") + listOfNotNull(unsupported?.let { id ->
             val settings = nextRevision { _, setting -> setting }
-            settings.copy(modules = settings.modules + (id to CollectionModuleSetting(enabled = true))) to
+            settings.copy(sources = settings.sources + (id to AndroidSourceSetting(enabled = true))) to
                 "UnsupportedStudyModulesException"
         })
         for ((revision, errorType) in revisions) {
-            server { method -> if (method == "getDataCollectionSettings") revision else throw IOException("offline") }.use {
+            server { method -> if (method == "getAndroidCollectionSettings") revision else throw IOException("offline") }.use {
                 assertEquals(ListenableWorker.Result.success(), settingsRun())
             }
             val recorded = onPersistenceWorker { LocalUploadDiagnosticsStore.of(context).pending() }
@@ -135,18 +136,20 @@ class CollectionSettingsRevisionEdgeTest {
     }
 
     @Test fun anUnappliableRevisionCannotPartiallyDisableAnotherModule() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val before = appliedVersion(module)
         val revision = nextRevision { id, setting ->
             when (id) {
                 module -> setting.copy(enabled = false)
-                CollectionModuleId.UPLOAD_TELEMETRY -> setting.copy(
+                // Jitter on an interval-gated source is what makes the revision unappliable; a cadence on a source
+                // that takes none (upload diagnostics) is dropped by the reader and would not.
+                AndroidCollectionSource.CONNECTIVITY -> setting.copy(
                     collectionCadence = CollectionCadence(intervalSeconds = 900, jitterSeconds = 30),
                 )
                 else -> setting
             }
         }
-        server { method -> if (method == "getDataCollectionSettings") revision else throw IOException("offline") }.use {
+        server { method -> if (method == "getAndroidCollectionSettings") revision else throw IOException("offline") }.use {
             assertEquals(ListenableWorker.Result.success(), settingsRun())
         }
         assertEquals(before, appliedVersion(module))
@@ -155,7 +158,7 @@ class CollectionSettingsRevisionEdgeTest {
     }
 
     @Test fun anUnappliableRevisionRetriesWhenItsDiagnosticCannotBeStored() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val before = appliedVersion(module)
         val revision = nextRevision { id, setting ->
             if (id == module) setting.copy(collectionCadence = CollectionCadence(intervalSeconds = 900, jitterSeconds = 30)) else setting
@@ -163,7 +166,7 @@ class CollectionSettingsRevisionEdgeTest {
         onPersistenceWorker {
             ChronicleDb.getInstance(context).openHelper.writableDatabase.execSQL("DROP TABLE upload_diagnostics")
         }
-        server { method -> if (method == "getDataCollectionSettings") revision else throw IOException("offline") }.use {
+        server { method -> if (method == "getAndroidCollectionSettings") revision else throw IOException("offline") }.use {
             assertEquals(ListenableWorker.Result.retry(), settingsRun())
         }
         assertEquals(before, appliedVersion(module))
@@ -171,11 +174,11 @@ class CollectionSettingsRevisionEdgeTest {
 
     /** Reading unread usage fails while a revision turns battery off: the revision still applies. */
     @Test fun aRevisionAppliesWhenTheUsageReadBeforeItFails() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val disabled = nextRevision { id, setting -> if (id == module) setting.copy(enabled = false) else setting }
         SyncCollectionFailureTest.FailingUsageProvider.failure = IllegalArgumentException("usage provider broke")
         SyncCollectionFailureTest.FailingUsageProvider.queried = false
-        server { method -> if (method == "getDataCollectionSettings") disabled else throw IOException("offline") }.use {
+        server { method -> if (method == "getAndroidCollectionSettings") disabled else throw IOException("offline") }.use {
             assertEquals(ListenableWorker.Result.success(), settingsRun())
         }
         assertTrue("the usage read was attempted", SyncCollectionFailureTest.FailingUsageProvider.queried)
@@ -185,7 +188,7 @@ class CollectionSettingsRevisionEdgeTest {
 
     /** The server refuses a queued decision for good: it is dropped so later decisions are not held, and the study sees it. */
     @Test fun aDecisionTheServerRefusesForGoodIsDroppedAndRecorded() {
-        val record = PendingCollectionAckRecord.from(owner(), setOf(CollectionModuleId.BATTERY_TELEMETRY), emptySet(),
+        val record = PendingCollectionAckRecord.from(owner(), setOf(AndroidCollectionSource.BATTERY), emptySet(),
             trigger = ConsentTrigger.PARTICIPANT_TOGGLE, acknowledgedAt = OffsetDateTime.now())
         onPersistenceWorker { CollectionAckRetryQueue.of(context).enqueue(listOf(record)) }
         val refusal = """{"code":"${CollectionConsentContracts.COLLECTION_ACK_REJECTED_CODE}","message":"refused"}"""
@@ -193,7 +196,7 @@ class CollectionSettingsRevisionEdgeTest {
         server { method ->
             when (method) {
                 "reportCollectionAck" -> throw HttpException(Response.error<Any>(400, refusal.toResponseBody()))
-                "getDataCollectionSettings" -> current
+                "getAndroidCollectionSettings" -> current
                 else -> throw IOException("offline")
             }
         }.use { assertEquals(ListenableWorker.Result.success(), settingsRun()) }
@@ -213,7 +216,7 @@ class CollectionSettingsRevisionEdgeTest {
                 .insertAll(listOf(PendingCollectionAckEntity(stableKey = "corrupt", record = "{")))
         }
         val current = supportedCurrentSettings()
-        server { method -> if (method == "getDataCollectionSettings") current else throw IOException("offline") }.use {
+        server { method -> if (method == "getAndroidCollectionSettings") current else throw IOException("offline") }.use {
             assertEquals(ListenableWorker.Result.retry(), settingsRun())
         }
         assertEquals(listOf("{"), onPersistenceWorker { ChronicleDb.getInstance(context).pendingCollectionAckDao().getAll().map { it.record } })

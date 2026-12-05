@@ -8,7 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.device.ExpansionPullSchedule
 import java.util.concurrent.TimeUnit
@@ -20,12 +20,12 @@ const val BATTERY_WORK_NAME = "battery_telemetry"
 
 /**
  * Battery-telemetry collection cadence. 15 minutes is both the WorkManager minimum for
- * periodic work and the default `CollectionModuleSetting.collectionCadence` (900s).
+ * periodic work and the default `AndroidSourceSetting.collectionCadence` (900s).
  */
 private const val BATTERY_COLLECTION_INTERVAL_MIN = 15L
 
 /**
- * Periodic [Worker] that drives `battery_telemetry` collection — the runtime trigger
+ * Periodic [Worker] that drives `android_battery` collection — the runtime trigger
  * that turns the otherwise-dormant `:collection-battery` module on (see
  * `docs/SENSING-EXPANSION-DESIGN.md` §5 / §12).
  *
@@ -53,7 +53,7 @@ class BatteryCollectionWorker(context: Context, workerParameters: WorkerParamete
 }
 
 /**
- * Takes one battery sample when the study's battery_telemetry interval has elapsed; null when
+ * Takes one battery sample when the study's android_battery interval has elapsed; null when
  * not due. The periodic worker and every sync share this gate, so neither path oversamples.
  */
 fun collectBatterySampleIfDue(
@@ -61,12 +61,12 @@ fun collectBatterySampleIfDue(
     sample: () -> ModuleResult = { collectBatterySample(context) },
 ): ModuleResult? {
     val schedule = ExpansionPullSchedule(context.applicationContext)
-    val claimedAt = schedule.claimIfDue(CollectionModuleId.BATTERY_TELEMETRY) ?: return null
+    val claimedAt = schedule.claimIfDue(AndroidCollectionSource.BATTERY) ?: return null
     var result: ModuleResult? = null
     try {
         return sample().also { result = it }
     } finally {
-        schedule.completeClaim(CollectionModuleId.BATTERY_TELEMETRY, claimedAt, result is ModuleResult.Ok)
+        schedule.completeClaim(AndroidCollectionSource.BATTERY, claimedAt, result is ModuleResult.Ok)
     }
 }
 

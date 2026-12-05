@@ -9,7 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.upload.AuxiliaryPendingUploadCounts
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
@@ -279,7 +279,7 @@ class UploadDiagnosticsSummaryTest {
             LocalUploadDiagnosticsStore.of(context).recordOperational(LocalUploadModuleFamily.USAGE_LIFECYCLE,
                 LocalOperationalIssue.COLLECTION_ACCESS_MISSING)
             val modules = ChronicleDb.getInstance(context).collectionModuleStateDao()
-            listOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS).forEach { module ->
+            listOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS).forEach { module ->
                 modules.upsert(checkNotNull(modules.get(module.id)).copy(serverEnabled = false))
             }
         }

@@ -17,7 +17,7 @@ import java.util.UUID
 private const val TAG = "AppNetworkUsageCollectionModule"
 
 /**
- * The `app_network_usage` collection module — a **pull-style** module mirroring
+ * The `android_app_network_usage` collection module — a **pull-style** module mirroring
  * `BatteryTelemetryCollectionModule`, but each [sample] persists *N* rows (one per app/network
  * bucket the [AppNetworkUsageSource] returns for the window since the last poll).
  * BEHAVIORAL_METADATA-class (default OFF) — per-app byte counts only.

@@ -6,7 +6,7 @@ import com.openlattice.chronicle.security.InvitedServerCa
 import android.content.Context
 import android.util.Log
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
@@ -83,15 +83,15 @@ internal fun enrollmentRefusal(error: Throwable): EnrollmentRecoveryResult? {
     }
 }
 
-internal fun encodePendingEnrollmentModules(modules: Set<CollectionModuleId>): String =
+internal fun encodePendingEnrollmentModules(modules: Set<AndroidCollectionSource>): String =
     modules.map { it.id }.sorted().joinToString("\n")
 
-internal fun decodePendingEnrollmentModules(encoded: String?): Set<CollectionModuleId>? {
+internal fun decodePendingEnrollmentModules(encoded: String?): Set<AndroidCollectionSource>? {
     if (encoded == null) return null
     if (encoded.isEmpty()) return emptySet()
-    val decoded = linkedSetOf<CollectionModuleId>()
+    val decoded = linkedSetOf<AndroidCollectionSource>()
     encoded.lineSequence().forEach { id ->
-        val module = CollectionModuleId.fromIdOrNull(id) ?: return null
+        val module = AndroidCollectionSource.fromIdOrNull(id) ?: return null
         decoded += module
     }
     return decoded
@@ -416,9 +416,9 @@ private fun validateRecoveryState(row: UploadServerEntity): RecoveryState? = enr
 
 private data class RecoveryState(
     val manifest: MobileEnrollmentManifest,
-    val accepted: Set<CollectionModuleId>,
-    val declined: Set<CollectionModuleId>,
-    val unavailable: Set<CollectionModuleId>,
+    val accepted: Set<AndroidCollectionSource>,
+    val declined: Set<AndroidCollectionSource>,
+    val unavailable: Set<AndroidCollectionSource>,
 )
 
 private fun cleanupPendingEnrollment(

@@ -9,7 +9,7 @@ import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -44,9 +44,9 @@ class PlayAccessibilityDecisionTest {
     fun consentAndSettingsSurfacesPassAccessibilityChecks() {
         AppTestState.enrollActiveStudy(
             enabledModules = setOf(
-                CollectionModuleId.USAGE_EVENTS,
-                CollectionModuleId.USER_IDENTIFICATION,
-                CollectionModuleId.BATTERY_TELEMETRY,
+                AndroidCollectionSource.USAGE_EVENTS,
+                AndroidCollectionSource.USER_IDENTIFICATION,
+                AndroidCollectionSource.BATTERY,
             ),
             userIdentificationEnabled = true,
         )
@@ -61,7 +61,7 @@ class PlayAccessibilityDecisionTest {
     @Test
     fun unlockIdentificationDecisionSurfacePassesAccessibilityChecks() {
         AppTestState.enrollActiveStudy(
-            enabledModules = setOf(CollectionModuleId.USER_IDENTIFICATION),
+            enabledModules = setOf(AndroidCollectionSource.USER_IDENTIFICATION),
             userIdentificationEnabled = true,
         )
         ActivityScenario.launch<UserIdentificationActivity>(

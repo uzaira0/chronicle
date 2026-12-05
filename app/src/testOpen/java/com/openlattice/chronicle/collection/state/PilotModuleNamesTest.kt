@@ -4,7 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import org.junit.Assert.assertNotEquals
@@ -45,13 +45,13 @@ class PilotModuleNamesTest {
 
     private companion object {
         val PILOT_MODULES = listOf(
-            CollectionModuleId.USAGE_EVENTS,
-            CollectionModuleId.IN_APP_ACTIVITY_CLASS,
-            CollectionModuleId.DEVICE_LIFECYCLE,
-            CollectionModuleId.USER_IDENTIFICATION,
-            CollectionModuleId.UPLOAD_TELEMETRY,
-            CollectionModuleId.SENSOR_AVAILABILITY,
-            CollectionModuleId.BATTERY_TELEMETRY,
+            AndroidCollectionSource.USAGE_EVENTS,
+            AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+            AndroidCollectionSource.DEVICE_LIFECYCLE,
+            AndroidCollectionSource.USER_IDENTIFICATION,
+            AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+            AndroidCollectionSource.SENSOR_AVAILABILITY,
+            AndroidCollectionSource.BATTERY,
         )
     }
 }

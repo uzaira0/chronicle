@@ -2,7 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.api.ChronicleStudyApi
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -49,7 +49,7 @@ class CollectedUploadSurfaceTest {
             // Enrollment, consent and form access are bounded control messages, not collected rows.
             if (type is Class<*>) {
                 assertTrue("Unbudgeted body: $method", type in setOf(
-                    SourceDevice::class.java, CollectionAcknowledgment::class.java, CreateParticipantFormAccessCodeRequest::class.java))
+                    SourceDevice::class.java, AndroidCollectionAcknowledgment::class.java, CreateParticipantFormAccessCodeRequest::class.java))
             } else {
                 exerciseCollectedEndpoint(method, type as ParameterizedType)
                 exercised++

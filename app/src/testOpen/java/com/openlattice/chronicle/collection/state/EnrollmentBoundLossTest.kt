@@ -3,7 +3,7 @@ package com.openlattice.chronicle.collection.state
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.ChronicleDb
 import java.io.IOException
 import org.junit.Assert.assertEquals
@@ -50,7 +50,7 @@ class EnrollmentBoundLossTest {
         val persisted = ResearchPersistenceGate.persistIfCollecting(
             context,
             ResearchWriteRequest(
-                moduleId = CollectionModuleId.NOTIFICATION_ACTIVITY, records = 2,
+                moduleId = AndroidCollectionSource.NOTIFICATION_ACTIVITY, records = 2,
                 expectedOwner = owner, onRefused = { refused += it },
             ),
         ) { error("must not persist") }
@@ -70,7 +70,7 @@ class EnrollmentBoundLossTest {
         val persisted = ResearchPersistenceGate.persistIfCollecting(
             context,
             ResearchWriteRequest(
-                moduleId = CollectionModuleId.USAGE_EVENTS, records = 2,
+                moduleId = AndroidCollectionSource.USAGE_EVENTS, records = 2,
                 expectedOwner = oldOwner, onRefused = { refused += it },
             ),
         ) { error("must not persist") }

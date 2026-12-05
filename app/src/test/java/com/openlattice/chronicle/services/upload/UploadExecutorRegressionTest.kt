@@ -13,7 +13,7 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.fromInteractionType
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.device.ExpansionUploadWorkerDelegate
 import com.openlattice.chronicle.collection.device.toAndroidConnectivityStateEvent
@@ -126,7 +126,7 @@ abstract class UsageUploadFixture {
     )))
 
     protected fun applyUsagePolicy(version: Int, enabled: Boolean = true) {
-        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(CollectionModuleId.USAGE_EVENTS.id,
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.USAGE_EVENTS.id,
             enabled, ParticipantDecision.ACCEPTED.name, 0, false, version))
     }
 
@@ -137,9 +137,9 @@ abstract class UsageUploadFixture {
     protected fun disableUsageEvents(): ExtractedUsageEvent {
         val usage = JsonSerializer.deserializeQueueEntry(validEntry(1).data).single() as ExtractedUsageEvent
         db.collectionModuleStateDao().upsertAll(listOf(
-            CollectionModuleStateEntity(CollectionModuleId.USAGE_EVENTS.id, false, ParticipantDecision.ACCEPTED.name, 0,
+            CollectionModuleStateEntity(AndroidCollectionSource.USAGE_EVENTS.id, false, ParticipantDecision.ACCEPTED.name, 0,
                 false, 2),
-            CollectionModuleStateEntity(CollectionModuleId.DEVICE_LIFECYCLE.id, true, ParticipantDecision.ACCEPTED.name, 0, false, 2)))
+            CollectionModuleStateEntity(AndroidCollectionSource.DEVICE_LIFECYCLE.id, true, ParticipantDecision.ACCEPTED.name, 0, false, 2)))
         return usage
     }
 
@@ -336,7 +336,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         queue.insertEntry(validEntry(1, activityClass = "MainActivity"))
         applyUsagePolicy(2, enabled = false)
 
-        db.runInTransaction { eraseSharedQueueModule(db, CollectionModuleId.IN_APP_ACTIVITY_CLASS) }
+        db.runInTransaction { eraseSharedQueueModule(db, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS) }
 
         Assert.assertNull(queued().single().activityClass)
         executor().run()

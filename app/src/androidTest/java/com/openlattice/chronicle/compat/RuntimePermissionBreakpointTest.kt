@@ -7,7 +7,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.CollectionCapability
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.DistributionChannel
@@ -52,7 +52,7 @@ class RuntimePermissionBreakpointTest {
         assertTrue(ModulePermissions.ACTIVITY_RECOGNITION in requested)
 
         val runtime = ModulePermissions.runtimePermissionsFor(
-            listOf(CollectionModuleId.ACTIVITY_RECOGNITION),
+            listOf(AndroidCollectionSource.ACTIVITY_RECOGNITION),
             Build.VERSION.SDK_INT,
         )
         val activityGranted = ContextCompat.checkSelfPermission(
@@ -79,7 +79,7 @@ class RuntimePermissionBreakpointTest {
         }
 
         val capability = CollectionCapabilityResolver.resolve(
-            CollectionModuleId.ACTIVITY_RECOGNITION,
+            AndroidCollectionSource.ACTIVITY_RECOGNITION,
             CollectionCapabilityResolver.snapshot(context),
         )
         when {

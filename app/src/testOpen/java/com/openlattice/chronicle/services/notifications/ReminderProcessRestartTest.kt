@@ -14,8 +14,8 @@ import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -224,7 +224,7 @@ class ReminderProcessRestartTest {
         drainAuthorizationWorker()
         return onPersistenceWorker {
             AuditStores.install(context, enrolled = true,
-                mapOf(CollectionModuleId.QUESTIONNAIRE to CollectionModuleSetting(enabled = false)))
+                mapOf(AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = false)))
             ResearchPersistenceGate.initialize(context)
             val hour = (LocalTime.now().hour + 2) % 24
             val schedule = MobileReminderConfiguration(ParticipationStatus.ENROLLED, listOf(

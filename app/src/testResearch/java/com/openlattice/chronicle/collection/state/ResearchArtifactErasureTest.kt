@@ -19,7 +19,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.work.ListenableWorker
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.device.AndroidHealthMetricSource
 import com.openlattice.chronicle.preferences.MOBILE_REMINDER_REQUEST_CODES
 import com.openlattice.chronicle.receivers.lifecycle.SurveyNotificationsReceiver
@@ -68,7 +68,8 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
     @Test fun acknowledgedWithdrawalClearsParticipantLinkedEpisodeBookkeeping() {
         val expected = owner
         val episodeStores = listOf("chronicle_access_missing_episodes", "capture_registration_status") +
-            setOf(CollectionModuleId.SLEEP, CollectionModuleId.ACTIVITY_RECOGNITION).map { "capture_registration_episode_${it.id}" }
+            setOf(AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION)
+                .map { "capture_registration_episode_${it.id}" }
         episodeStores.forEach {
             context.getSharedPreferences(it, Context.MODE_PRIVATE).edit()
                 .putString("${expected.studyId}:${expected.participantId}|episode", "2026-10-01T00:00:00Z").commit()
@@ -91,11 +92,11 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
         val acceptedAt = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5)
         stopOnPersistenceWorker {
             assertTrue(fence.installEnrollment(owner))
-            fence.accepted(setOf(CollectionModuleId.HEALTH_CONNECT), now = acceptedAt)
+            fence.accepted(setOf(AndroidCollectionSource.HEALTH_CONNECT), now = acceptedAt)
         }
-        val generation = fence.generation(CollectionModuleId.HEALTH_CONNECT)
+        val generation = fence.generation(AndroidCollectionSource.HEALTH_CONNECT)
         stopOnPersistenceWorker { assertFalse(fence.installEnrollment(owner)) }
-        assertEquals(generation, fence.generation(CollectionModuleId.HEALTH_CONNECT))
+        assertEquals(generation, fence.generation(AndroidCollectionSource.HEALTH_CONNECT))
         HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))
         val now = System.currentTimeMillis()
         val client = healthConnectTestClient(permissions = {
@@ -112,7 +113,7 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
     @Test fun healthSourceErasureClearsDurableAndPendingReadStateAndUsesAcceptanceFloor() {
         HealthConnectScopeStore.of(context).replace(setOf(HealthConnectRecordType.STEPS))
         val sourcePrefs = context.getSharedPreferences("chronicle_health_connect", Context.MODE_PRIVATE)
-        val scope = ResearchPersistenceGate.observationScope(context, CollectionModuleId.HEALTH_CONNECT)!!
+        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.HEALTH_CONNECT)!!
         sourcePrefs.edit().putLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), 10)
             .putString(healthCheckpointScopeKey(HealthConnectRecordType.STEPS), scope.key).commit()
         var expectedStart: Long? = null
@@ -125,10 +126,10 @@ class ResearchArtifactErasureTest : ResearchErasureTestFixture() {
         }
         val source = AndroidHealthMetricSource(context, clientProvider = { client }, nowMillis = { now })
         source.read()
-        eraseAndReaccept(CollectionModuleId.HEALTH_CONNECT)
+        eraseAndReaccept(AndroidCollectionSource.HEALTH_CONNECT)
         source.acknowledgeRead()
         assertFalse(sourcePrefs.contains(healthCheckpointEndKey(HealthConnectRecordType.STEPS)))
-        expectedStart = fence.floor(CollectionModuleId.HEALTH_CONNECT)
+        expectedStart = fence.floor(AndroidCollectionSource.HEALTH_CONNECT)
         now = System.currentTimeMillis() + 1_000
         source.read(); source.acknowledgeRead()
         assertEquals(now, sourcePrefs.getLong(healthCheckpointEndKey(HealthConnectRecordType.STEPS), -1))

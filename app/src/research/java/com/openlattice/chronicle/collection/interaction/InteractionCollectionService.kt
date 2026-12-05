@@ -13,7 +13,7 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.InteractionEventType
 import com.openlattice.chronicle.collection.InteractionPositionSource
 import com.openlattice.chronicle.collection.state.CollectionGate
@@ -77,7 +77,7 @@ internal class BoundedInteractionTaskExecutor(
 }
 
 /**
- * The `interaction_events` collection module's on-device collector — an [AccessibilityService]
+ * The `android_accessibility_interaction` collection module's on-device collector — an [AccessibilityService]
  * that records interaction *salience* (where attention lands), not content
  * (`docs/SENSING-EXPANSION-DESIGN.md` §6).
  *
@@ -93,10 +93,10 @@ internal class BoundedInteractionTaskExecutor(
  * **never** reads the element's text or `contentDescription`; content-freeness is structural,
  * not a setting.
  *
- * Like the other service-realized modules (the `sensor_*` modules, `usage_events`), collection is
+ * Like the other service-realized modules (the `android_sensor_*` modules, `android_usage_events`), collection is
  * gated:
  * an active, study-bound runtime-policy snapshot **and** [CollectionGate.collects] for
- * [CollectionModuleId.INTERACTION_EVENTS] (which the participant turns on by accepting the
+ * [AndroidCollectionSource.ACCESSIBILITY_INTERACTION] (which the participant turns on by accepting the
  * module in the enrollment wizard / Data Sharing tab) — plus the participant enabling this
  * service in system Accessibility settings. When the gate is closed, every event is a cheap
  * no-op. Rows are drained by [InteractionUploadWorker].
@@ -148,7 +148,7 @@ class InteractionCollectionService : AccessibilityService(), ResearchErasureFenc
     private var lastScrollDominantSign: Int = 0
 
     init {
-        ResearchErasureFence.registerObserver(this, setOf(CollectionModuleId.INTERACTION_EVENTS))
+        ResearchErasureFence.registerObserver(this, setOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION))
     }
 
 
@@ -193,7 +193,7 @@ class InteractionCollectionService : AccessibilityService(), ResearchErasureFenc
         // arrive on the main thread, so the Room-backed gate must be checked by writeExecutor
         // immediately before persistence rather than here.
         val ctx = applicationContext
-        val origin = ResearchPersistenceGate.captureObservation(ctx, CollectionModuleId.INTERACTION_EVENTS)
+        val origin = ResearchPersistenceGate.captureObservation(ctx, AndroidCollectionSource.ACCESSIBILITY_INTERACTION)
         if (!origin.isCurrent()) return
         val expectedOwner = ResearchPersistenceGate.captureOwner(ctx)?.takeIf { it.studyId == policySnapshot.studyId }
         val bounds = Rect()
@@ -498,7 +498,7 @@ private fun persistInteractionSample(
         ResearchPersistenceGate.persistIfCollecting(
             ctx,
             ResearchWriteRequest(
-                moduleId = CollectionModuleId.INTERACTION_EVENTS,
+                moduleId = AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
                 expectedOwner = expectedOwner,
                 onRefused = { count ->
                     LocalUploadDiagnosticsStore.of(ctx).recordOperational(

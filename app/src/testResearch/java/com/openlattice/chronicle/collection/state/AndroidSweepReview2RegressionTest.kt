@@ -19,8 +19,7 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.AudioEventType
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.SensorCollectionModules
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.audio.AudioCaptureController
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
@@ -76,7 +75,7 @@ class AndroidSweepReview2RegressionTest {
     private lateinit var db: ChronicleDb
     private lateinit var prefs: SharedPreferences
     private val fence get() = ResearchErasureFence(context)
-    private val module = SensorCollectionModules.moduleFor(AndroidSensorType.accelerometer)
+    private val module = AndroidCollectionSource.forSensor(AndroidSensorType.accelerometer)
     private val owner get() = db.uploadServerDao().getConfiguredServer()!!
     private val mainQueries = AtomicInteger()
     private val failQueries = AtomicBoolean()
@@ -99,13 +98,13 @@ class AndroidSweepReview2RegressionTest {
         EnrollmentTestStores.db = db
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant-A", sourceRandomDeviceId = "device"))
-        CollectionModuleId.values().filter { it.active }.forEach { consent(it) }
+        AndroidCollectionSource.values().filter { it.active }.forEach { consent(it) }
         ResearchPersistenceGate.initialize(context)
         StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES)
         mainQueries.set(0)
     }
 
-    private fun consent(id: CollectionModuleId, enabled: Boolean = true) {
+    private fun consent(id: AndroidCollectionSource, enabled: Boolean = true) {
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(id.id, enabled,
             ParticipantDecision.ACCEPTED.name, 0, false, 1)))
     }
@@ -210,11 +209,11 @@ class AndroidSweepReview2RegressionTest {
     @Test fun serverEnablementPublishesOfflineAdmission() {
         val id = owner.id
         ResearchPersistenceGate.stop { db.uploadServerDao().setEnabled(id, false) }
-        assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.USAGE_EVENTS))
+        assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.USAGE_EVENTS))
         assertEquals(1, ResearchPersistenceGate.setServerEnabled(context, id, true))
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.USAGE_EVENTS))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.USAGE_EVENTS))
         assertEquals(1, ResearchPersistenceGate.setServerEnabled(context, id, false))
-        assertFalse(ResearchPersistenceGate.captureObservation(context, CollectionModuleId.USAGE_EVENTS).isCurrent())
+        assertFalse(ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.USAGE_EVENTS).isCurrent())
     }
 
     @Test fun recoveryReplayPreservesSplitDiagnosticsAndErasesUnsplitDatabase() {
@@ -296,7 +295,7 @@ class AndroidSweepReview2RegressionTest {
             }.broadcastReceiver
             ResearchPersistenceGate.stop {
                 receiver.onReceive(context, Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
-                fence.erase(setOf(CollectionModuleId.BATTERY_TELEMETRY), durableIntent = false)
+                fence.erase(setOf(AndroidCollectionSource.BATTERY), durableIntent = false)
             }
             waitUntil { db.audioActivitySampleDao().getOldest(10).count { it.eventType == AudioEventType.BECOMING_NOISY.name } == 1 }
             assertEquals(1, db.audioActivitySampleDao().getOldest(10).count { it.eventType == AudioEventType.BECOMING_NOISY.name })

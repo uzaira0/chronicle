@@ -7,9 +7,10 @@ import android.os.ParcelFileDescriptor
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
+import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -58,7 +59,7 @@ internal object AppTestState {
         db.queueEntryData().deleteEntries(db.queueEntryData().getNextEntries(10_000))
         db.uploadServerDao().getAll().forEach { db.uploadServerDao().delete(it.id) }
         db.collectionModuleStateDao().upsertAll(
-            CollectionModuleId.activeModules.map {
+            AndroidCollectionSource.activeSources.map {
                 CollectionModuleStateEntity(
                     moduleId = it.id,
                     serverEnabled = false,
@@ -77,45 +78,19 @@ internal object AppTestState {
      * settled per-module consent rows. Tests may narrow the manifest to the modules they exercise.
      */
     fun enrollActiveStudy(
-        enabledModules: Set<CollectionModuleId> = emptySet(),
+        enabledModules: Set<AndroidCollectionSource> = emptySet(),
         userIdentificationEnabled: Boolean = false,
     ): Long {
-        require(enabledModules.all { it in AndroidDataCollectionSetting.androidSupportedModuleIds })
+        require(enabledModules.all { it in AndroidCollectionSource.activeSources })
 
-        val moduleSettings = AndroidDataCollectionSetting.androidSupportedModuleIds.associateWith { moduleId ->
-            CollectionModuleSetting(enabled = moduleId in enabledModules)
+        val moduleSettings = AndroidCollectionSource.activeSources.associateWith { moduleId ->
+            AndroidSourceSetting(enabled = moduleId in enabledModules)
         }
-        val collectionSettings = AndroidDataCollectionSetting(modules = moduleSettings)
+        val collectionSettings = AndroidCollectionSettings(
+            CollectionSettings.CURRENT_VERSION, CollectionSettings.INITIAL_SETTINGS_VERSION, moduleSettings,
+        )
         val issuedAt = OffsetDateTime.parse("2026-08-17T12:00:00Z")
-        val participantPolicy = StudyParticipantPolicy(
-            responsibleInstitution = "Example Research Institution",
-            serverOperator = "Example Research Institution",
-            researchContact = "researcher@example.test",
-            purpose = "Instrumentation-test study purpose",
-            expectedDuration = "One test session",
-            procedures = "Collect only the explicitly enabled fixture modules.",
-            foreseeableRisks = "Synthetic fixture data only.",
-            expectedBenefits = "Validate the participant application.",
-            dataUseAndSharing = "No fixture data leaves the emulator.",
-            retentionAndDeletion = "Fixture data is deleted after the test.",
-            privacyPolicyUrl = "$SERVER_ORIGIN/privacy",
-            withdrawalUrl = "$SERVER_ORIGIN/withdrawal",
-            version = "instrumentation-v1",
-            effectiveAt = issuedAt,
-        )
-        val manifest = MobileEnrollmentManifest(
-            schemaVersion = 1,
-            serverOrigin = SERVER_ORIGIN,
-            studyId = STUDY_ID,
-            participantId = PARTICIPANT_ID,
-            studyTitle = "Instrumented Study",
-            studyDescription = "Synthetic enrollment used only by device tests.",
-            participantPolicy = participantPolicy,
-            collectionSettings = collectionSettings,
-            settingsVersion = collectionSettings.settingsVersion,
-            issuedAt = issuedAt,
-            expiresAt = issuedAt.plusHours(1),
-        )
+        val manifest = fixtureManifest(collectionSettings, issuedAt)
         val manifestJson = ChronicleJson.moshi
             .adapter(MobileEnrollmentManifest::class.java)
             .toJson(manifest)
@@ -138,7 +113,7 @@ internal object AppTestState {
                 sourceRandomDeviceId = "11111111-1111-1111-1111-111111111111",
                 apiKey = "instrumentation-device-credential",
                 studyDisclosureJson = manifestJson,
-                disclosureVersion = participantPolicy.version,
+                disclosureVersion = manifest.participantPolicy.version,
                 manifestDigest = manifestDigest,
                 enrollmentIssuedAtEpochMillis = issuedAt.toInstant().toEpochMilli(),
                 enrollmentSetupComplete = true,
@@ -146,21 +121,7 @@ internal object AppTestState {
                 createdAt = issuedAt.toString(),
             ),
         )
-        val decidedAt = issuedAt.toInstant().toEpochMilli()
-        db.collectionModuleStateDao().upsertAll(
-            CollectionModuleId.activeModules.map { moduleId ->
-                val setting = moduleSettings[moduleId]
-                val enabled = setting?.enabled == true
-                CollectionModuleStateEntity(
-                    moduleId = moduleId.id,
-                    serverEnabled = enabled,
-                    decision = if (enabled) "ACCEPTED" else "UNDECIDED",
-                    decidedAtEpochMillis = decidedAt.takeIf { enabled },
-                    requiredApplied = setting?.required == true,
-                    appliedVersion = collectionSettings.settingsVersion,
-                )
-            },
-        )
+        db.collectionModuleStateDao().upsertAll(settledModuleStates(collectionSettings, issuedAt))
 
         WithdrawalStateStore(context).completeReenrollment(STUDY_ID, PARTICIPANT_ID)
         check(
@@ -196,5 +157,58 @@ internal object AppTestState {
         FileInputStream(descriptor.fileDescriptor).bufferedReader().use { reader ->
             return reader.readText()
         }
+    }
+}
+
+/** The authenticated disclosure manifest [AppTestState.enrollActiveStudy] installs, narrowed to [collectionSettings]. */
+private fun fixtureManifest(collectionSettings: AndroidCollectionSettings, issuedAt: OffsetDateTime): MobileEnrollmentManifest {
+    val participantPolicy = StudyParticipantPolicy(
+        responsibleInstitution = "Example Research Institution",
+        serverOperator = "Example Research Institution",
+        researchContact = "researcher@example.test",
+        purpose = "Instrumentation-test study purpose",
+        expectedDuration = "One test session",
+        procedures = "Collect only the explicitly enabled fixture modules.",
+        foreseeableRisks = "Synthetic fixture data only.",
+        expectedBenefits = "Validate the participant application.",
+        dataUseAndSharing = "No fixture data leaves the emulator.",
+        retentionAndDeletion = "Fixture data is deleted after the test.",
+        privacyPolicyUrl = "${AppTestState.SERVER_ORIGIN}/privacy",
+        withdrawalUrl = "${AppTestState.SERVER_ORIGIN}/withdrawal",
+        version = "instrumentation-v1",
+        effectiveAt = issuedAt,
+    )
+    return MobileEnrollmentManifest(
+        schemaVersion = MobileEnrollmentManifest.SCHEMA_VERSION,
+        serverOrigin = AppTestState.SERVER_ORIGIN,
+        studyId = AppTestState.STUDY_ID,
+        participantId = AppTestState.PARTICIPANT_ID,
+        studyTitle = "Instrumented Study",
+        studyDescription = "Synthetic enrollment used only by device tests.",
+        participantPolicy = participantPolicy,
+        collectionSettings = collectionSettings,
+        settingsVersion = collectionSettings.settingsVersion,
+        issuedAt = issuedAt,
+        expiresAt = issuedAt.plusHours(1),
+    )
+}
+
+/** One settled consent row per active source: accepted when [collectionSettings] enables it, undecided otherwise. */
+private fun settledModuleStates(
+    collectionSettings: AndroidCollectionSettings,
+    issuedAt: OffsetDateTime,
+): List<CollectionModuleStateEntity> {
+    val decidedAt = issuedAt.toInstant().toEpochMilli()
+    return AndroidCollectionSource.activeSources.map { moduleId ->
+        val setting = collectionSettings.sources[moduleId]
+        val enabled = setting?.enabled == true
+        CollectionModuleStateEntity(
+            moduleId = moduleId.id,
+            serverEnabled = enabled,
+            decision = if (enabled) "ACCEPTED" else "UNDECIDED",
+            decidedAtEpochMillis = decidedAt.takeIf { enabled },
+            requiredApplied = setting?.required == true,
+            appliedVersion = collectionSettings.settingsVersion,
+        )
     }
 }

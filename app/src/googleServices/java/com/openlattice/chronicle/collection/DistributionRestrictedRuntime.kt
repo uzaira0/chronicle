@@ -44,8 +44,11 @@ internal object DistributionRestrictedRuntime {
         }
     }
 
-    fun eraseActivityRegistration(context: Context, module: CollectionModuleId) =
+    fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource) =
         ActivityHealthCollectors.eraseActivityRegistration(context, module)
+
+    fun retireStoredActivityRegistration(context: Context, storedId: String, module: AndroidCollectionSource) =
+        ActivityHealthCollectors.eraseActivityRegistration(context, module, storedId)
 
     fun eraseHealthSource(context: Context) = ActivityHealthCollectors.eraseHealthSource(context)
 

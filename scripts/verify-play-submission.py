@@ -170,12 +170,12 @@ def _verify_registry_sources(root: Path, properties: dict[str, str]) -> None:
     local_only = [module["id"] for module in modules if module["upload"].get("family") == "none"]
     require(uploaded == csv_values(properties["uploaded_module_ids"]), "uploaded module list drifted")
     require(local_only == csv_values(properties["local_only_module_ids"]), "local-only module list drifted")
-    expected_local_only = ["questionnaire"] if distribution == "OPEN" else []
+    expected_local_only = ["android_questionnaire"] if distribution == "OPEN" else []
     require(local_only == expected_local_only,
             "every approved Play module must have an explicit enrolled-server upload contract (except open questionnaire reminders)")
-    upload_telemetry = next(module for module in modules if module["id"] == "upload_telemetry")
+    upload_diagnostics = next(module for module in modules if module["id"] == "android_upload_diagnostics")
     require(
-        upload_telemetry["destinations"] == ["local_app_diagnostics_view", "exact_enrolled_study_server"],
+        upload_diagnostics["destinations"] == ["local_app_diagnostics_view", "exact_enrolled_study_server"],
         "upload diagnostics destinations drifted",
     )
 

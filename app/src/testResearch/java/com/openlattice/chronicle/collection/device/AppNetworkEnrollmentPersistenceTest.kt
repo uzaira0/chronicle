@@ -17,7 +17,7 @@ import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.api.ChronicleStudyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.AppNetworkUsageSampleSink
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -286,7 +286,7 @@ class AppNetworkEnrollmentPersistenceTest {
         source.acknowledgeRead()
         source.read()
         ResearchPersistenceGate.stop {
-            ResearchErasureFence(context).erase(setOf(CollectionModuleId.APP_NETWORK_USAGE),
+            ResearchErasureFence(context).erase(setOf(AndroidCollectionSource.APP_NETWORK_USAGE),
                 ownerKey = ResearchErasureFence.enrollmentKey(server))
             CollectionLoopCoordinator(context).replayPendingErasures()
         }

@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.device
 
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.sink.HealthMetricSampleSink
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -28,13 +28,13 @@ public object HealthMetricModuleHolder {
                 db.healthMetricSampleDao(),
                 persistenceGuard = ResearchPersistenceGate.guard(
                     appContext,
-                    CollectionModuleId.HEALTH_CONNECT,
+                    AndroidCollectionSource.HEALTH_CONNECT,
                 ),
             ),
             source = AndroidHealthMetricSource(appContext),
             enrolled = {
                 EnrollmentSettings(appContext).getParticipationStatus() == ParticipationStatus.ENROLLED &&
-                    CollectionGate.collects(appContext, CollectionModuleId.HEALTH_CONNECT)
+                    CollectionGate.collects(appContext, AndroidCollectionSource.HEALTH_CONNECT)
             },
             persistLease = { commit -> ResearchPersistenceGate.withReadLease(commit) },
         )

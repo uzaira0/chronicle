@@ -7,8 +7,8 @@ import java.io.File
 /**
  * Source-level invariant: no sensing module may be consent-gated without being acknowledged.
  *
- * Every module that has a consent-gate call site — `CollectionGate.collects(..., CollectionModuleId.X)`
- * or the holder helper `enrolledAndConsented(..., CollectionModuleId.X)` — MUST be in
+ * Every module that has a consent-gate call site — `CollectionGate.collects(..., AndroidCollectionSource.X)`
+ * or the holder helper `enrolledAndConsented(..., AndroidCollectionSource.X)` — MUST be in
  * [CollectionStateMachine.ACK_GATED_MODULES]. If it is not, `reconcile()` filters it out, so no
  * consent state is ever created, the gate can never open, and the module is silently inert:
  * invisible in the Data Sharing tab, no `NEEDS_DECISION` notification, and never collected even
@@ -22,7 +22,7 @@ class CollectionGateCallSiteInvariantTest {
 
     private companion object {
         private val CALL_SITE = Regex(
-            """(?:CollectionGate\.collects|enrolledAndConsented)\([^)]*CollectionModuleId\.([A-Z0-9_]+)""",
+            """(?:CollectionGate\.collects|enrolledAndConsented)\([^)]*AndroidCollectionSource\.([A-Z0-9_]+)""",
         )
 
         /** Modules scanned for and excluded because they gate on their own preference, not consent. */

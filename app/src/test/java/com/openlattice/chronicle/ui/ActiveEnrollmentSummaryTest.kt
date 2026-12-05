@@ -22,7 +22,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.ServerEnrollmentActivity
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
@@ -168,7 +168,7 @@ class ActiveEnrollmentSummaryTest {
 
     @Test @Config(sdk = [34])
     fun openingNotificationSettingsKeepsTheSwitchAtTheActualGrantUntilSettingsChangesIt() {
-        assumeTrue(DistributionModulePolicy.supports(CollectionModuleId.NOTIFICATION_ACTIVITY))
+        assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.NOTIFICATION_ACTIVITY))
         AuditStores.install(context, enrolled = true)
         shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationListenerAccessGranted(
             ComponentName(context.packageName, "com.openlattice.chronicle.services.notifications.NotificationListener"), true)
@@ -323,7 +323,7 @@ class ActiveEnrollmentSummaryTest {
         val server = requireNotNull(db.uploadServerDao().getConfiguredServer())
         onPersistenceWorker {
             val dao = db.collectionModuleStateDao()
-            dao.upsert(dao.get(CollectionModuleId.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
+            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
             EnrollmentSettings(context).setAwarenessNotificationsEnabled(true)
         }
         shadowOf(context as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -394,7 +394,7 @@ class ActiveEnrollmentSummaryTest {
 
     @Test
     fun unsupportedSavedModulesDoNotRequestAccessInAnApprovedRegistryDistribution() {
-        val states = CollectionModuleId.entries.map {
+        val states = AndroidCollectionSource.entries.map {
             notificationState(it, serverEnabled = true, decision = ParticipantDecision.ACCEPTED)
         }
         val environment = CollectionCapabilityResolver.snapshot(context).copy(
@@ -467,7 +467,7 @@ class ActiveEnrollmentSummaryTest {
                 moduleStates = listOf(
                     accepted,
                     notificationState(
-                        moduleId = CollectionModuleId.BATTERY_TELEMETRY,
+                        moduleId = AndroidCollectionSource.BATTERY,
                         serverEnabled = true,
                         decision = ParticipantDecision.DECLINED,
                     ).copy(requiredApplied = true),
@@ -480,7 +480,7 @@ class ActiveEnrollmentSummaryTest {
     @Test
     fun audioOnlyStudyCanRequestNotificationListenerAccess() {
         val audioOnly = notificationState(
-            moduleId = CollectionModuleId.AUDIO_CONTENT,
+            moduleId = AndroidCollectionSource.AUDIO_CONTENT,
             serverEnabled = true,
             decision = ParticipantDecision.ACCEPTED,
         )
@@ -499,7 +499,7 @@ class ActiveEnrollmentSummaryTest {
     }
 
     private fun notificationState(
-        moduleId: CollectionModuleId = CollectionModuleId.NOTIFICATION_ACTIVITY,
+        moduleId: AndroidCollectionSource = AndroidCollectionSource.NOTIFICATION_ACTIVITY,
         serverEnabled: Boolean,
         decision: ParticipantDecision,
     ): CollectionModuleState = CollectionModuleState(

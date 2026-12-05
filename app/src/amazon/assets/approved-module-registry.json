@@ -4,7 +4,7 @@
   "destinationPolicy": "module_declared_destinations_only",
   "modules": [
     {
-      "id": "usage_events",
+      "id": "android_usage_events",
       "fields": ["studyId", "participantId", "appPackageName", "applicationLabel", "eventType", "interactionType", "timestamp", "timezone", "user"],
       "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
@@ -13,7 +13,7 @@
       "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "in_app_activity_class",
+      "id": "android_usage_events_activity_class",
       "fields": ["activityClass"],
       "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
@@ -22,7 +22,7 @@
       "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "device_lifecycle",
+      "id": "android_device_lifecycle",
       "fields": ["studyId", "participantId", "appPackageName", "applicationLabel", "activityClass", "eventType", "interactionType", "timestamp", "timezone", "user"],
       "permissions": ["android.permission.RECEIVE_BOOT_COMPLETED"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
@@ -31,7 +31,7 @@
       "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "user_identification",
+      "id": "android_user_identification",
       "fields": ["user"],
       "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.RECEIVE_BOOT_COMPLETED"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
@@ -40,7 +40,7 @@
       "deletion": {"decline": "clear_user_identification_queue", "localToggleOff": "append_local_unassigned_transition_and_stop_future_unlock_prompts", "queuedUsageAfterLocalToggle": "preserve_pre_disable_usage_until_delivery_or_uninstall", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "upload_telemetry",
+      "id": "android_upload_diagnostics",
       "fields": ["usageQueueDepth", "sensorQueueDepth", "uploadStatsRowCount", "enabledServerCount", "disabledServerCount", "serversWithUsageError", "serversWithSensorError", "usagePartialFailureCount", "sensorPartialFailureCount", "periodicWork", "immediateWork", "destinationIssueDay", "destinationIssueModuleFamily", "destinationIssueCode", "destinationIssueCount", "destinationIssueFirstOccurredAt", "destinationIssueLastOccurredAt", "destinationHttpStatus", "destinationErrorType"],
       "permissions": [],
       "retention": {"local": "study_retention_or_explicit_erasure", "server": "study_retention_or_explicit_erasure"},
@@ -49,7 +49,7 @@
       "deletion": {"disable": "preserve_scoped_local_history_until_study_retention_or_explicit_erasure", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "battery_telemetry",
+      "id": "android_battery",
       "fields": ["id", "timestamp", "timezone", "levelPercent", "chargingState", "plugType", "temperatureDeciC", "voltageMillivolts", "health"],
       "permissions": [],
       "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},
@@ -58,7 +58,7 @@
       "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "connectivity_state",
+      "id": "android_connectivity",
       "fields": ["id", "connected", "eventType", "metered", "timestamp", "timezone", "transport", "validated"],
       "permissions": ["android.permission.ACCESS_NETWORK_STATE"],
       "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},
@@ -67,7 +67,7 @@
       "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
-      "id": "device_settings",
+      "id": "android_device_settings",
       "fields": ["id", "accessibilityEnabled", "alarmVolume", "alarmVolumeMax", "autoRotate", "batterySaver", "darkMode", "dndActive", "fontScale", "locationServicesEnabled", "mediaVolume", "mediaVolumeMax", "notificationVolume", "notificationVolumeMax", "ringVolume", "ringVolumeMax", "ringerMode", "screenBrightness", "screenBrightnessAuto", "storageFreeBytes", "storageTotalBytes", "thermalStatus", "timestamp", "timezone"],
       "permissions": [],
       "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},

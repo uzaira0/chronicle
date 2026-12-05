@@ -28,16 +28,16 @@ import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleId.BATTERY_TELEMETRY
-import com.openlattice.chronicle.collection.CollectionModuleId.DEVICE_LIFECYCLE
-import com.openlattice.chronicle.collection.CollectionModuleId.IN_APP_ACTIVITY_CLASS
-import com.openlattice.chronicle.collection.CollectionModuleId.SENSOR_AVAILABILITY
-import com.openlattice.chronicle.collection.CollectionModuleId.UPLOAD_TELEMETRY
-import com.openlattice.chronicle.collection.CollectionModuleId.USAGE_EVENTS
-import com.openlattice.chronicle.collection.CollectionModuleId.USER_IDENTIFICATION
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.DEVICE_LIFECYCLE
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_AVAILABILITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USER_IDENTIFICATION
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.ui.awaitDashboardUi
 import java.time.OffsetDateTime
@@ -72,18 +72,18 @@ class PilotConsentJourneyTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     /** The pilot study's modules. Upload telemetry and sensor availability are operational: no consent step. */
-    private val pilot = listOf(USAGE_EVENTS, IN_APP_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION,
-        UPLOAD_TELEMETRY, SENSOR_AVAILABILITY, BATTERY_TELEMETRY)
-    private val consentSteps = setOf(USAGE_EVENTS, IN_APP_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION, BATTERY_TELEMETRY)
-    private val acks = Collections.synchronizedList(mutableListOf<CollectionAcknowledgment>())
+    private val pilot = listOf(USAGE_EVENTS, USAGE_EVENTS_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION,
+        UPLOAD_DIAGNOSTICS, SENSOR_AVAILABILITY, BATTERY)
+    private val consentSteps = setOf(USAGE_EVENTS, USAGE_EVENTS_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION, BATTERY)
+    private val acks = Collections.synchronizedList(mutableListOf<AndroidCollectionAcknowledgment>())
     private var enrollCalls = 0
 
-    private fun preview(required: Set<CollectionModuleId>): EnrollmentPreviewResponse {
+    private fun preview(required: Set<AndroidCollectionSource>): EnrollmentPreviewResponse {
         val base = EnrollmentTestStores.enrollmentPreview(enabled = pilot.toSet(), issuedAt = OffsetDateTime.now())
-        val modules = CollectionModuleId.values().associateWith {
-            CollectionModuleSetting(enabled = it in pilot, required = it in required)
+        val modules = AndroidCollectionSource.values().associateWith {
+            AndroidSourceSetting(enabled = it in pilot, required = it in required)
         }
-        return base.copy(manifest = base.manifest.copy(collectionSettings = base.manifest.collectionSettings.copy(modules = modules)))
+        return base.copy(manifest = base.manifest.copy(collectionSettings = base.manifest.collectionSettings.copy(sources = modules)))
     }
 
     private fun <T> worker(action: () -> T): T {
@@ -99,7 +99,7 @@ class PilotConsentJourneyTest {
      * enrollment screen and the study API are still up (the enroll call follows the wizard asynchronously); returns
      * the database.
      */
-    private fun journey(required: Set<CollectionModuleId>, verify: (ChronicleDb) -> Unit = {},
+    private fun journey(required: Set<AndroidCollectionSource>, verify: (ChronicleDb) -> Unit = {},
                         orientation: (Enrollment, Intent) -> Unit): ChronicleDb {
         val db = EnrollmentTestStores.install(context, enrolled = false)
         worker { ResearchPersistenceGate.initialize(context) }
@@ -108,7 +108,7 @@ class PilotConsentJourneyTest {
             when (method) {
                 "getEnrollmentPreview" -> preview
                 "enroll" -> { enrollCalls++; EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String) }
-                "reportCollectionAck" -> { acks += args!![4] as CollectionAcknowledgment; OK() }
+                "reportCollectionAck" -> { acks += args!![4] as AndroidCollectionAcknowledgment; OK() }
                 else -> error("unexpected study API $method")
             }
         }).use {
@@ -146,7 +146,7 @@ class PilotConsentJourneyTest {
         controller.pause().stop().destroy()
     }
 
-    private fun shown(activity: CollectionOrientationActivity): CollectionModuleId {
+    private fun shown(activity: CollectionOrientationActivity): AndroidCollectionSource {
         val title = activity.findViewById<TextView>(R.id.orientationTitle).text.toString()
         return consentSteps.single { title.startsWith(CollectionConsentCopy.label(context, it)) }
     }
@@ -164,9 +164,9 @@ class PilotConsentJourneyTest {
 
     /** Walks the wizard: [decide] answers each shown module (true allow, false decline); returns the order shown. */
     private fun walk(controller: ActivityController<CollectionOrientationActivity>,
-                     decide: (CollectionModuleId) -> Boolean): List<CollectionModuleId> {
+                     decide: (AndroidCollectionSource) -> Boolean): List<AndroidCollectionSource> {
         val activity = controller.get()
-        val order = mutableListOf<CollectionModuleId>()
+        val order = mutableListOf<AndroidCollectionSource>()
         while (!activity.isFinishing) {
             val module = shown(activity)
             order += module
@@ -189,15 +189,15 @@ class PilotConsentJourneyTest {
         context.getString(R.string.enrollment_cancelled_nothing_collected) in enrollment.window.decorView.texts()
     }
 
-    private fun assertEnrolledWith(db: ChronicleDb, accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId>) {
+    private fun assertEnrolledWith(db: ChronicleDb, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>) {
         waitUntil {
             worker { db.uploadServerDao().getConfiguredServer()?.enrollmentSetupComplete == true }
         }
         assertEquals(1, enrollCalls)
         waitUntil { acks.isNotEmpty() }
         val ack = acks.first()
-        assertEquals("accepted partition", accepted, ack.acknowledgedModules.filterTo(mutableSetOf()) { it in consentSteps })
-        assertEquals("declined partition", declined, ack.declinedModules.filterTo(mutableSetOf()) { it in consentSteps })
+        assertEquals("accepted partition", accepted, ack.acknowledgedSources.filterTo(mutableSetOf()) { it in consentSteps })
+        assertEquals("declined partition", declined, ack.declinedSources.filterTo(mutableSetOf()) { it in consentSteps })
         for (module in consentSteps) {
             assertEquals("$module collects only when accepted", module in accepted, ResearchPersistenceGate.collectsNow(context, module))
         }
@@ -213,7 +213,7 @@ class PilotConsentJourneyTest {
     @Test fun usageRequiredStudyShowsEveryPilotStepRequiredFirstAndEachOptionalDeclineHolds() {
         for (declinedOne in consentSteps - USAGE_EVENTS) {
             acks.clear(); enrollCalls = 0
-            var order = emptyList<CollectionModuleId>()
+            var order = emptyList<AndroidCollectionSource>()
             val db = journey(setOf(USAGE_EVENTS),
                 verify = { assertEnrolledWith(it, consentSteps - declinedOne, setOf(declinedOne)) }) { enrollment, wizard ->
                 val controller = Robolectric.buildActivity(CollectionOrientationActivity::class.java, wizard).setup()
@@ -273,7 +273,7 @@ class PilotConsentJourneyTest {
             } finally { close(db) }
         }
         acks.clear(); enrollCalls = 0
-        var order = emptyList<CollectionModuleId>()
+        var order = emptyList<AndroidCollectionSource>()
         val db = journey(consentSteps, verify = { assertEnrolledWith(it, consentSteps, emptySet()) }) { enrollment, wizard ->
             val controller = Robolectric.buildActivity(CollectionOrientationActivity::class.java, wizard).setup()
             order = walk(controller) { true }
@@ -287,7 +287,7 @@ class PilotConsentJourneyTest {
 
     /** Back clears the previous decision; recreating the screen keeps the step and the decisions made so far. */
     @Test fun backAndRecreationKeepTheDecisionsConsistent() {
-        var order = emptyList<CollectionModuleId>()
+        var order = emptyList<AndroidCollectionSource>()
         val db = journey(setOf(USAGE_EVENTS), verify = { assertEnrolledWith(it, consentSteps, emptySet()) }) { enrollment, wizard ->
             var controller = Robolectric.buildActivity(CollectionOrientationActivity::class.java, wizard).setup()
             accept(controller.get())

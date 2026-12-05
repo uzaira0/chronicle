@@ -7,7 +7,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import com.almworks.sqlite4java.SQLite
 import java.util.concurrent.CompletableFuture
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -18,9 +17,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implements
-import org.robolectric.shadows.ShadowLegacyCursorWindow
-import org.robolectric.shadows.ShadowLegacySQLiteConnection
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
@@ -69,71 +65,6 @@ class ChronicleDbMigrationTest {
             }
             assertEquals(largeQueueRows, count(db, "upload_queue_evidence"))
         }
-    }
-
-    @Implements(className = "android.database.sqlite.SQLiteConnection", isInAndroidSdk = false)
-    class MemoryTrackedSQLiteConnection : ShadowLegacySQLiteConnection()
-
-    @Test @Config(shadows = [MemoryTrackedSQLiteConnection::class, ShadowLegacyCursorWindow::class])
-    fun aLargeVersion1RebuildBoundsItsInMemoryStatementJournal() {
-        migrations.createDatabase("version-1-memory", 1).use { db ->
-            // Keep one connection so the SQLCipher defaults below apply to the measured migration connection.
-            db.disableWriteAheadLogging()
-            db.query("SELECT sqlite_version()").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("the measured allocator must back this database", SQLite.getSQLiteVersion(), cursor.getString(0))
-            }
-            db.execSQL("PRAGMA cache_size=-2048")
-            db.execSQL("PRAGMA temp_store=MEMORY")
-            db.query("PRAGMA secure_delete=ON").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals(1, cursor.getInt(0))
-            }
-            db.query("PRAGMA journal_mode=WAL").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("wal", cursor.getString(0))
-            }
-            seedVersion1Queue(db, largeQueueRows, version1Payload)
-            val before = SQLite.getMemoryUsed()
-            assertTrue("the native SQLite memory counter is active", before > 0)
-            SQLite.getMemoryHighwater(true)
-            db.beginTransaction()
-            try {
-                db.query("PRAGMA temp_store").use { cursor ->
-                    assertTrue(cursor.moveToFirst())
-                    assertEquals("the migration connection must keep its statement journal in memory", 2, cursor.getInt(0))
-                }
-                ChronicleDb.ALL_MIGRATIONS.first().migrate(db)
-                val growth = SQLite.getMemoryHighwater(false) - before
-                println("migration-memory: before=$before, growth=$growth")
-                assertTrue("the rebuild must not retain a statement journal proportional to the old table ($growth bytes extra)",
-                    growth < 4 * 1024 * 1024)
-            } finally { db.endTransaction() }
-            // A process lost before the outer upgrade commits must still have the complete version-1 evidence.
-            assertEquals(largeQueueRows, count(db, "upload_queue_evidence"))
-            db.query("SELECT heldVersion FROM upload_queue_evidence LIMIT 1").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertTrue(!cursor.isNull(0))
-            }
-        }
-    }
-
-    private fun seedVersion1Queue(db: SupportSQLiteDatabase, rows: Int, payload: ByteArray) {
-        db.beginTransaction()
-        try {
-            db.compileStatement("INSERT INTO dataQueue (writeTimestamp,id,data) VALUES (?,?,?)").use { queue ->
-                db.compileStatement("INSERT INTO upload_queue_evidence (payloadType,rowId,settingsVersion,heldVersion) " +
-                    "VALUES ('USAGE',?,?,99)").use { evidence ->
-                    repeat(rows) { index ->
-                        queue.bindLong(1, index.toLong()); queue.bindLong(2, index.toLong()); queue.bindBlob(3, payload)
-                        queue.executeInsert()
-                        evidence.bindString(1, "$index:$index"); evidence.bindLong(2, (index % 17).toLong())
-                        evidence.executeInsert()
-                    }
-                }
-            }
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
     }
 
     /** Every exported version from the reset release on upgrades to the current schema and keeps queued rows. */
@@ -306,6 +237,25 @@ class ChronicleDbMigrationTest {
         }
     }
 
+    /**
+     * Version 8: the module ids builds through Android 95 stored become per-platform source ids, so the participant's
+     * decisions, queued acknowledgments and the accepted manifest carry over to the new contract. A dropped id
+     * (gaze_tracking) is removed; the manifest reads back as schema 2 with the android projection.
+     */
+    @Test fun version7ModuleIdsCarryOverAsSourceIds() {
+        val name = "source-ids"
+        migrations.createDatabase(name, 7).use { seedVersion7SourceIds(it) }
+        migrations.runMigrationsAndValidate(name, 8, true, *ChronicleDb.ALL_MIGRATIONS.toTypedArray()).use { db ->
+            db.query("SELECT moduleId, decision FROM collection_module_state ORDER BY moduleId").use {
+                val rows = generateSequence { if (it.moveToNext()) it.getString(0) to it.getString(1) else null }.toList()
+                assertEquals(listOf("android_battery" to "DECLINED", "android_sleep_segments" to "UNDECIDED",
+                    "android_usage_events" to "ACCEPTED"), rows)
+            }
+            assertServerCarriesSourceIds(db)
+            assertAcksCarrySourceIds(db)
+        }
+    }
+
     /** A database from a pre-reset release is never dropped: Room refuses it and the rows stay for recovery. */
     @Test fun aPreResetDatabaseIsRefusedAndPreserved() {
         val name = "pre-reset"
@@ -350,6 +300,91 @@ class ChronicleDbMigrationTest {
         assertTrue(ChronicleDb.VERSION >= PUBLISHED_IDENTITY.keys.max())
     }
 
+    /** A version-7 database with module decisions, a pending server enrollment and queued acknowledgments by module id. */
+    private fun seedVersion7SourceIds(db: SupportSQLiteDatabase) {
+        val oldAck = JSONObject()
+            .put("serverId", 1).put("studyId", STUDY).put("participantId", "p").put("sourceRandomDeviceId", "device")
+            .put("acceptedModuleIds", org.json.JSONArray(listOf("usage_events", "battery_telemetry", "upload_telemetry")))
+            .put("declinedModuleIds", org.json.JSONArray(listOf("in_app_activity_class")))
+            .put("unavailableModuleIds", org.json.JSONArray(listOf("sensor_gyroscope")))
+            .put("trigger", "ENROLLMENT").put("acknowledgedAt", "2026-12-01T10:00:00-03:00").put("settingsVersion", 4)
+            .put("disclosureVersion", "consent-1").put("manifestDigest", "a".repeat(64)).put("appVersion", "95")
+            .put("decisionSeq", 3)
+        for ((module, decision) in listOf("usage_events" to "ACCEPTED", "battery_telemetry" to "DECLINED",
+                "sleep" to "UNDECIDED", "gaze_tracking" to "UNDECIDED")) {
+            db.execSQL("INSERT INTO collection_module_state (moduleId, serverEnabled, decision, decidedAtEpochMillis, " +
+                "requiredApplied, appliedVersion) VALUES ('$module', 1, '$decision', 5, 1, 4)")
+        }
+        db.execSQL("INSERT INTO upload_servers (name, url, studyId, participantId, sourceRandomDeviceId, enabled, " +
+            "consecutiveFailures, sensorConsecutiveFailures, batteryConsecutiveFailures, usageUploadSuccessCount, " +
+            "usageUploadFailureCount, sensorUploadSuccessCount, sensorUploadFailureCount, batteryUploadSuccessCount, " +
+            "batteryUploadFailureCount, lastUploadedTimestamp, lastUploadedQueueId, createdAt, manifestDigest, " +
+            "disclosureVersion, studyDisclosureJson, pendingAcceptedModuleIds, pendingDeclinedModuleIds, " +
+            "pendingUnavailableModuleIds) VALUES ('s', 'https://research.example.org', '${STUDY}', 'p', 'device', 1, " +
+            "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'now', '${"a".repeat(64)}', 'consent-1', ?, ?, ?, ?)",
+            arrayOf(VERSION_1_MANIFEST, "upload_telemetry\nusage_events\ntime_use_diary", "in_app_activity_class",
+                "sensor_gyroscope"))
+        db.execSQL("INSERT INTO pending_collection_acks (sequence, stableKey, record) VALUES (1, 'old-key', ?)",
+            arrayOf(oldAck.toString()))
+        db.execSQL("INSERT INTO lifecycle_state (`key`, value, observedAt) VALUES ('enrollment_ack:e', ?, 1), " +
+            "('enrollment_ack:e:delivered', 'enrollment_ack:e', 2)", arrayOf(oldAck.toString()))
+    }
+
+    /** The pending decisions, the accepted manifest and its digest on the upload server, read with source ids. */
+    private fun assertServerCarriesSourceIds(db: SupportSQLiteDatabase) {
+        db.query("SELECT pendingAcceptedModuleIds, pendingDeclinedModuleIds, pendingUnavailableModuleIds, " +
+            "studyDisclosureJson, manifestDigest FROM upload_servers").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("android_upload_diagnostics\nandroid_usage_events", it.getString(0))
+            assertEquals("android_usage_events_activity_class", it.getString(1))
+            assertEquals("android_sensor_gyroscope", it.getString(2))
+            val manifest = requireNotNull(com.openlattice.chronicle.serialization.ChronicleJson.moshi
+                .adapter(com.openlattice.chronicle.api.MobileEnrollmentManifest::class.java).fromJson(it.getString(3)))
+            assertEquals(2, manifest.schemaVersion)
+            assertEquals(4, manifest.collectionSettings.settingsVersion)
+            val sources = manifest.collectionSettings.sources
+            assertEquals(setOf(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS,
+                com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY,
+                com.openlattice.chronicle.collection.AndroidCollectionSource.HEALTH_CONNECT), sources.keys)
+            val usage = sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS)
+            assertTrue(usage.enabled && usage.required)
+            assertEquals(2, usage.consentEpoch)
+            // A cadence on a source that does not accept one is dropped; the battery keeps its own.
+            assertEquals(null, usage.collectionCadence)
+            assertEquals(3600L, sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY)
+                .collectionCadence?.intervalSeconds)
+            assertEquals(setOf(com.openlattice.chronicle.collection.HealthConnectRecordType.STEPS),
+                sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.HEALTH_CONNECT)
+                    .healthConnectRecordTypes)
+            // The digest names what the participant reviewed and is kept.
+            assertEquals("a".repeat(64), it.getString(4))
+        }
+    }
+
+    /** The queued acknowledgment and the enrollment receipt, read with source ids. */
+    private fun assertAcksCarrySourceIds(db: SupportSQLiteDatabase) {
+        db.query("SELECT stableKey, record FROM pending_collection_acks").use {
+            assertTrue(it.moveToFirst())
+            val record = requireNotNull(com.openlattice.chronicle.serialization.JsonSerializer
+                .fromJson<com.openlattice.chronicle.collection.state.PendingCollectionAckRecord>(it.getString(1)))
+            assertEquals(listOf("android_battery", "android_upload_diagnostics", "android_usage_events"),
+                record.acceptedSourceIds)
+            assertEquals(listOf("android_usage_events_activity_class"), record.declinedSourceIds)
+            assertEquals(listOf("android_sensor_gyroscope"), record.unavailableSourceIds)
+            assertEquals(3L, record.decisionSeq)
+            assertEquals(record.stableKey(), it.getString(0))
+        }
+        db.query("SELECT `key`, value FROM lifecycle_state ORDER BY `key`").use {
+            assertTrue(it.moveToNext())
+            val receipt = requireNotNull(com.openlattice.chronicle.serialization.JsonSerializer
+                .fromJson<com.openlattice.chronicle.collection.state.PendingCollectionAckRecord>(it.getString(1)))
+            assertEquals(listOf("android_battery", "android_upload_diagnostics", "android_usage_events"),
+                receipt.acceptedSourceIds)
+            assertTrue(it.moveToNext())
+            assertEquals("enrollment_ack:e", it.getString(1))
+        }
+    }
+
     private fun refusal(name: String): LocalStoreRecoveryRequiredException {
         val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
         try {
@@ -380,6 +415,46 @@ class ChronicleDbMigrationTest {
             "pendingUnavailableModuleIds" to "sensor_gyroscope",
         )
 
+        const val STUDY = "00000000-0000-0000-0000-000000000001"
+
+        /** The accepted manifest as builds through Android 95 stored it: schema 1, module ids, settings version 2. */
+        val VERSION_1_MANIFEST: String = JSONObject(mapOf(
+            "schemaVersion" to 1,
+            "serverOrigin" to "https://research.example.org",
+            "studyId" to STUDY,
+            "participantId" to "p",
+            "studyTitle" to "Example Study",
+            "studyDescription" to "A study of daily routines.",
+            "participantPolicy" to JSONObject(mapOf("responsibleInstitution" to "Example Research Institute",
+                "serverOperator" to "Example Research Institute", "researchContact" to "study-team@example.org",
+                "purpose" to "Study daily routines.", "expectedDuration" to "Twelve weeks",
+                "procedures" to "Chronicle collects approved modules.",
+                "foreseeableRisks" to "Daily patterns may be sensitive.", "expectedBenefits" to "None promised.",
+                "dataUseAndSharing" to "Coded data.", "retentionAndDeletion" to "Seven years.",
+                "privacyPolicyUrl" to "https://research.example.org/privacy",
+                "withdrawalUrl" to "https://research.example.org/withdraw", "consentDocumentUrl" to JSONObject.NULL,
+                "version" to "consent-1", "effectiveAt" to "2026-08-17T00:00:00Z")),
+            "collectionSettings" to JSONObject(mapOf(
+                "modules" to JSONObject(mapOf(
+                    "usage_events" to JSONObject(mapOf("enabled" to true, "required" to true, "consentEpoch" to 2,
+                        "collectionCadence" to JSONObject(mapOf("intervalSeconds" to 900, "jitterSeconds" to 0)),
+                        "sensorPolicy" to JSONObject.NULL, "interactionPolicy" to JSONObject.NULL,
+                        "healthConnectRecordTypes" to org.json.JSONArray())),
+                    "battery_telemetry" to JSONObject(mapOf("enabled" to true, "required" to false,
+                        "collectionCadence" to JSONObject(mapOf("intervalSeconds" to 3600, "jitterSeconds" to 0)))),
+                    "health_connect" to JSONObject(mapOf("enabled" to false,
+                        "healthConnectRecordTypes" to org.json.JSONArray(listOf("steps")))),
+                    "gaze_tracking" to JSONObject(mapOf("enabled" to false)),
+                )),
+                "version" to 2,
+                "settingsVersion" to 4,
+            )),
+            "settingsVersion" to 4,
+            "issuedAt" to "2026-08-17T12:00:00Z",
+            "expiresAt" to "2026-08-17T12:10:00Z",
+            "withdrawalMode" to "ERASE",
+        )).toString()
+
         /** Room identity hash per database version a published build shipped; add one per new version. */
         val PUBLISHED_IDENTITY = mapOf(
             1 to "9849a9acec16ee94bc14c7aa7141a56f", // Play build 79
@@ -388,4 +463,23 @@ class ChronicleDbMigrationTest {
             6 to "fb9bf469f8c23186930adb556425f1c4", // Play build 90
         )
     }
+}
+
+/** Queued usage rows in the version-1 schema, each with its held-version evidence. */
+internal fun seedVersion1Queue(db: SupportSQLiteDatabase, rows: Int, payload: ByteArray) {
+    db.beginTransaction()
+    try {
+        db.compileStatement("INSERT INTO dataQueue (writeTimestamp,id,data) VALUES (?,?,?)").use { queue ->
+            db.compileStatement("INSERT INTO upload_queue_evidence (payloadType,rowId,settingsVersion,heldVersion) " +
+                "VALUES ('USAGE',?,?,99)").use { evidence ->
+                repeat(rows) { index ->
+                    queue.bindLong(1, index.toLong()); queue.bindLong(2, index.toLong()); queue.bindBlob(3, payload)
+                    queue.executeInsert()
+                    evidence.bindString(1, "$index:$index"); evidence.bindLong(2, (index % 17).toLong())
+                    evidence.executeInsert()
+                }
+            }
+        }
+        db.setTransactionSuccessful()
+    } finally { db.endTransaction() }
 }

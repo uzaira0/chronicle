@@ -7,7 +7,7 @@ import com.openlattice.chronicle.storage.UserQueueEntry
 private const val TAG = "UserIdentificationCollectionModule"
 
 /**
- * The user-identification data collection module (design §1A.2 `user_identification`).
+ * The user-identification data collection module (design §1A.2 `android_user_identification`).
  *
  * Wraps the current-user-queue behaviour **without changing any observed behaviour**:
  *
@@ -54,7 +54,7 @@ public class UserIdentificationCollectionModule(
     /** Room history is authoritative; update the preference only after its insert commits. */
     public fun setTargetUser(user: String): ModuleResult {
         if (!userIdentificationEnabled()) {
-            Log.i(TAG, "user_identification disabled; setTargetUser is a no-op")
+            Log.i(TAG, "android_user_identification disabled; setTargetUser is a no-op")
             return ModuleResult.Skipped("user identification disabled")
         }
         return try {

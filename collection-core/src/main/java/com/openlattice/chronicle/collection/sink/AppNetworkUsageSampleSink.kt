@@ -8,7 +8,7 @@ import com.openlattice.chronicle.storage.AppNetworkUsageSampleDao
 import com.openlattice.chronicle.storage.AppNetworkUsageSampleEntry
 
 /**
- * The sanctioned writer for `app_network_usage` buckets into the
+ * The sanctioned writer for `android_app_network_usage` buckets into the
  * `app_network_usage_samples` table — mirrors [BatterySampleSink]. Duplicate ids
  * de-duplicate via the DAO's `OnConflictStrategy.IGNORE`.
  */

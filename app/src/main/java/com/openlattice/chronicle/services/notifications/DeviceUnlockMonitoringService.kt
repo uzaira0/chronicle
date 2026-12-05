@@ -21,7 +21,7 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.participationRetainsServices
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.StorageAdmission
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
 import com.openlattice.chronicle.collection.core.ModuleResult
@@ -290,13 +290,13 @@ internal fun identifyDeviceUserState(context: Context): IdentifyDeviceUser {
 private fun userIdentificationAllowed(context: Context, enrolled: (Context) -> Boolean): Boolean =
     identifyDeviceUserState(context) == IdentifyDeviceUser.ON &&
         enrolled(context.applicationContext) &&
-        moduleCollects(context, CollectionModuleId.USER_IDENTIFICATION)
+        moduleCollects(context, AndroidCollectionSource.USER_IDENTIFICATION)
 
 /**
  * The durable decision alone (accepted, study-enabled, no required decline): the monitor outlives a full disk,
  * which only refuses the writes behind it.
  */
-private fun moduleCollects(context: Context, module: CollectionModuleId): Boolean =
+private fun moduleCollects(context: Context, module: AndroidCollectionSource): Boolean =
     runCatching { CollectionLoopStore.of(context).collects(module) }.getOrDefault(false)
 
 // No persistence lease: reconcile also runs inside ResearchPersistenceGate.stop.

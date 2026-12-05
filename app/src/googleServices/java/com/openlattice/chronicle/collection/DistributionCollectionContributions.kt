@@ -26,50 +26,50 @@ import com.openlattice.chronicle.storage.sleepSampleDao
 /** Research and open operational contributions; the Amazon build has its own. */
 internal object DistributionCollectionContributions {
     /** Consent copy for the restricted modules; their wording lives in `googleServices/res/values/consent_copy.xml`. */
-    val consentResources: Map<CollectionModuleId, CollectionConsentCopy.Resources> = mapOf(
-        CollectionModuleId.APP_NETWORK_USAGE to CollectionConsentCopy.Resources(
+    val consentResources: Map<AndroidCollectionSource, CollectionConsentCopy.Resources> = mapOf(
+        AndroidCollectionSource.APP_NETWORK_USAGE to CollectionConsentCopy.Resources(
             R.string.consent_app_network_usage_label,
             R.string.consent_app_network_usage_privacy_class,
             R.array.consent_app_network_usage_collects,
             R.array.consent_app_network_usage_not_collects,
         ),
-        CollectionModuleId.INTERACTION_EVENTS to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.ACCESSIBILITY_INTERACTION to CollectionConsentCopy.Resources(
             R.string.consent_interaction_events_label,
             R.string.consent_interaction_events_privacy_class,
             R.array.consent_interaction_events_collects,
             R.array.consent_interaction_events_not_collects,
         ),
-        CollectionModuleId.AUDIO_ACTIVITY to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.AUDIO_ACTIVITY to CollectionConsentCopy.Resources(
             R.string.consent_audio_activity_label,
             R.string.consent_audio_activity_privacy_class,
             R.array.consent_audio_activity_collects,
             R.array.consent_audio_activity_not_collects,
         ),
-        CollectionModuleId.AUDIO_CONTENT to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.AUDIO_CONTENT to CollectionConsentCopy.Resources(
             R.string.consent_audio_content_label,
             R.string.consent_audio_content_privacy_class,
             R.array.consent_audio_content_collects,
             R.array.consent_audio_content_not_collects,
         ),
-        CollectionModuleId.NOTIFICATION_ACTIVITY to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.NOTIFICATION_ACTIVITY to CollectionConsentCopy.Resources(
             R.string.consent_notification_activity_label,
             R.string.consent_notification_activity_privacy_class,
             R.array.consent_notification_activity_collects,
             R.array.consent_notification_activity_not_collects,
         ),
-        CollectionModuleId.SLEEP to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.SLEEP_SEGMENTS to CollectionConsentCopy.Resources(
             R.string.consent_sleep_label,
             R.string.consent_sleep_privacy_class,
             R.array.consent_sleep_collects,
             R.array.consent_sleep_not_collects,
         ),
-        CollectionModuleId.ACTIVITY_RECOGNITION to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.ACTIVITY_RECOGNITION to CollectionConsentCopy.Resources(
             R.string.consent_activity_recognition_label,
             R.string.consent_activity_recognition_privacy_class,
             R.array.consent_activity_recognition_collects,
             R.array.consent_activity_recognition_not_collects,
         ),
-        CollectionModuleId.HEALTH_CONNECT to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.HEALTH_CONNECT to CollectionConsentCopy.Resources(
             R.string.consent_health_connect_label,
             R.string.consent_health_connect_privacy_class,
             R.array.consent_health_connect_collects,
@@ -94,7 +94,7 @@ internal object DistributionCollectionContributions {
         AndroidSensorType.screenOrientation to
             (R.string.consent_sensor_screen_orientation_label to R.array.consent_sensor_screen_orientation_collects),
     ).entries.associate { (sensor, copy) ->
-        SensorCollectionModules.moduleFor(sensor) to CollectionConsentCopy.Resources(
+        AndroidCollectionSource.forSensor(sensor) to CollectionConsentCopy.Resources(
             copy.first,
             R.string.consent_sensor_privacy_class,
             copy.second,
@@ -107,7 +107,7 @@ internal object DistributionCollectionContributions {
         schedule: ExpansionPullSchedule?,
         nowMs: Long,
     ): Boolean {
-        val network = pullExpansionModule(CollectionModuleId.APP_NETWORK_USAGE, schedule, nowMs) {
+        val network = pullExpansionModule(AndroidCollectionSource.APP_NETWORK_USAGE, schedule, nowMs) {
             AppNetworkUsageModuleHolder.get(context).sample()
         }
         val activityHealth = ActivityHealthCollectors.collect(context, schedule, nowMs)

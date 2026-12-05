@@ -5,8 +5,8 @@ import android.app.Notification
 import android.content.Context
 import android.hardware.SensorManager
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.sensors.HardwareSensorService
@@ -30,7 +30,7 @@ class ForegroundStartAuditTest {
     }
     @Test fun rejectedForegroundCreationStopsWithoutStartingCollectorsAndRecordsEvidence() {
         val context=ApplicationProvider.getApplicationContext<Context>()
-        AuditStores.install(context,true,mapOf(CollectionModuleId.SENSOR_ACCELEROMETER to CollectionModuleSetting(true)))
+        AuditStores.install(context,true,mapOf(AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(true)))
         onPersistenceWorker{ResearchPersistenceGate.resetAfterLocalStoreRecovery();ResearchPersistenceGate.initialize(context)}
         val controller=Robolectric.buildService(HardwareSensorService::class.java)
         controller.create();val service=controller.get()

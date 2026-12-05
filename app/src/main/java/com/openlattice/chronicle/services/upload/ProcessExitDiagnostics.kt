@@ -10,7 +10,7 @@ import java.time.ZoneOffset
 import java.util.UUID
 import android.content.SharedPreferences
 import android.os.Process
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import java.time.OffsetDateTime
 
@@ -93,7 +93,7 @@ fun recordRecentProcessExits(context: Context) {
         val gate = ResearchPersistenceGate
         val owner = gate.captureOwner(context) ?: return
         gate.runIfExpectedOwner(context, owner) {
-        val scope = gate.observationScope(context, CollectionModuleId.UPLOAD_TELEMETRY)
+        val scope = gate.observationScope(context, AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
             ?: return@runIfExpectedOwner false
         val floor = maxOf(scope.floorMillis, owner.enrollmentIssuedAtEpochMillis ?: 0, OffsetDateTime.parse(owner.createdAt).toInstant(
             ).toEpochMilli())

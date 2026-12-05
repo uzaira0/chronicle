@@ -8,7 +8,7 @@ import com.openlattice.chronicle.storage.ConnectivityStateSampleDao
 import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
 
 /**
- * The sanctioned writer for `connectivity_state` samples into the
+ * The sanctioned writer for `android_connectivity` samples into the
  * `connectivity_state_samples` table — mirrors [BatterySampleSink]. Duplicate ids
  * de-duplicate via the DAO's `OnConflictStrategy.IGNORE`.
  */

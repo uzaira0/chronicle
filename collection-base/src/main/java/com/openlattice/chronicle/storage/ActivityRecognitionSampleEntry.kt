@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Buffered `activity_recognition` sample (Play Services Activity Recognition / Transition),
+ * Buffered `android_activity_recognition` sample (Play Services Activity Recognition / Transition),
  * one row per AndroidActivityRecognitionEvent before upload. BEHAVIORAL_METADATA-class,
  * content-free: an activity label + confidence.
  */

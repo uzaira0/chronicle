@@ -1,7 +1,7 @@
 package com.openlattice.chronicle.collection.lifecycle
 
 import android.content.Context
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.sink.LifecycleEventSink
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -58,13 +58,13 @@ public object DeviceLifecycleModuleHolder {
         return DeviceLifecycleCollectionModule(
             sink = LifecycleEventSink(
                 db.queueEntryData(),
-                persistenceGuard = ResearchPersistenceGate.guard(appContext, CollectionModuleId.DEVICE_LIFECYCLE),
+                persistenceGuard = ResearchPersistenceGate.guard(appContext, AndroidCollectionSource.DEVICE_LIFECYCLE),
                 writeEntries = { persistLifecycleEntries(db, it) },
             ),
             dedupeStore = RoomLifecycleDedupeStore(db),
             enrolled = {
                 EnrollmentSettings(appContext).getParticipationStatus() == ParticipationStatus.ENROLLED &&
-                    CollectionGate.collects(appContext, CollectionModuleId.DEVICE_LIFECYCLE)
+                    CollectionGate.collects(appContext, AndroidCollectionSource.DEVICE_LIFECYCLE)
             },
             serializeQueueEntry = { data -> JsonSerializer.serializeQueueEntry(data) },
             nextWriteTimestamp = { wallClockMillis -> db.nextQueueWriteTimestamp(wallClockMillis) },

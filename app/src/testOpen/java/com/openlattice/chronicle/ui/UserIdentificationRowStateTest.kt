@@ -10,7 +10,7 @@ import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
@@ -50,7 +50,7 @@ class UserIdentificationRowStateTest {
         Utils.createNotificationChannel(app)
         onPersistenceWorker { EncryptedPrefsHelper.getEncryptedPrefs(app).edit().putBoolean(IDENTIFY_USER, identify).commit() }
         if (!notifications) shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        val label = CollectionConsentCopy.label(app, CollectionModuleId.USER_IDENTIFICATION)
+        val label = CollectionConsentCopy.label(app, AndroidCollectionSource.USER_IDENTIFICATION)
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val host = controller.get()

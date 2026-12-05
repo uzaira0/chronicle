@@ -16,8 +16,8 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.base.OK
-import com.openlattice.chronicle.collection.CollectionAcknowledgment
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
@@ -46,15 +46,15 @@ import org.robolectric.shadows.ShadowLog
 
 class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
     @Test fun offlineAcceptIsDeliveredBeforeNewerDeclineAndCannotReturnAfterward() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         val expected = owner.copy(disclosureVersion = "reviewed-v1", manifestDigest = "a".repeat(64))
         db.uploadServerDao().update(expected)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         consent(module, ParticipantDecision.DECLINED)
-        val delivered = mutableListOf<CollectionAcknowledgment>()
+        val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
         var online = false
         withStudyApi(onCall = { args ->
-            if (online) delivered += args[4] as CollectionAcknowledgment
+            if (online) delivered += args[4] as AndroidCollectionAcknowledgment
         }) { method ->
             check(method == "reportCollectionAck")
             if (!online) throw IOException("offline")
@@ -64,8 +64,8 @@ class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
             assertEquals(1, CollectionAckRetryQueue.of(context).load().size)
             online = true
             assertTrue(onPersistenceWorker { coordinator.applyDecisions(emptySet(), setOf(module), ConsentTrigger.PARTICIPANT_TOGGLE) })
-            assertEquals(listOf(setOf(module), emptySet<CollectionModuleId>()), delivered.map { it.acknowledgedModules })
-            assertEquals(setOf(module), delivered.last().declinedModules)
+            assertEquals(listOf(setOf(module), emptySet<AndroidCollectionSource>()), delivered.map { it.acknowledgedSources })
+            assertEquals(setOf(module), delivered.last().declinedSources)
             assertTrue(CollectionAckRetryQueue.of(context).load().isEmpty())
             assertFalse(CollectionLoopStore.of(context).collects(module))
         }
@@ -100,7 +100,7 @@ class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
             assertEquals(ListenableWorker.Result.success(), onPersistenceWorker { monitor.doWork() })
             assertEquals(ParticipationStatus.NOT_ENROLLED, EnrollmentSettings(context).getParticipationStatus())
             assertFalse("NOT_ENROLLED stops collection", ResearchPersistenceGate.isActiveEnrollment(context))
-            assertFalse(ResearchPersistenceGate.captureObservation(context, CollectionModuleId.USAGE_EVENTS)
+            assertFalse(ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
                 .persist { db.queueEntryData().insertEntry(row()) })
             assertEquals("Mark not enrolled clears what is queued", 0, db.queueEntryData().getSize())
             assertEquals(expected, db.uploadServerDao().getConfiguredServer())
@@ -109,7 +109,7 @@ class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
 
     /** A decision commits with its acknowledgment: when the acknowledgment cannot be recorded, the decision is not applied. */
     @Test fun aDecisionIsNotAppliedUnlessItsAcknowledgmentIsRecorded() {
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         consent(module, ParticipantDecision.DECLINED)
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_ack BEFORE INSERT ON pending_collection_acks " +
             "BEGIN SELECT RAISE(ABORT, 'acknowledgment store down'); END")

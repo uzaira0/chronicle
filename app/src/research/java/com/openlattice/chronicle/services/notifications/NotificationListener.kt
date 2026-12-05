@@ -4,7 +4,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.NotificationEventType
 import com.openlattice.chronicle.collection.audio.AudioCaptureController
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -39,7 +39,7 @@ class NotificationListener : NotificationListenerService(), ResearchErasureFence
     private var ioExecutor = Executors.newSingleThreadExecutor()
 
     init {
-        ResearchErasureFence.registerObserver(this, setOf(CollectionModuleId.NOTIFICATION_ACTIVITY))
+        ResearchErasureFence.registerObserver(this, setOf(AndroidCollectionSource.NOTIFICATION_ACTIVITY))
     }
 
     override fun onListenerConnected() {
@@ -66,11 +66,11 @@ class NotificationListener : NotificationListenerService(), ResearchErasureFence
     }
 
     /**
-     * Content-free `notification_activity` capture: package + Android category + flags only — never
+     * Content-free `android_notification_activity` capture: package + Android category + flags only — never
      * the notification's title, text, or any free-form payload. Gated; persists off the main thread.
      */
     private fun recordNotificationActivity(sbn: StatusBarNotification, eventType: NotificationEventType) {
-        val origin = ResearchPersistenceGate.captureObservation(applicationContext, CollectionModuleId.NOTIFICATION_ACTIVITY)
+        val origin = ResearchPersistenceGate.captureObservation(applicationContext, AndroidCollectionSource.NOTIFICATION_ACTIVITY)
         if (!origin.isCurrent()) return
         val expectedOwner = ResearchPersistenceGate.captureOwner(applicationContext)
         val observedAt = OffsetDateTime.now(ZoneOffset.UTC).toString()
@@ -99,7 +99,7 @@ class NotificationListener : NotificationListenerService(), ResearchErasureFence
                     ResearchPersistenceGate.persistIfCollecting(
                         applicationContext,
                         ResearchWriteRequest(
-                            moduleId = CollectionModuleId.NOTIFICATION_ACTIVITY,
+                            moduleId = AndroidCollectionSource.NOTIFICATION_ACTIVITY,
                             expectedOwner = expectedOwner,
                             onRefused = { count ->
                                 LocalUploadDiagnosticsStore.of(applicationContext).recordOperational(

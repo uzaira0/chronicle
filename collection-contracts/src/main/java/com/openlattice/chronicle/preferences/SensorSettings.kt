@@ -19,7 +19,7 @@ private const val KEY_LAST_SENSOR_UPLOAD = SENSOR_PREFS_PREFIX + "last_upload"
  * collects and, **per sensor**, its sampling rate + duty cycle.
  *
  * Consent is no longer expressed here — each sensor is its own consent-gated
- * [com.openlattice.chronicle.collection.CollectionModuleId], decided through the state
+ * [com.openlattice.chronicle.collection.AndroidCollectionSource], decided through the state
  * machine and read at collection time via `CollectionGate`. This class only answers "what
  * does the study want collected, and at what rate/duty" for the runtime; the per-sensor
  * gate decides what actually collects.

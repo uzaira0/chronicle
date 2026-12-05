@@ -162,7 +162,7 @@ fun scheduleChronicleSyncWork(context: Context) {
     scheduleBatteryUploadWork(context)
     // Restricted research upload queues are absent from the public Play/Amazon source graph.
     scheduleRestrictedUploadWork(context)
-    // Public device telemetry (connectivity_state and device_settings) plus non-Play research
+    // Public device telemetry (android_connectivity and android_device_settings) plus non-Play research
     // contributions — their own collection + upload workers, idempotent.
     scheduleExpansionCollectionWork(context)
     scheduleExpansionUploadWork(context)

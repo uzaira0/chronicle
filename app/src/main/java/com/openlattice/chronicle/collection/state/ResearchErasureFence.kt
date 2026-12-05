@@ -9,18 +9,30 @@ import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.time.ServerClock
+import com.openlattice.chronicle.time.UsageClockFrameTracker
+import com.openlattice.chronicle.collection.usage.UsageClockFrame
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.serialization.JsonSerializer
 
-/** Durable epochs and replay intent. Mutations belong to ResearchPersistenceGate.stop. */
-class ResearchErasureFence(private val context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("research_erasure_fence", Context.MODE_PRIVATE)
+/**
+ * Durable epochs and replay intent. Mutations belong to ResearchPersistenceGate.stop.
+ *
+ * The phone-timed stops (the required-decline halt, each module's stopped intervals) are compared with UsageStats
+ * times, which Android moves by every wall-clock step. Each keeps the [UsageClockFrameTracker] reading of when it was
+ * recorded and moves by the steps since, so it keeps covering the same history.
+ */
+class ResearchErasureFence(
+    private val context: Context,
+    private val clockFrame: UsageClockFrameTracker = UsageClockFrameTracker.of(context),
+) {
+    private val prefs = context.applicationContext.also(LocalSourceIdMigration::ensure)
+        .getSharedPreferences(LocalSourceIdMigration.ERASURE_FENCE_PREFS, Context.MODE_PRIVATE)
 
-    fun generation(module: CollectionModuleId): Long = prefs.getLong("generation:${module.id}", 0)
+    fun generation(module: AndroidCollectionSource): Long = prefs.getLong("generation:${module.id}", 0)
     fun settingsGeneration(): Long = prefs.getLong("settings_generation", 0)
 
     /**
@@ -28,13 +40,13 @@ class ResearchErasureFence(private val context: Context) {
      * consent instant on the server's clock ([accepted]), converted on every read so a later manual clock change moves
      * it with the phone; until the server's clock places that instant, the phone's own time at the acceptance.
      */
-    fun floor(module: CollectionModuleId): Long {
+    fun floor(module: AndroidCollectionSource): Long {
         val consent = prefs.getLong(CONSENT_SERVER + module.id, Long.MIN_VALUE)
         return if (consent == Long.MIN_VALUE) prefs.getLong("floor:${module.id}", 0)
         else ServerClock.of(context).toPhone(Instant.ofEpochMilli(consent))
     }
-    fun pending(): Set<CollectionModuleId> = prefs.getStringSet("pending", emptySet()).orEmpty()
-        .mapNotNull(CollectionModuleId::fromIdOrNull).toSet()
+    fun pending(): Set<AndroidCollectionSource> = prefs.getStringSet("pending", emptySet()).orEmpty()
+        .mapNotNull(AndroidCollectionSource::fromIdOrNull).toSet()
 
     fun hasPendingErasures(): Boolean = pending().isNotEmpty() || prefs.contains("pending_recovery_scope")
 
@@ -63,14 +75,14 @@ class ResearchErasureFence(private val context: Context) {
     }
 
     /** Commit before changing decisions: interruption can close admission, never lose erasure. */
-    fun erase(modules: Set<CollectionModuleId>, durableIntent: Boolean = true, now: Long = System.currentTimeMillis(),
+    fun erase(modules: Set<AndroidCollectionSource>, durableIntent: Boolean = true, now: Long = System.currentTimeMillis(),
               states: Collection<CollectionModuleState> = emptyList(), ownerKey: String? = null, installedEnrollment: String? = null,
               hardStopGeneration: Long = UNSEEN_HARD_STOP) {
         val editor = prefs.edit().putLong("settings_generation", settingsGeneration() + 1)
         if (installedEnrollment != null) {
             editor.putString("installed_enrollment", installedEnrollment)
-                .remove(SUSPENDED_AT).remove(SUSPENDED_ELAPSED).remove(SUSPENSIONS).remove(COLLECTING).remove(CAPTURE_WINDOWS)
-                .remove(CAPTURE_WINDOWS_EPOCH)
+                .remove(SUSPENDED_AT).remove(SUSPENDED_AT + STOP_FRAME).remove(SUSPENDED_ELAPSED).remove(SUSPENSIONS)
+                .remove(COLLECTING).remove(CAPTURE_WINDOWS).remove(CAPTURE_WINDOWS_EPOCH)
                 .remove(HARD_STOP_AT).putLong(HARD_STOP_SEEN, hardStopGeneration)
                 .remove(ENROLLMENT_STOP_OWNER).remove(ENROLLMENT_STOP_GENERATION)
             prefs.all.keys.filter { key -> listOf(STOPPED_AT, STOPPED_ELAPSED, STOPS).any(key::startsWith) }
@@ -99,14 +111,18 @@ class ResearchErasureFence(private val context: Context) {
                                 elapsed: Long = SystemClock.elapsedRealtime()) {
         if (halted == prefs.contains(SUSPENDED_AT)) return
         val editor = prefs.edit()
-        if (halted) editor.openStop(SUSPENDED_AT, SUSPENDED_ELAPSED, now, elapsed)
-        else editor.closeStop(prefs, SUSPENDED_AT, SUSPENDED_ELAPSED, SUSPENSIONS, now, elapsed)
+        val frame = clockFrame.observe()
+        if (halted) editor.openStop(SUSPENDED_AT, SUSPENDED_ELAPSED, now, elapsed, frame)
+        else editor.closeStop(prefs, SUSPENDED_AT, SUSPENDED_ELAPSED, SUSPENSIONS, now, elapsed, frame)
         checkLocalStoreWrite(editor.commit())
     }
 
     val suspendedIntervals: List<LongRange>
-        get() = closedIntervals(SUSPENSIONS) + captureWindows() +
-            if (prefs.contains(SUSPENDED_AT)) listOf(prefs.getLong(SUSPENDED_AT, 0)..Long.MAX_VALUE) else emptyList()
+        get() {
+            val frame = clockFrame.observe()
+            return prefs.closedIntervals(SUSPENSIONS, frame) + captureWindows() +
+                if (prefs.contains(SUSPENDED_AT)) listOf(prefs.openedAt(SUSPENDED_AT, frame)..Long.MAX_VALUE) else emptyList()
+        }
 
     /**
      * The server's closed capture windows as its status poll published them, kept on the server's clock and
@@ -172,11 +188,6 @@ class ResearchErasureFence(private val context: Context) {
     internal val canReportPreviouslyHeldCaptures: Boolean
         get() = !prefs.contains(HARD_STOP_AT) && !prefs.contains(SUSPENDED_AT) && !prefs.contains(SUSPENSIONS)
 
-    private fun closedIntervals(key: String): List<LongRange> = prefs.getStringSet(key, emptySet()).orEmpty().map {
-        val (start, end) = it.split(':').map(String::toLong)
-        start until end
-    }
-
     /**
      * Records when each consent-gated module stops and resumes collecting (study disable, participant
      * hold), the per-module counterpart of [reconcileHaltSuspension]. Sources that read history
@@ -184,23 +195,25 @@ class ResearchErasureFence(private val context: Context) {
      * of the decision at read time. Before a module first collects nothing is recorded: its floor, the
      * acceptance, already excludes everything earlier.
      */
-    fun reconcileModuleCollection(collecting: Set<CollectionModuleId>, now: Long = System.currentTimeMillis(),
+    fun reconcileModuleCollection(collecting: Set<AndroidCollectionSource>, now: Long = System.currentTimeMillis(),
                                   elapsed: Long = SystemClock.elapsedRealtime()) {
         val ids = collecting.filter { it in CollectionStateMachine.ACK_GATED_MODULES }.map { it.id }.toSet()
         val was = prefs.getStringSet(COLLECTING, emptySet()).orEmpty()
         if (ids == was) return
         val editor = prefs.edit().putStringSet(COLLECTING, ids)
-        (was - ids).forEach { editor.openStop(STOPPED_AT + it, STOPPED_ELAPSED + it, now, elapsed) }
-        (ids - was).forEach { editor.closeStop(prefs, STOPPED_AT + it, STOPPED_ELAPSED + it, STOPS + it, now, elapsed) }
+        val frame = clockFrame.observe()
+        (was - ids).forEach { editor.openStop(STOPPED_AT + it, STOPPED_ELAPSED + it, now, elapsed, frame) }
+        (ids - was).forEach { editor.closeStop(prefs, STOPPED_AT + it, STOPPED_ELAPSED + it, STOPS + it, now, elapsed, frame) }
         checkLocalStoreWrite(editor.commit()) { "Unable to commit module collection intervals" }
     }
 
     /** [suspendedIntervals] plus [module]'s own stopped intervals; a consent-gated module not collecting now is open-ended. */
-    fun suspendedIntervals(module: CollectionModuleId): List<LongRange> {
+    fun suspendedIntervals(module: AndroidCollectionSource): List<LongRange> {
         if (module !in CollectionStateMachine.ACK_GATED_MODULES) return suspendedIntervals
-        val stops = closedIntervals(STOPS + module.id)
+        val frame = clockFrame.observe()
+        val stops = prefs.closedIntervals(STOPS + module.id, frame)
         val open = if (module.id in prefs.getStringSet(COLLECTING, emptySet()).orEmpty()) emptyList()
-            else listOf(prefs.getLong(STOPPED_AT + module.id, Long.MIN_VALUE)..Long.MAX_VALUE)
+            else listOf(prefs.openedAt(STOPPED_AT + module.id, frame)..Long.MAX_VALUE)
         return suspendedIntervals + stops + open
     }
 
@@ -211,7 +224,7 @@ class ResearchErasureFence(private val context: Context) {
      * one and otherwise placed by [resolveConsentBoundaries] once the status poll measures it; [now] is the phone's own
      * time, the boundary until then.
      */
-    fun accepted(modules: Set<CollectionModuleId>, now: Long = System.currentTimeMillis(),
+    fun accepted(modules: Set<AndroidCollectionSource>, now: Long = System.currentTimeMillis(),
                  elapsed: Long = SystemClock.elapsedRealtime()) {
         val clock = ServerClock.of(context)
         val boot = clock.bootCount()
@@ -236,7 +249,7 @@ class ResearchErasureFence(private val context: Context) {
         if (!clock.measured()) return
         val editor = prefs.edit()
         var resolved = false
-        CollectionModuleId.values().filter { prefs.contains(CONSENT_ELAPSED + it.id) && !prefs.contains(CONSENT_SERVER + it.id) }
+        AndroidCollectionSource.values().filter { prefs.contains(CONSENT_ELAPSED + it.id) && !prefs.contains(CONSENT_SERVER + it.id) }
             .forEach { module ->
                 val phone = prefs.getLong("floor:${module.id}", 0)
                 val server = clock.serverUpperBoundAt(prefs.getLong(CONSENT_ELAPSED + module.id, -1),
@@ -256,7 +269,7 @@ class ResearchErasureFence(private val context: Context) {
         // Finish the previous owner's obligations before rotating epochs or installing identity.
         CollectionLoopCoordinator(context).replayPendingErasures()
         check(!hasPendingErasures()) { "Previous enrollment erasure must be retried before installation" }
-        val modules = CollectionModuleId.values().toSet()
+        val modules = AndroidCollectionSource.values().toSet()
         val firstEnrollment = modules.all { generation(it) == 0L }
         val baseline = if (owner.reservationNonce != null && prefs.getString(ENROLLMENT_STOP_OWNER, null) == owner.reservationNonce)
             prefs.getLong(ENROLLMENT_STOP_GENERATION, UNSEEN_HARD_STOP) else UNSEEN_HARD_STOP
@@ -271,12 +284,12 @@ class ResearchErasureFence(private val context: Context) {
             .putLong(ENROLLMENT_STOP_GENERATION, generation ?: UNSEEN_HARD_STOP).commit())
     }
 
-    fun pendingOwner(module: CollectionModuleId): String? = prefs.getString("pending_owner:${module.id}", null)
+    fun pendingOwner(module: AndroidCollectionSource): String? = prefs.getString("pending_owner:${module.id}", null)
 
-    fun pendingState(module: CollectionModuleId): CollectionModuleState? =
+    fun pendingState(module: AndroidCollectionSource): CollectionModuleState? =
         prefs.getString("pending_state:${module.id}", null)?.let { JsonSerializer.fromJson<CollectionModuleState>(it) }
 
-    fun completed(module: CollectionModuleId) {
+    fun completed(module: AndroidCollectionSource) {
         val editor = prefs.edit().remove("pending_state:${module.id}").remove("pending_owner:${module.id}")
             .putStringSet("pending", (pending() - module).map { it.id }.toSet())
         checkLocalStoreWrite(editor.commit())
@@ -303,8 +316,8 @@ class ResearchErasureFence(private val context: Context) {
         private const val CONSENT_ELAPSED = "consent_elapsed:"
         private const val CONSENT_BOOT = "consent_boot:"
         interface Observer { fun eraseResearchObservations() }
-        private val observers = WeakHashMap<Observer, Set<CollectionModuleId>>()
-        fun registerObserver(observer: Observer, modules: Set<CollectionModuleId>) {
+        private val observers = WeakHashMap<Observer, Set<AndroidCollectionSource>>()
+        fun registerObserver(observer: Observer, modules: Set<AndroidCollectionSource>) {
             synchronized(observers) { observers[observer] = modules }
         }
         fun unregisterObserver(observer: Observer) { synchronized(observers) { observers.remove(observer) } }
@@ -315,17 +328,21 @@ class ResearchErasureFence(private val context: Context) {
     }
 }
 
-private fun SharedPreferences.Editor.openStop(atKey: String, elapsedKey: String, now: Long, elapsed: Long) =
-    putLong(atKey, now).putLong(elapsedKey, elapsed)
+// Suffix of an open stop's key: the clock frame it began in (UsageClockFrameTracker).
+internal const val STOP_FRAME = ":frame"
+
+private fun SharedPreferences.Editor.openStop(atKey: String, elapsedKey: String, now: Long, elapsed: Long,
+                                              frame: UsageClockFrame) =
+    putLong(atKey, now).putLong(elapsedKey, elapsed).putString(atKey + STOP_FRAME, "${frame.epoch}:${frame.shift}")
 
 /**
  * Closes the stop [openStop] began and appends it to [intervalsKey], reading both from [stops]. The elapsed clock bounds the
  * stop in both wall-clock frames, so a clock set back (or forward) during it still excludes what was captured inside it.
  */
 private fun SharedPreferences.Editor.closeStop(stops: SharedPreferences, atKey: String, elapsedKey: String, intervalsKey: String,
-                                               now: Long, elapsed: Long) {
+                                               now: Long, elapsed: Long, frame: UsageClockFrame) {
     val startedAt = stops.getLong(atKey, Long.MIN_VALUE)
-    remove(atKey).remove(elapsedKey)
+    remove(atKey).remove(elapsedKey).remove(atKey + STOP_FRAME)
     if (startedAt == Long.MIN_VALUE) return
     // A backward correction D during a stop of length P excludes up to 2·min(D, P) of legitimate
     // data, split across both sides of the stop; wall-clock stamps cannot say which frame they came from.
@@ -333,6 +350,22 @@ private fun SharedPreferences.Editor.closeStop(stops: SharedPreferences, atKey: 
     // set back so that now < startedAt at resume, nothing is recorded.
     val stoppedFor = (elapsed - stops.getLong(elapsedKey, Long.MAX_VALUE)).coerceAtLeast(0)
     val closed = listOf(startedAt to maxOf(now, startedAt + stoppedFor), now - stoppedFor to now)
-        .filter { (start, end) -> start < end }.map { (start, end) -> "$start:$end" }
+        .filter { (start, end) -> start < end }.map { (start, end) -> "$start:$end:${frame.epoch}:${frame.shift}" }
     putStringSet(intervalsKey, stops.getStringSet(intervalsKey, emptySet()).orEmpty() + closed)
+}
+
+/** `start:end`, then `epoch:shift` from builds that record the frame: moved by the steps since it closed. */
+private fun SharedPreferences.closedIntervals(key: String, frame: UsageClockFrame): List<LongRange> =
+    getStringSet(key, emptySet()).orEmpty().map {
+        val parts = it.split(':').map(String::toLong)
+        val moved = if (parts.size == 4 && parts[2] == frame.epoch) frame.shift - parts[3] else 0
+        (parts[0] + moved) until (parts[1] + moved)
+    }
+
+/** When the open stop at [key] began, moved by the steps since; [Long.MIN_VALUE] when none was recorded. */
+private fun SharedPreferences.openedAt(key: String, frame: UsageClockFrame): Long {
+    val at = getLong(key, Long.MIN_VALUE)
+    if (at == Long.MIN_VALUE) return at
+    val recorded = getString(key + STOP_FRAME, null)?.split(':')?.map(String::toLong) ?: return at
+    return if (recorded.size == 2 && recorded[0] == frame.epoch) at + frame.shift - recorded[1] else at
 }

@@ -19,8 +19,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.AndroidDataCollectionSetting
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSettings
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionOrientationActivity
 import com.openlattice.chronicle.collection.state.ConsentPlan
@@ -438,7 +438,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         completePendingEnrollment(CollectionOrientationActivity.acceptedFrom(data), CollectionOrientationActivity.declinedFrom(data))
     }
 
-    private fun completePendingEnrollment(accepted: Set<CollectionModuleId>, declined: Set<CollectionModuleId>) {
+    private fun completePendingEnrollment(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>) {
         val submission = try {
             (wizard.step as? WizardStep.Reviewed)?.submission(applicationContext, accepted, declined)
         } catch (error: IllegalArgumentException) {
@@ -613,7 +613,7 @@ private fun requestEnrollmentPreview(invitation: EnrollmentInvitation): Enrollme
 private data class ConsentPlanResolution(val plan: ConsentPlan?, val unsupportedModules: Boolean)
 
 /** Builds the consent plan; a study enabling modules this build does not ship is reported separately. */
-private fun resolveConsentPlan(context: Context, fetched: AndroidDataCollectionSetting): ConsentPlanResolution = enrollmentAttempt {
+private fun resolveConsentPlan(context: Context, fetched: AndroidCollectionSettings): ConsentPlanResolution = enrollmentAttempt {
     ConsentPlanResolution(CollectionLoopCoordinator(context).consentPlanFor(fetched), false)
 }.getOrElse { error ->
     val unsupported = error is UnsupportedStudyModulesException

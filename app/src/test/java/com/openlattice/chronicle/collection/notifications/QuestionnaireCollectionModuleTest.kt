@@ -1,6 +1,6 @@
 package com.openlattice.chronicle.collection.notifications
 
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.core.ModuleResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,8 +52,8 @@ class QuestionnaireCollectionModuleTest {
     fun questionnaireIdIsActiveSoItCanBeRegistered() {
         // The study form and server reject inactive ids.
         assertTrue(
-            "CollectionModuleId.QUESTIONNAIRE must be active for the module to register",
-            CollectionModuleId.QUESTIONNAIRE.active,
+            "AndroidCollectionSource.QUESTIONNAIRE must be active for the module to register",
+            AndroidCollectionSource.QUESTIONNAIRE.active,
         )
     }
 

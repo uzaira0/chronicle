@@ -3,7 +3,7 @@ package com.openlattice.chronicle.collection.state
 import androidx.work.ListenableWorker
 import android.os.SystemClock
 import com.openlattice.chronicle.audit.auditWorkerParameters
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.constants.INTERACTION_BATTERY_CHARGING
 import com.openlattice.chronicle.data.CaptureWindow
@@ -214,8 +214,8 @@ class MissedHardStopTest : ResearchErasureTestFixture() {
         assertEquals("pending diagnostics are cleared", 0, count("upload_diagnostics"))
         assertEquals("identity labels are cleared", 0, count("userQueue"))
         assertTrue("the usage source never reads the pre-stop history again",
-            ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)!!.suspends(t0))
-        assertTrue(ResearchPersistenceGate.observationScope(context, CollectionModuleId.USAGE_EVENTS)!!.admits(after))
+            ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!.suspends(t0))
+        assertTrue(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!.admits(after))
         assertNotNull("the enrolled phone uploads what is left", ResearchPersistenceGate.runIfEnrolled(context) { "upload" })
 
         // The same generation again clears nothing: what was queued since stays.

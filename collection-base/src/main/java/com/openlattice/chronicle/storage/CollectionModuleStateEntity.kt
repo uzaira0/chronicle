@@ -5,10 +5,10 @@ import androidx.room.PrimaryKey
 
 /**
  * The device's persisted per-module collection-loop state (collection loop closure
- * design §5.5). One row per [com.openlattice.chronicle.collection.CollectionModuleId];
+ * design §5.5). One row per [com.openlattice.chronicle.collection.AndroidCollectionSource];
  * the primary key is the module's stable wire id string.
  *
- * Stored as Room primitives — [com.openlattice.chronicle.collection.CollectionModuleId] is kept as
+ * Stored as Room primitives — [com.openlattice.chronicle.collection.AndroidCollectionSource] is kept as
  * its wire-id string so collection-base needs no Room TypeConverters and stays decoupled
  * from the pure `CollectionModuleState` model (the orchestration layer maps between them).
  */

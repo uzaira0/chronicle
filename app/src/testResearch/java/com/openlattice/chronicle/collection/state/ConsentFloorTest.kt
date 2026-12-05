@@ -7,7 +7,7 @@ import android.provider.Settings
 import android.os.SystemClock
 import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.usage.collectUsage
@@ -45,7 +45,7 @@ class ConsentFloorTest : ResearchErasureTestFixture() {
         }
     }
 
-    private fun acceptAtEnrollment(modules: Set<CollectionModuleId>) =
+    private fun acceptAtEnrollment(modules: Set<AndroidCollectionSource>) =
         withStudyApi { method -> check(method == "reportCollectionAck"); OK() }.use {
             onPersistenceWorker { coordinator.applyDecisions(modules, emptySet(), ConsentTrigger.ENROLLMENT) }
         }
@@ -62,7 +62,7 @@ class ConsentFloorTest : ResearchErasureTestFixture() {
     @Test fun theFirstUsageReadAfterEnrollmentStartsAtTheAcceptance() {
         val acceptedAt = System.currentTimeMillis()
         foreground(acceptedAt - 6 * minute - 30_000, "BeforeConsent")
-        acceptAtEnrollment(setOf(CollectionModuleId.USAGE_EVENTS, CollectionModuleId.IN_APP_ACTIVITY_CLASS))
+        acceptAtEnrollment(setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
         Thread.sleep(5)
         foreground(System.currentTimeMillis(), "AfterConsent")
         Thread.sleep(5)
@@ -92,30 +92,53 @@ class ConsentFloorTest : ResearchErasureTestFixture() {
         val measuredAt = SystemClock.elapsedRealtime()
         clock.measure(Instant.ofEpochMilli(System.currentTimeMillis() + minute), measuredAt, measuredAt)
         val acceptedAt = System.currentTimeMillis()
-        acceptAtEnrollment(setOf(CollectionModuleId.USAGE_EVENTS))
-        assertNear(acceptedAt, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        acceptAtEnrollment(setOf(AndroidCollectionSource.USAGE_EVENTS))
+        assertNear(acceptedAt, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
 
         // The next poll finds the phone an hour behind the server: the same server instant is an hour earlier here.
         val again = SystemClock.elapsedRealtime()
         clock.measure(Instant.ofEpochMilli(System.currentTimeMillis() + 61 * minute), again, again)
-        assertNear(acceptedAt - 60 * minute, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        assertNear(acceptedAt - 60 * minute, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
+    }
+
+    /**
+     * The usage poll starts its window at the observation scope's floor. A floor kept from when the authorization was
+     * last published stays in the old frame after the clock moves: two hours ahead, it let a poll read the events
+     * Android had moved past it from before consent (4 Dec emulator run).
+     */
+    @Test fun theObservationScopeFloorMovesWithAMeasuredClockChange() {
+        val clock = ServerClock.of(context)
+        val measuredAt = SystemClock.elapsedRealtime()
+        clock.measure(Instant.ofEpochMilli(System.currentTimeMillis()), measuredAt, measuredAt)
+        val acceptedAt = System.currentTimeMillis()
+        acceptAtEnrollment(setOf(AndroidCollectionSource.USAGE_EVENTS))
+        val scopeFloor = {
+            checkNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)).floorMillis
+        }
+        assertNear(acceptedAt, scopeFloor())
+
+        // The phone's clock is now two hours behind the server's: the acceptance is two hours earlier on it.
+        val again = SystemClock.elapsedRealtime()
+        clock.measure(Instant.ofEpochMilli(System.currentTimeMillis() + 120 * minute), again, again)
+        assertNear(acceptedAt - 120 * minute, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
+        assertNear(acceptedAt - 120 * minute, scopeFloor())
     }
 
     @Test fun anAcceptanceBeforeTheFirstMeasurementIsPlacedOnTheServersClockByTheNextPoll() {
         val acceptedAt = System.currentTimeMillis()
-        acceptAtEnrollment(setOf(CollectionModuleId.USAGE_EVENTS))
-        assertNear(acceptedAt, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        acceptAtEnrollment(setOf(AndroidCollectionSource.USAGE_EVENTS))
+        assertNear(acceptedAt, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
 
         // The first status poll of this boot: the server is ten minutes ahead of the phone.
         val polledAt = SystemClock.elapsedRealtime()
         ServerClock.of(context).measure(Instant.ofEpochMilli(System.currentTimeMillis() + 10 * minute), polledAt, polledAt)
         stopOnPersistenceWorker { fence.resolveConsentBoundaries() }
-        assertNear(acceptedAt, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        assertNear(acceptedAt, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
 
         // A later clock correction now moves the boundary with the phone.
         val corrected = SystemClock.elapsedRealtime()
         ServerClock.of(context).measure(Instant.ofEpochMilli(System.currentTimeMillis() + 70 * minute), corrected, corrected)
-        assertNear(acceptedAt - 60 * minute, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        assertNear(acceptedAt - 60 * minute, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
     }
 
     /** Robolectric holds elapsed time still while the wall clock runs, so the two disagree by the test's own runtime. */

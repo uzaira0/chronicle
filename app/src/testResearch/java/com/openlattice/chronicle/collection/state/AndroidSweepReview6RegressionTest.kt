@@ -10,9 +10,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.android.AndroidSensorType
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.SensorCollectionModules
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.PARTICIPATION_STATUS
 import com.openlattice.chronicle.preferences.STUDY_ID
@@ -47,7 +46,7 @@ class AndroidSweepReview6RegressionTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     // Sensor startup enqueues the direct-boot drain; the plain Application has no WorkManager.
     @get:Rule val workManagerRule = WorkManagerRule()
-    private val sensorModule = SensorCollectionModules.moduleFor(AndroidSensorType.accelerometer)
+    private val sensorModule = AndroidCollectionSource.forSensor(AndroidSensorType.accelerometer)
     private lateinit var db: ChronicleDb
     private var beforeSql: (String) -> Unit = {}
 
@@ -74,7 +73,7 @@ class AndroidSweepReview6RegressionTest {
         EnrollmentTestStores.db = db
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant", sourceRandomDeviceId = "device"))
-        db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleId.HEALTH_CONNECT, CollectionModuleId.BATTERY_TELEMETRY, sensorModule).map {
+        db.collectionModuleStateDao().upsertAll(listOf(AndroidCollectionSource.HEALTH_CONNECT, AndroidCollectionSource.BATTERY, sensorModule).map {
             CollectionModuleStateEntity(it.id, true, ParticipantDecision.ACCEPTED.name, 1, false, 1)
         })
         ResearchPersistenceGate.initialize(context)
@@ -128,18 +127,18 @@ class AndroidSweepReview6RegressionTest {
         val coordinator = CollectionLoopCoordinator(context)
         try {
             val error = runCatching { worker {
-                coordinator.applyDecisions(emptySet(), setOf(CollectionModuleId.BATTERY_TELEMETRY),
+                coordinator.applyDecisions(emptySet(), setOf(AndroidCollectionSource.BATTERY),
                     ConsentTrigger.values().first())
             } }.exceptionOrNull()
             assertNotNull("the decline's state save must fail", error)
-            assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.HEALTH_CONNECT))
+            assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.HEALTH_CONNECT))
             failing.set(false)
             worker { coordinator.replayPendingErasures() }
             assertEquals(ParticipantDecision.DECLINED, worker { CollectionLoopStore.of(context).loadAll(
-                )[CollectionModuleId.BATTERY_TELEMETRY]?.decision })
+                )[AndroidCollectionSource.BATTERY]?.decision })
             assertTrue("the decline's outcome is durable, so accepted modules must collect again",
-                ResearchPersistenceGate.collectsNow(context, CollectionModuleId.HEALTH_CONNECT))
-            assertFalse(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+                ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.HEALTH_CONNECT))
+            assertFalse(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
         } finally {
             failing.set(false)
             restore()
@@ -153,14 +152,14 @@ class AndroidSweepReview6RegressionTest {
         try {
             // The replayed save fails too, so the decline never becomes durable.
             runCatching { worker {
-                coordinator.applyDecisions(emptySet(), setOf(CollectionModuleId.BATTERY_TELEMETRY),
+                coordinator.applyDecisions(emptySet(), setOf(AndroidCollectionSource.BATTERY),
                     ConsentTrigger.values().first())
             } }
             runCatching { worker { coordinator.replayPendingErasures() } }
             assertEquals(ParticipantDecision.ACCEPTED, worker { CollectionLoopStore.of(context).loadAll(
-                )[CollectionModuleId.BATTERY_TELEMETRY]?.decision })
+                )[AndroidCollectionSource.BATTERY]?.decision })
             assertFalse("an unfulfilled decline must keep collection closed",
-                ResearchPersistenceGate.collectsNow(context, CollectionModuleId.HEALTH_CONNECT))
+                ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.HEALTH_CONNECT))
         } finally {
             failing.set(false)
             restore()

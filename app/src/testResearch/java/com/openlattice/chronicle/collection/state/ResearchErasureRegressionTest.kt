@@ -8,7 +8,7 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.api.ChronicleStudyApi
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.PARTICIPATION_STATUS
@@ -181,7 +181,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
                 val withdrawal = executor.submit {
                     stopOnPersistenceWorker {
                         prefs.edit().putString(PARTICIPATION_STATUS, ParticipationStatus.NOT_ENROLLED.name).commit()
-                        fence.erase(CollectionModuleId.values().toSet(), durableIntent = false)
+                        fence.erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
                         stopped.countDown()
                     }
                 }
@@ -203,7 +203,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
         val expected = requireNotNull(db.uploadServerDao().getConfiguredServer())
         val runtime = runtime()
         runtime.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3)
-        val floor = fence.floor(CollectionModuleId.USAGE_EVENTS)
+        val floor = fence.floor(AndroidCollectionSource.USAGE_EVENTS)
         Thread.sleep(2)
         for (status in listOf(ParticipationStatus.PAUSED, ParticipationStatus.ENROLLED)) {
             assertTrue(onPersistenceWorker {
@@ -212,7 +212,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
         }
         assertEquals(0, runtime.bufferedCount)
         assertEquals(1, db.sensorSampleDao().count())
-        assertEquals(floor, fence.floor(CollectionModuleId.USAGE_EVENTS))
+        assertEquals(floor, fence.floor(AndroidCollectionSource.USAGE_EVENTS))
     }
 
     @Test fun pausedAndCompletedAvailabilityReportsSkipWithoutServerFailure() {

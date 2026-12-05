@@ -2,8 +2,8 @@ package com.openlattice.chronicle.preferences
 
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.CollectionModuleId
-import com.openlattice.chronicle.collection.CollectionModuleSetting
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -16,7 +16,7 @@ class StudyModuleAuthorizationTest {
 
     @Test
     fun currentSettingsCanEnableAnEnrollmentDisabledModuleOnlyAfterAcceptance() {
-        val module = CollectionModuleId.USER_IDENTIFICATION
+        val module = AndroidCollectionSource.USER_IDENTIFICATION
         val preview = previewWith(module, enabled = false)
         val server = server(preview)
         val current = acceptedIdentificationState(preview).copy(decision = ParticipantDecision.UNDECIDED,
@@ -39,18 +39,18 @@ class StudyModuleAuthorizationTest {
 
     @Test
     fun enabledManifestModuleAuthorizesOnlyItsExactEnrollmentIdentity() {
-        val preview = previewWith(CollectionModuleId.USER_IDENTIFICATION, enabled = true)
+        val preview = previewWith(AndroidCollectionSource.USER_IDENTIFICATION, enabled = true)
         val server = server(preview)
         val accepted = acceptedIdentificationState(preview)
         assertFalse(configuredStudyModuleEnabled(server, preview.manifest.studyId,
-            preview.manifest.participantId, CollectionModuleId.USER_IDENTIFICATION))
+            preview.manifest.participantId, AndroidCollectionSource.USER_IDENTIFICATION))
 
         assertTrue(
             configuredStudyModuleEnabled(
                 server,
                 preview.manifest.studyId,
                 preview.manifest.participantId,
-                CollectionModuleId.USER_IDENTIFICATION,
+                AndroidCollectionSource.USER_IDENTIFICATION,
                 accepted,
             ),
         )
@@ -59,7 +59,7 @@ class StudyModuleAuthorizationTest {
                 server.copy(participantId = "other-participant"),
                 preview.manifest.studyId,
                 preview.manifest.participantId,
-                CollectionModuleId.USER_IDENTIFICATION,
+                AndroidCollectionSource.USER_IDENTIFICATION,
                 accepted,
             ),
         )
@@ -67,7 +67,7 @@ class StudyModuleAuthorizationTest {
 
     @Test
     fun disabledMissingCorruptOrIncompleteManifestFailsClosed() {
-        val preview = previewWith(CollectionModuleId.USER_IDENTIFICATION, enabled = false)
+        val preview = previewWith(AndroidCollectionSource.USER_IDENTIFICATION, enabled = false)
         val server = server(preview)
         val accepted = acceptedIdentificationState(preview)
 
@@ -76,7 +76,7 @@ class StudyModuleAuthorizationTest {
                 server,
                 preview.manifest.studyId,
                 preview.manifest.participantId,
-                CollectionModuleId.USER_IDENTIFICATION,
+                AndroidCollectionSource.USER_IDENTIFICATION,
                 accepted,
             ),
         )
@@ -92,7 +92,7 @@ class StudyModuleAuthorizationTest {
                     invalid,
                     preview.manifest.studyId,
                     preview.manifest.participantId,
-                    CollectionModuleId.USER_IDENTIFICATION,
+                    AndroidCollectionSource.USER_IDENTIFICATION,
                     accepted,
                 ),
             )
@@ -101,19 +101,19 @@ class StudyModuleAuthorizationTest {
 
     @Test
     fun androidUnsupportedModuleIsNeverAuthorizedEvenWhenExplicitlyEnabled() {
-        val preview = previewWith(CollectionModuleId.GAZE_TRACKING, enabled = true)
+        val preview = previewWith(AndroidCollectionSource.LOCATION, enabled = true)
 
         assertFalse(
             configuredStudyModuleEnabled(
                 server(preview),
                 preview.manifest.studyId,
                 preview.manifest.participantId,
-                CollectionModuleId.GAZE_TRACKING,
+                AndroidCollectionSource.LOCATION,
             ),
         )
     }
 
-    private fun previewWith(moduleId: CollectionModuleId, enabled: Boolean): EnrollmentPreviewResponse {
+    private fun previewWith(moduleId: AndroidCollectionSource, enabled: Boolean): EnrollmentPreviewResponse {
         val previewJson = javaClass.getResource("/enrollment-preview.json")?.readText()
             ?: error("Missing enrollment-preview.json")
         val parsed = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
@@ -121,15 +121,15 @@ class StudyModuleAuthorizationTest {
         return parsed.copy(
             manifest = parsed.manifest.copy(
                 collectionSettings = parsed.manifest.collectionSettings.copy(
-                    modules = parsed.manifest.collectionSettings.modules +
-                        (moduleId to CollectionModuleSetting(enabled = enabled)),
+                    sources = parsed.manifest.collectionSettings.sources +
+                        (moduleId to AndroidSourceSetting(enabled = enabled)),
                 ),
             ),
         )
     }
 
     private fun acceptedIdentificationState(preview: EnrollmentPreviewResponse) =
-        CollectionModuleState.initial(CollectionModuleId.USER_IDENTIFICATION).copy(
+        CollectionModuleState.initial(AndroidCollectionSource.USER_IDENTIFICATION).copy(
             serverEnabled = true, decision = ParticipantDecision.ACCEPTED,
             appliedVersion = preview.manifest.collectionSettings.settingsVersion)
 

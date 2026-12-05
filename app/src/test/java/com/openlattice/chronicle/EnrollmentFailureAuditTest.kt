@@ -39,6 +39,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 @RunWith(RobolectricTestRunner::class)
 @Config(shadows = [EnrollmentTestStores.Database::class, EnrollmentTestStores.Preferences::class, EnrollmentTestStores.StudyApi::class])
@@ -308,7 +309,7 @@ class EnrollmentFailureAuditTest {
         val settings = preview.manifest.collectionSettings
         onPersistenceWorker { reserveEnrollment(context, EnrollmentSubmission(preview = preview,
             partition = validateEnrollmentModulePartition(
-                settings, settings.effectiveEnabledModuleIds(), emptySet(), emptySet()),
+                settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
             serverUrl = preview.manifest.serverOrigin, enrollmentAccessCode = accessCode)) }
         var serverReachable = false
         EnrollmentTestStores.api = studyApi { method, args ->

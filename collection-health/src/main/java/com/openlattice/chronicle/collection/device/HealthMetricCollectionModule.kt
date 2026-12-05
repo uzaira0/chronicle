@@ -19,7 +19,7 @@ import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 private const val TAG = "HealthMetricCollectionModule"
 
 /**
- * The `health_connect` collection module — a **pull-style** module mirroring
+ * The `android_health_connect` collection module — a **pull-style** module mirroring
  * `BatteryTelemetryCollectionModule`, persisting *N* rows per [sample] (one per Health Connect
  * record the [HealthMetricSource] returns for the window since the last poll). HEALTH_METRICS-class,
  * opt-in. Source failures are reported without acknowledging the read window.

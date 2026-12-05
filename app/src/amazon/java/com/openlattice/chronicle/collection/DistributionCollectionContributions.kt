@@ -15,7 +15,7 @@ import com.openlattice.chronicle.collection.state.CollectionConsentCopy
  */
 internal object DistributionCollectionContributions {
     /** Amazon carries no restricted-module consent copy. */
-    val consentResources: Map<CollectionModuleId, CollectionConsentCopy.Resources> = emptyMap()
+    val consentResources: Map<AndroidCollectionSource, CollectionConsentCopy.Resources> = emptyMap()
 
     fun collectAdditionalSamples(
         context: Context,

@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Buffered `device_settings` snapshot, one row per AndroidDeviceSettingsEvent before upload.
+ * Buffered `android_device_settings` snapshot, one row per AndroidDeviceSettingsEvent before upload.
  * DEVICE_STATE_METADATA-class: a content-free/identity-free snapshot of device toggles. Every
  * descriptive column is nullable so a partial snapshot still persists.
  */

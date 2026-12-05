@@ -15,7 +15,7 @@ import com.openlattice.chronicle.LocalStoreRecoveryActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
-import com.openlattice.chronicle.collection.CollectionModuleId
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
@@ -68,7 +68,7 @@ class StorageFailureBoundaryTest {
     @Test fun diskFullKeepsTheParticipantOnTheScreenAndAsksToFreeSpace() {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         assertTrue(ResearchPersistenceGate.collectsNow(context, module))
         Robolectric.buildActivity(FragmentActivity::class.java).setup().use { host ->
             val fragment = Fragment()
@@ -101,12 +101,12 @@ class StorageFailureBoundaryTest {
     @Test fun storeRecoveryRouteNeverOffersTheResetForAFullDisk() {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        assertTrue(ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+        assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
         Robolectric.buildActivity(FragmentActivity::class.java).setup().use { host ->
             val full = LocalStoreRecoveryRequiredException(LocalStoreRecoveryReason.KEY_PERSISTENCE_FAILED,
                 IllegalStateException("reconcile", SQLiteFullException("database or disk is full")))
             assertFalse(host.get().openStoreRecovery(full))
-            assertFalse("every recovery route closes admission", ResearchPersistenceGate.collectsNow(context, CollectionModuleId.BATTERY_TELEMETRY))
+            assertFalse("every recovery route closes admission", ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.BATTERY))
             assertNull(shadowOf(host.get()).nextStartedActivity)
             assertEquals(host.get().getString(R.string.settings_control_storage_paused), ShadowToast.getTextOfLatestToast())
             val damaged = LocalStoreRecoveryRequiredException(LocalStoreRecoveryReason.KEY_PERSISTENCE_FAILED,
@@ -123,7 +123,7 @@ class StorageFailureBoundaryTest {
     @Test fun refusedPreferenceCommitDuringAnOptionalDeclineRequiresRecovery() {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        val module = CollectionModuleId.BATTERY_TELEMETRY
+        val module = AndroidCollectionSource.BATTERY
         assertTrue(ResearchPersistenceGate.collectsNow(context, module))
         Robolectric.buildActivity(FragmentActivity::class.java).setup().use { host ->
             val fragment = Fragment()
