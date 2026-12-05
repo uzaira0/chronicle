@@ -74,6 +74,34 @@ class AndroidBatch1007Test(unittest.TestCase):
                 if expected:
                     self.assertIn(f'{cls}: {status} -> optimized.q', result.stderr)
 
+    def test_reflective_class_rejects_a_supertype_r8_renamed(self):
+        # kotlin-reflect resolves supertypes by source name: AndroidSourceSetting's renamed SourceSetting broke the
+        # open release's enrollment preview (2026-12-03). The check walks the hierarchy transitively.
+        check = runpy.run_path(str(ROOT/'scripts/verify-reflective-supertypes.py'))
+        dump = ("Class #0            -\n"
+                "  Class descriptor  : 'Lcom/openlattice/chronicle/collection/AndroidSourceSetting;'\n"
+                "  Superclass        : 'Ljava/lang/Object;'\n"
+                "  Interfaces        -\n"
+                "    #0              : 'Lcom/openlattice/chronicle/collection/Middle;'\n"
+                "  Static fields     -\n"
+                "Class #1            -\n"
+                "  Class descriptor  : 'Lcom/openlattice/chronicle/collection/Middle;'\n"
+                "  Superclass        : 'Ljava/lang/Object;'\n"
+                "  Interfaces        -\n"
+                "    #0              : 'Lcom/bcm/chronicle/optimized/q72;'\n"
+                "  Static fields     -\n")
+        cls = 'com.openlattice.chronicle.collection.AndroidSourceSetting'
+        hierarchy = check['parse_dump'](dump)
+        self.assertEqual(['Ljava/lang/Object;', 'Lcom/openlattice/chronicle/collection/Middle;'], hierarchy['L' + cls.replace('.', '/') + ';'])
+        for target, expected in [('com.openlattice.chronicle.collection.SourceSetting', 0), ('com.bcm.chronicle.optimized.q72', 1)]:
+            mapping = (f'{cls} -> {cls}:\ncom.openlattice.chronicle.collection.Middle -> com.openlattice.chronicle.collection.Middle:\n'
+                       f'com.openlattice.chronicle.collection.SourceSetting -> {target}:\n')
+            problems, checked = check['check'](hierarchy, check['renamed_classes'](mapping), [cls], mapping)
+            self.assertEqual(1, checked)
+            self.assertEqual(expected, len(problems), problems)
+            if expected:
+                self.assertIn('supertype com.openlattice.chronicle.collection.SourceSetting renamed', problems[0])
+
     def test_room_schema_export_has_one_directory_per_ksp_task(self):
         # Room reads and rewrites the exported schema JSON; variants that share one directory race
         # when Gradle runs their KSP tasks together. Every module that exports a schema must give

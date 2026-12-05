@@ -28,6 +28,9 @@ persisted_classes=(
   com.openlattice.chronicle.collection.state.PendingCollectionAckRecord
   com.openlattice.chronicle.collection.state.CollectionModuleState
   com.openlattice.chronicle.api.MobileEnrollmentManifest
+  # Map values of the android settings projection (a response and part of the persisted manifest); erased
+  # generic element types are not reached from the API signatures above.
+  com.openlattice.chronicle.collection.AndroidSourceSetting
   com.openlattice.chronicle.android.ChronicleUsageEvent
   com.openlattice.chronicle.models.ExtractedUsageEvent
 )
@@ -110,6 +113,12 @@ renamed_types="$(checked="$checked" awk '
 if [[ -n "$renamed_types" ]]; then
   printf 'ERROR: reflective wire classes reference types renamed by R8:\n%s\n' "$renamed_types" >&2
   failures=$((failures + 1))
+fi
+
+# kotlin-reflect also resolves every supertype by its source name; supertypes are only in the dex, not the mapping.
+if [[ "$input" == *.aab ]]; then
+  python3 "$repo_root/scripts/verify-reflective-supertypes.py" "$input" "$mapping" \
+    "${dtos[@]}" "${persisted_classes[@]}" || failures=$((failures + 1))
 fi
 
 if (( failures > 0 )); then
