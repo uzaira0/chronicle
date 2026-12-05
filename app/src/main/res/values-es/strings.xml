@@ -199,7 +199,7 @@
     <string name="notif_collection_updated">Recopilación de datos actualizada</string>
     <string name="notif_access_missing">Chronicle no puede recopilar un tipo de dato que aceptó. Abra la aplicación para reiniciar la recopilación o restablecer el acceso de Android en Datos compartidos.</string>
     <string name="notif_option_off">Se desactivó una opción de recopilación de datos. No se requiere ninguna acción.</string>
-    <string name="orientation_action_title">Configurar recopilación de datos</string>
+    <string name="orientation_action_title">Elegir datos</string>
     <string name="orientation_step">%1$d de %2$d · %3$s</string>
     <string name="orientation_required_title">Esto es obligatorio</string>
     <string name="orientation_required_body">\"%1$s\" es obligatorio para participar en este estudio. Si no lo permite, no podrá registrar el dispositivo. ¿Desea detener el registro?</string>
