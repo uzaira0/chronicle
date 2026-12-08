@@ -144,12 +144,16 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
         assertFalse("withdrawal and recovery erase every pre-unlock file", withdrawn.exists())
     }
 
-    @Test fun corruptTailStillDrainsEarlierRecords() {
+    @Test fun truncatedTailIsReportedAfterDrainingEarlierRecords() {
         val file = collectWhileLocked("a", "b")
         file.appendBytes(byteArrayOf(0, 0, 0, 64, 1, 2, 3))
+        val bytes = file.readBytes()
         assertTrue(onPersistenceWorker { DirectBootDrainWorker.drain(context) })
         assertEquals(2, db.sensorSampleDao().count())
         assertFalse(file.exists())
+        assertArrayEquals(bytes, quarantined().single().readBytes())
+        assertEquals(1, onPersistenceWorker { LocalUploadDiagnosticsStore.of(context).recent() }
+            .single { it.issue == LocalOperationalIssue.DIRECT_BOOT_CORRUPT_RECORD.name }.count)
     }
 
     @Test fun unreadableMiddleRecordKeepsEveryByte() {
@@ -165,7 +169,7 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
 
     @Test fun capacityDropsAndSetAsideRecordsReachTheUploadDiagnostics() {
         val file = collectWhileLocked("a")
-        RandomAccessFile(file, "rw").use { it.setLength(DirectBootSampleBuffer.MAX_BUFFER_BYTES.toLong()) }
+        RandomAccessFile(file, "rw").use { it.setLength(96L * 1024 * 1024) }
         val buffer = DirectBootSampleBuffer(file, KeystoreDirectBootRecordCipher())
         assertEquals(ModuleResult.Ok(0), buffer.append(listOf(sample("b"), sample("c"))))
         assertEquals(ModuleResult.Ok(0), buffer.append(listOf(sample("d"))))
@@ -180,6 +184,34 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
         assertEquals("a reported loss is reported once", 1, onPersistenceWorker {
             LocalUploadDiagnosticsStore.of(context).recent()
         }.single { it.issue == LocalOperationalIssue.DIRECT_BOOT_CORRUPT_RECORD.name }.count)
+    }
+
+    @Test fun bufferStillAcceptsSamplesAtTheFormerEightMebibyteLimit() {
+        val file = collectWhileLocked("a")
+        val formerLimit = 8L * 1024 * 1024
+        RandomAccessFile(file, "rw").use { it.setLength(formerLimit) }
+        val buffer = DirectBootSampleBuffer(file, KeystoreDirectBootRecordCipher())
+        assertEquals(ModuleResult.Ok(1), buffer.append(listOf(sample("b"))))
+        assertTrue(file.length() > formerLimit)
+        assertEquals(96 * 1024 * 1024, DirectBootSampleBuffer.MAX_BUFFER_BYTES)
+    }
+
+    @Test fun largerBufferStillRejectsAnOversizedRecordBeforeDecryption() {
+        val file = collectWhileLocked("a")
+        RandomAccessFile(file, "rw").use {
+            val oversized = 8 * 1024 * 1024
+            it.writeInt(oversized)
+            it.setLength(oversized.toLong() + Int.SIZE_BYTES)
+        }
+        val cipher = object : DirectBootRecordCipher {
+            override fun encrypt(plaintext: ByteArray): ByteArray = error("No append expected")
+            override fun decrypt(blob: ByteArray): ByteArray = error("Oversized records must never reach decryption")
+        }
+        val issues = mutableListOf<LocalOperationalIssue>()
+        assertTrue(DirectBootSampleBuffer(file, cipher).drain({ issue, _ -> issues.add(issue) }) {
+            error("No sample should persist")
+        })
+        assertEquals(listOf(LocalOperationalIssue.DIRECT_BOOT_CORRUPT_RECORD), issues)
     }
 
     @Test fun missingKeyKeepsTheBuffer() {

@@ -11,7 +11,6 @@ import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.Types
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -41,7 +40,7 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
         if (samples.isEmpty()) return ModuleResult.Ok(items = 0)
         try {
             val blob = cipher.encrypt(ADAPTER.toJson(samples).toByteArray(Charsets.UTF_8))
-            if (file.length() + Int.SIZE_BYTES + blob.size > MAX_BUFFER_BYTES) {
+            if (blob.size > MAX_RECORD_BYTES || file.length() + Int.SIZE_BYTES + blob.size > MAX_BUFFER_BYTES) {
                 Log.e(TAG, "Direct-boot buffer full; dropping ${samples.size} sample(s)")
                 runCatching { droppedFile.writeText((droppedCount() + samples.size).toString()) }
                     .onFailure { Log.e(TAG, "Unable to count dropped direct-boot samples", it) }
@@ -71,8 +70,8 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
     /**
      * Hands each record to [persist] in order, then deletes the file. When [persist] returns
      * false the file is kept for a later retry; re-persisting is safe because sample IDs are
-     * insert-ignored. The file ends at a clean end or at a torn final write. Any other unreadable
-     * record keeps every byte: the file moves to `corrupt-<uuid>.bin`, which no drain opens and
+     * insert-ignored. An unreadable record, including a torn final write, keeps every byte: the
+     * file moves to `corrupt-<uuid>.bin`, which no drain opens and
      * withdrawal deletes with the directory. Samples dropped at capacity and a set-aside file are
      * handed to [reportLoss] so the study sees them in the upload diagnostics.
      */
@@ -100,15 +99,14 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
         file.delete() || !file.exists()
     }
 
-    /** The next record, or null at the end of the file or inside a torn final write. */
+    /** The next record, or null only at a record boundary. */
     private fun readRecord(input: DataInputStream): List<SensorSampleEntry>? {
-        val blob = try {
-            val size = input.readInt()
-            if (size !in 1..MAX_BUFFER_BYTES) throw IOException("Corrupt direct-boot record length")
-            ByteArray(size).also(input::readFully)
-        } catch (_: EOFException) {
-            return null
-        }
+        input.mark(1)
+        if (input.read() == -1) return null
+        input.reset()
+        val size = input.readInt()
+        if (size !in 1..MAX_RECORD_BYTES) throw IOException("Corrupt direct-boot record length")
+        val blob = ByteArray(size).also(input::readFully)
         return ADAPTER.fromJson(cipher.decrypt(blob).toString(Charsets.UTF_8)) ?: throw IOException("Empty direct-boot record")
     }
 
@@ -124,7 +122,10 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
 
     companion object {
         /** Encrypted pre-unlock bytes kept per enrollment; later samples are dropped. */
-        const val MAX_BUFFER_BYTES: Int = 8 * 1024 * 1024
+        const val MAX_BUFFER_BYTES: Int = 96 * 1024 * 1024
+
+        // Keep the old per-record allocation bound when draining a larger file.
+        private const val MAX_RECORD_BYTES: Int = 8 * 1024 * 1024 - Int.SIZE_BYTES
 
         private val ADAPTER = ChronicleJson.moshi.adapter<List<SensorSampleEntry>>(
             Types.newParameterizedType(List::class.java, SensorSampleEntry::class.java))

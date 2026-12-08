@@ -4,7 +4,6 @@ import android.app.Notification
 import android.content.Context
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
-import com.openlattice.chronicle.utils.Utils
 
 /**
  * Posts a best-effort notification; callers keep working without the notice. Returns whether it was posted.
@@ -13,7 +12,7 @@ import com.openlattice.chronicle.utils.Utils
  */
 fun postNotificationIfPermitted(context: Context, id: Int, notification: Notification, tag: String? = null): Boolean {
     // Create channels before checking delivery; recreation is a no-op: https://developer.android.com/develop/ui/views/notifications/channels#CreateChannel
-    Utils.createNotificationChannel(context)
+    context.createLocalizedNotificationChannels()
     if (!hasNotificationPermission(context, notification.channelId)) {
         Log.w("PostNotification", "Notification $id not posted: notifications not permitted")
         return false

@@ -13,6 +13,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.openlattice.chronicle.services.startForegroundServiceIfPermitted
 import com.openlattice.chronicle.services.promoteForegroundServiceIfPermitted
+import com.openlattice.chronicle.services.ForegroundCollectionAccess
+import com.openlattice.chronicle.services.isCollectionBackgroundRestricted
+import com.openlattice.chronicle.services.reportCollectionServiceLoss
 import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.receivers.lifecycle.NotificationDismissedReceiver
@@ -28,9 +31,9 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
-import com.openlattice.chronicle.utils.Utils.createNotificationChannel
 import java.util.concurrent.Executors
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 
 // A "forever running" service to monitor device unlock. A workaround for devices running version >= 8.0
 // since we can no longer register ACTION_USER_PRESENT intent in manifest
@@ -53,10 +56,12 @@ class DeviceUnlockMonitoringService : Service() {
     private var notificationDismissedReceiver = NotificationDismissedReceiver()
     private var identificationReceiversRegistered = false
     @Volatile private var destroyed = false
+    private val collectionAccess = ForegroundCollectionAccess(LocalUploadModuleFamily.USAGE_LIFECYCLE)
 
     companion object {
         private const val RESTART_ON_BOOT_KEY = "restartOnBoot"
         private val AUTHORIZATION_EXECUTOR = Executors.newSingleThreadExecutor()
+        @Volatile private var runningService: DeviceUnlockMonitoringService? = null
 
         internal fun resetObservedUser(context: Context) {
             val error = try {
@@ -90,8 +95,14 @@ class DeviceUnlockMonitoringService : Service() {
         fun stopService(context: Context) {
             AUTHORIZATION_EXECUTOR.execute { resetObservedUser(context.applicationContext) }
             val intent = Intent(context, DeviceUnlockMonitoringService::class.java)
+            runningService?.collectionAccess?.stopRequested = true
             context.stopService(intent)
         }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        runningService = this
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -110,9 +121,16 @@ class DeviceUnlockMonitoringService : Service() {
                 Log.w(javaClass.name, "Foreground notification creation failed", it)
             }.getOrDefault(false)) {
             UnlockMonitoringRuntimeStatus.markDeferred(applicationContext, true)
+            if (isCollectionBackgroundRestricted()) {
+                reportCollectionServiceLoss(applicationContext, ResearchPersistenceGate.captureOwner(applicationContext),
+                    LocalUploadModuleFamily.USAGE_LIFECYCLE, restricted = true)
+            }
             // A later start already queued must still run and promote; a bare stopSelf would bring the
             // service down with that start's promotion pending, which is the same crash.
-            if (stopSelfResult(startId)) destroyed = true
+            if (stopSelfResult(startId)) {
+                collectionAccess.stopRequested = true
+                destroyed = true
+            }
             return START_NOT_STICKY
         }
         UnlockMonitoringRuntimeStatus.markDeferred(applicationContext, false)
@@ -129,9 +147,10 @@ class DeviceUnlockMonitoringService : Service() {
                 reconcileReceivers(identify)
                 if (!identify) {
                     Log.i(javaClass.name, "unlock monitoring service stopped: study scope is inactive")
-                    stopSelfResult(startId)
+                    if (stopSelfResult(startId)) collectionAccess.stopRequested = true
                     return@main
                 }
+                collectionAccess.collecting(applicationContext)
                 Log.i(
                     javaClass.name,
                     "unlock monitoring service started with restartOnBoot = $restartOnBoot",
@@ -152,7 +171,7 @@ class DeviceUnlockMonitoringService : Service() {
         // A startForegroundService call may arrive before any reminder worker or Activity has
         // created the shared channel (fresh install, boot, or minimal-boundary completion).
         // Create it synchronously before publishing the mandatory foreground notification.
-        createNotificationChannel(applicationContext)
+        applicationContext.createLocalizedNotificationChannels()
 
         val pendingIntent: PendingIntent =
             Intent(applicationContext, MainActivity::class.java).apply {
@@ -162,9 +181,10 @@ class DeviceUnlockMonitoringService : Service() {
             }
 
         // promoteForegroundServiceIfPermitted posts it at once; Android 12+ would otherwise defer it up to 10 s.
-        val notificationBuilder = NotificationCompat.Builder(applicationContext, UNLOCK_MONITORING_CHANNEL_ID)
-            .setContentTitle(getString(R.string.interactivity_monitoring_notification_title))
-            .setContentText(getString(R.string.interactivity_monitoring_notification_message))
+        val localized = notificationContext()
+        val notificationBuilder = NotificationCompat.Builder(localized, UNLOCK_MONITORING_CHANNEL_ID)
+            .setContentTitle(localized.getString(R.string.interactivity_monitoring_notification_title))
+            .setContentText(localized.getString(R.string.interactivity_monitoring_notification_message))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSmallIcon(R.drawable.ic_stat_notification)
@@ -222,6 +242,8 @@ class DeviceUnlockMonitoringService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (runningService === this) runningService = null
+        collectionAccess.destroyed(applicationContext)
         AUTHORIZATION_EXECUTOR.execute { resetObservedUser(applicationContext) }
         Log.i(javaClass.name, "unlock monitoring service stopped. Unregistering receivers")
         reconcileReceivers(false)
@@ -283,7 +305,7 @@ enum class IdentifyDeviceUser { ON, OFF, NOTIFICATIONS_BLOCKED }
 internal fun identifyDeviceUserState(context: Context): IdentifyDeviceUser {
     val app = context.applicationContext
     if (!runCatching { EnrollmentSettings(app).isUserIdentificationEnabled() }.getOrDefault(false)) return IdentifyDeviceUser.OFF
-    createNotificationChannel(app)
+    app.createLocalizedNotificationChannels()
     return if (hasNotificationPermission(app, IDENTIFY_USER_CHANNEL_ID)) IdentifyDeviceUser.ON else IdentifyDeviceUser.NOTIFICATIONS_BLOCKED
 }
 

@@ -28,6 +28,7 @@ import com.openlattice.chronicle.services.notifications.SURVEY_NOTIFICATION_TAG
 import com.openlattice.chronicle.services.notifications.armReminder
 import com.openlattice.chronicle.services.notifications.claimReminderOccurrence
 import com.openlattice.chronicle.services.notifications.postNotificationIfPermitted
+import com.openlattice.chronicle.services.notifications.notificationContext
 import com.openlattice.chronicle.services.notifications.recordReminderUndelivered
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
@@ -144,20 +145,24 @@ private fun reminderNotification(context: Context, intent: Intent, notification:
             getPendingIntentMutabilityFlag(PendingIntent.FLAG_UPDATE_CURRENT),
         )
 
-    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+    val localized = context.notificationContext()
+    val message = localized.getString(
+        if (notification.type == NotificationType.AWARENESS) R.string.reminder_tap_survey else R.string.reminder_tap_questionnaire,
+    )
+    val builder = NotificationCompat.Builder(localized, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_notification)
         .setColor(ContextCompat.getColor(context, R.color.colorPrimary))
         // Standard template: Android 12+ clips custom RemoteViews layouts to ~48dp.
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-        .setPublicVersion(NotificationCompat.Builder(context, CHANNEL_ID)
+        .setPublicVersion(NotificationCompat.Builder(localized, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_notification)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.reminder_public_message))
+            .setContentTitle(localized.getString(R.string.app_name))
+            .setContentText(localized.getString(R.string.reminder_public_message))
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build())
         .setContentTitle(notification.title)
-        .setContentText(notification.message)
-        .setStyle(NotificationCompat.BigTextStyle().bigText(notification.message))
+        .setContentText(message)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(message))
         .setShowWhen(true)
         .setPriority(NotificationCompat.PRIORITY_HIGH) //support android 7.1
         .setContentIntent(pendingIntent)

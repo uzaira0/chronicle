@@ -18,6 +18,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
+import com.openlattice.chronicle.services.ForegroundCollectionAccess
+import com.openlattice.chronicle.services.isCollectionBackgroundRestricted
+import com.openlattice.chronicle.services.notifications.notificationContext
+import com.openlattice.chronicle.services.reportCollectionServiceLoss
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.directboot.DirectBootDrainWorker
 import com.openlattice.chronicle.collection.directboot.DirectBootSampleBuffer
@@ -110,6 +114,7 @@ class HardwareSensorService @JvmOverloads constructor(
     // Read and written on the main thread only (onStartCommand and the stopIdleService runnable).
     private var latestStartId = 0
     private val lifecycleReceiver = DeviceLifecycleReceiver()
+    private val collectionAccess = ForegroundCollectionAccess(LocalUploadModuleFamily.SENSOR)
 
     /**
      * True while the service runs before the user's first unlock (direct-boot window, started
@@ -166,6 +171,8 @@ class HardwareSensorService @JvmOverloads constructor(
     }
 
     companion object {
+        @Volatile private var runningService: HardwareSensorService? = null
+
         /** While locked, the snapshot's consent already filtered collection; samples go to the file. */
         internal fun directBootSink(buffer: DirectBootSampleBuffer) = SensorSampleWriter { buffer.append(it) }
 
@@ -184,6 +191,7 @@ class HardwareSensorService @JvmOverloads constructor(
 
         fun stopService(context: Context) {
             val intent = Intent(context, HardwareSensorService::class.java)
+            runningService?.collectionAccess?.stopRequested = true
             context.stopService(intent)
         }
     }
@@ -192,6 +200,7 @@ class HardwareSensorService @JvmOverloads constructor(
 
     override fun onCreate() {
         super.onCreate()
+        runningService = this
         directBootMode = getSystemService(UserManager::class.java)?.isUserUnlocked == false
         // Promote promptly before the collection gate reads Room (forbidden on the
         // main thread), then re-check the gate off the main
@@ -256,11 +265,9 @@ class HardwareSensorService @JvmOverloads constructor(
         if (foregroundStartFailed) return
         foregroundStartFailed = true
         Log.w(TAG, "Sensor foreground start unavailable", error)
-        val owner = if (directBootMode) null else ResearchPersistenceGate.captureOwner(applicationContext)
-        ResearchPersistenceGate.executeAsync {
-            recordForExpectedOwner(applicationContext, owner,
-                LocalUploadModuleFamily.SENSOR,
-                LocalOperationalIssue.COLLECTION_ACCESS_MISSING, 1)
+        if (!directBootMode) {
+            reportCollectionServiceLoss(applicationContext, ResearchPersistenceGate.captureOwner(applicationContext),
+                LocalUploadModuleFamily.SENSOR, isCollectionBackgroundRestricted())
         }
         stopIdleService()
     }
@@ -271,7 +278,7 @@ class HardwareSensorService @JvmOverloads constructor(
             // promotion, and stopping under it crashes the app the same way a missed promotion does. That
             // start decides again (onStartCommand). No explicit demotion: a refused stop must keep the
             // notification, and Android removes it when the service does stop.
-            stopSelfResult(latestStartId)
+            if (stopSelfResult(latestStartId)) collectionAccess.stopRequested = true
         }
     }
 
@@ -340,6 +347,9 @@ class HardwareSensorService @JvmOverloads constructor(
         }
         try {
             controller.start()
+            ContextCompat.getMainExecutor(this).execute {
+                if (!destroyed) collectionAccess.collecting(applicationContext)
+            }
         } catch (e: RejectedExecutionException) {
             Log.i(TAG, "Sensor runtime shut down during $phase; not starting", e)
         }
@@ -421,7 +431,7 @@ class HardwareSensorService @JvmOverloads constructor(
     // Unlike CollectionGate.collects, a read failure throws so executeStartup retries instead of
     // treating a transient storage error as "no sensor enabled" and stopping the service.
     private fun anySensorCollects(context: Context): Boolean =
-        CollectionLoopCoordinator(context).sensorServiceDesired()
+        CollectionLoopCoordinator(context).collectorRuntime.sensorServiceDesired()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Every startForegroundService start must promote, not only the one onCreate gated collection on:
@@ -444,6 +454,7 @@ class HardwareSensorService @JvmOverloads constructor(
         // An idle service is still here only because a newer start outranked its stop (stopSelfResult
         // returned false), so that start decides again between collecting and stopping.
         if (!directBootMode && ::controller.isInitialized) {
+            if (controller.isStarted) collectionAccess.collecting(applicationContext)
             executeStartup {
                 if (controller.isStarted) controller.reconcile() else startControllerOrStopIdle("restart")
                 DirectBootDrainWorker.enqueue(applicationContext)
@@ -458,6 +469,8 @@ class HardwareSensorService @JvmOverloads constructor(
         // Signal the async startup gate read (if still pending) not to start the controller
         // after teardown, then stop accepting new startup tasks.
         destroyed = true
+        if (runningService === this) runningService = null
+        if (!foregroundStartFailed) collectionAccess.destroyed(applicationContext)
         try {
             unregisterReceiver(batteryReceiver)
         } catch (e: IllegalArgumentException) {
@@ -485,7 +498,7 @@ class HardwareSensorService @JvmOverloads constructor(
             } catch (error: Exception) {
                 Log.e(TAG, "Service-destroy flush failed", error)
                 if (::controller.isInitialized) {
-                    controller.recordDestroyFlushFailure("destroy-flush failed: ${error.javaClass.simpleName}")
+                    controller.recordDestroyFlushFailure("destroy-flush failed")
                 }
             } finally {
                 lossExecutor.shutdown()
@@ -506,7 +519,9 @@ class HardwareSensorService @JvmOverloads constructor(
     }
 
     private fun startForegroundNotification(): Boolean {
-        val channelId = ensureSilentSensorChannel()
+        val localized = notificationContext()
+        val title = localized.getString(R.string.sensor_notification_title)
+        val channelId = ensureSilentSensorChannel(title)
 
         // Tapping the foreground notification opens the live app on the Data Sharing tab —
         // where sensor collection is managed — not the retired SettingsActivity preferences screen.
@@ -517,9 +532,9 @@ class HardwareSensorService @JvmOverloads constructor(
             PendingIntent.getActivity(applicationContext, 0, it, getPendingIntentMutabilityFlag(0))
         }
 
-        val notificationBuilder = NotificationCompat.Builder(applicationContext, channelId)
-            .setContentTitle(getString(R.string.sensor_notification_title))
-            .setContentText(getString(R.string.sensor_notification_message))
+        val notificationBuilder = NotificationCompat.Builder(localized, channelId)
+            .setContentTitle(title)
+            .setContentText(localized.getString(R.string.sensor_notification_message))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)
@@ -537,10 +552,10 @@ class HardwareSensorService @JvmOverloads constructor(
      * LOW importance + silent makes it a quiet, collapsed status entry rather than the heads-up alert
      * the shared (HIGH-importance) Chronicle channel produced.
      */
-    private fun ensureSilentSensorChannel(): String {
+    private fun ensureSilentSensorChannel(title: String): String {
         val channel = NotificationChannel(
             SENSOR_SERVICE_CHANNEL_ID,
-            getString(R.string.sensor_notification_title),
+            title,
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
             setShowBadge(false)

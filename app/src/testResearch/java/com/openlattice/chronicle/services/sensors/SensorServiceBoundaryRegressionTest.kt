@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.sensors
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.Service
 import android.content.Context
@@ -30,6 +31,9 @@ import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.STUDY_ID
+import com.openlattice.chronicle.services.upload.LocalOperationalIssue
+import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryReason
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
@@ -258,6 +262,37 @@ class SensorServiceBoundaryRegressionTest {
             controller.destroy()
             assertTrue(startup.awaitTermination(5, TimeUnit.SECONDS))
         }
+    }
+
+    @Test fun androidStoppingRestrictedSensorsRecordsAccessLoss() {
+        onPersistenceWorker {
+            AuditStores.enroll(context, db, prefs,
+                mapOf(AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true)))
+            ResearchPersistenceGate.initialize(context, ResearchPersistenceBarrier(lock))
+        }
+        val runtime = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(),
+            SensorSampleWriter { ModuleResult.Ok(it.size) }, ManualSensorRuntimeScheduler(), collectionGate = { true })
+        val startup = ScheduledThreadPoolExecutor(1)
+        val controller = ServiceController.of(HardwareSensorService(runtime, startup), null).create()
+        try {
+            assertEquals(Service.START_STICKY, controller.get().onStartCommand(null, 0, 1))
+            startup.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(runtime.isStarted)
+            shadowOf(context.getSystemService(ActivityManager::class.java)).setBackgroundRestricted(true)
+        } finally {
+            controller.destroy()
+            assertTrue(startup.awaitTermination(5, TimeUnit.SECONDS))
+        }
+        val drained = CountDownLatch(1)
+        ResearchPersistenceGate.executeAsync { drained.countDown() }
+        assertTrue(drained.await(5, TimeUnit.SECONDS))
+        assertEquals(1, onPersistenceWorker {
+            LocalUploadDiagnosticsStore.of(context).recent().filter {
+                it.moduleFamily == LocalUploadModuleFamily.SENSOR.name &&
+                    it.issue == LocalOperationalIssue.COLLECTION_ACCESS_MISSING.name
+            }.sumOf { it.count }
+        })
     }
 
     @Test fun laterPromotionRefusalStopsCollectorsAndReceiversWithoutLateSamples() {

@@ -15,6 +15,7 @@ import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringSe
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_NOTIFICATION_TAG
 import com.openlattice.chronicle.services.notifications.NOTIFICATION_DELETED_ACTION
 import com.openlattice.chronicle.services.notifications.postNotificationIfPermitted
+import com.openlattice.chronicle.services.notifications.notificationContext
 import com.openlattice.chronicle.services.notifications.userIdentificationMayRun
 import com.openlattice.chronicle.services.notifications.userIdentificationMonitorRetained
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
@@ -86,11 +87,12 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
 
         // Standard template, not a custom RemoteViews layout: Android 12+ wraps custom layouts in
         // its own header and clips them to ~48dp, which hid the prompt text on newer devices.
-        val message = context.getString(R.string.on_wake_notification_message)
-        val notificationBuilder = NotificationCompat.Builder(context, IDENTIFY_USER_CHANNEL_ID)
+        val localized = context.notificationContext()
+        val message = localized.getString(R.string.on_wake_notification_message)
+        val notificationBuilder = NotificationCompat.Builder(localized, IDENTIFY_USER_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setColor(ContextCompat.getColor(context, R.color.colorPrimary))
-            .setContentTitle(context.getString(R.string.on_wake_notification_title))
+            .setContentTitle(localized.getString(R.string.on_wake_notification_title))
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)

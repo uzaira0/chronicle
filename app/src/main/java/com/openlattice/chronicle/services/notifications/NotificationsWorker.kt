@@ -43,7 +43,6 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import com.openlattice.chronicle.telemetry.LocalTelemetry
-import com.openlattice.chronicle.utils.Utils.createNotificationChannel
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
 import java.time.OffsetDateTime
 import java.util.*
@@ -96,7 +95,7 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
         }
 
         // required by android 8.0 and higher.
-        createNotificationChannel(applicationContext)
+        applicationContext.createLocalizedNotificationChannels()
 
         try {
             enrollmentSettings = EnrollmentSettings(applicationContext)

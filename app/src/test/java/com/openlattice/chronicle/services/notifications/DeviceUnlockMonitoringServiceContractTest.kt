@@ -4,10 +4,12 @@ import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import android.Manifest
+import android.app.ActivityManager
 import android.app.AppOpsManager
 import android.app.Application
 import android.app.Activity
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.LocaleManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,6 +21,8 @@ import android.content.IntentFilter
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.LocaleList
 import android.os.Looper
 import android.os.PowerManager
 import android.os.UserManager
@@ -37,6 +41,7 @@ import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.StorageAdmission
+import com.openlattice.chronicle.collection.state.notifyStoragePause
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.models.ExtractedUsageEvent
@@ -79,6 +84,9 @@ import org.robolectric.shadows.ShadowLog
 import com.openlattice.chronicle.ui.awaitDashboardUi
 import com.openlattice.chronicle.utils.registerSystemBroadcastReceiver
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
+import com.openlattice.chronicle.services.upload.LocalOperationalIssue
+import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 
 internal fun startMonitoringCommand(service: DeviceUnlockMonitoringService, intent: Intent?, startId: Int): Int {
     val tag = DeviceUnlockMonitoringService::class.java.name
@@ -145,6 +153,50 @@ class DeviceUnlockMonitoringServiceContractTest {
             assertFalse(shadowOf(service).isForegroundStopped)
             assertEquals(3, monitoringReceivers().size)
         } finally { controller.destroy() }
+    }
+
+    @Test fun androidStoppingTheRestrictedMonitorRecordsLossAndPostsOneNotice() {
+        val controller = startForReboot()
+        val activityManager = shadowOf(app.getSystemService(ActivityManager::class.java))
+        activityManager.setBackgroundRestricted(true)
+        try {
+            startMonitoringCommand(controller.get(), Intent(), 2)
+        } finally {
+            controller.destroy()
+        }
+        assertEquals(1, unlockMonitoringAccessLosses())
+        val notice = shadowOf(manager).allNotifications.single {
+            it.extras.getCharSequence(Notification.EXTRA_TEXT)?.contains("Unrestricted") == true
+        }
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            shadowOf(notice.contentIntent).savedIntent.action)
+    }
+
+    @Test fun unexpectedMonitorDestructionRecordsLossWithoutABatteryNotice() {
+        startForReboot().destroy()
+        assertEquals(1, unlockMonitoringAccessLosses())
+        assertTrue(shadowOf(manager).allNotifications.none {
+            it.extras.getCharSequence(Notification.EXTRA_TEXT)?.contains("Unrestricted") == true
+        })
+    }
+
+    @Test fun ourOwnMonitorStopDoesNotRecordAccessLoss() {
+        val controller = startForReboot()
+        DeviceUnlockMonitoringService.stopService(app)
+        controller.destroy()
+        assertEquals(0, unlockMonitoringAccessLosses())
+    }
+
+    private fun unlockMonitoringAccessLosses(): Int {
+        val drained = CountDownLatch(1)
+        ResearchPersistenceGate.executeAsync { drained.countDown() }
+        assertTrue(drained.await(5, TimeUnit.SECONDS))
+        return onPersistenceWorker {
+            LocalUploadDiagnosticsStore.of(app).recent().filter {
+                it.moduleFamily == LocalUploadModuleFamily.USAGE_LIFECYCLE.name &&
+                    it.issue == LocalOperationalIssue.COLLECTION_ACCESS_MISSING.name
+            }.sumOf { it.count }
+        }
     }
 
     @Test
@@ -477,6 +529,44 @@ class DeviceUnlockMonitoringServiceContractTest {
         assertEquals(app.getString(R.string.on_wake_notification_message),
             notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
         assertEquals(DeviceUser.NOT_SET.stored, EnrollmentSettings(app).getCurrentUser())
+    }
+
+    @Test fun bootPromptAndStorageNoticeUseAppLanguageWithEnglishApplicationResources() {
+        val spanish = LocaleList.forLanguageTags("es-CL")
+        app.getSystemService(LocaleManager::class.java).applicationLocales = spanish
+        val localized = app.createConfigurationContext(Configuration().apply { setLocales(spanish) })
+        assertTrue(app.getString(R.string.on_wake_notification_title) != localized.getString(R.string.on_wake_notification_title))
+
+        val controller = startForReboot()
+        try {
+            val prompt = shadowOf(manager).allNotifications.single { it.channelId == IDENTIFY_USER_CHANNEL_ID }
+            assertEquals(localized.getString(R.string.on_wake_notification_title),
+                prompt.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+            assertEquals(localized.getString(R.string.on_wake_notification_message),
+                prompt.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+            assertTrue(onPersistenceWorker { notifyStoragePause(app) })
+            val notice = shadowOf(manager).allNotifications.single { it.channelId == CHANNEL_ID }
+            assertEquals(localized.getString(R.string.collection_paused_storage),
+                notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        } finally { controller.destroy() }
+    }
+
+    @Test fun lockedNotificationUsesCachedAppLanguageAndClearingPreferenceClearsTheCache() {
+        val users = shadowOf(app.getSystemService(UserManager::class.java))
+        users.setUserUnlocked(true)
+        val locales = app.getSystemService(LocaleManager::class.java)
+        locales.applicationLocales = LocaleList.forLanguageTags("es-CL")
+        val changed = Intent(Intent.ACTION_LOCALE_CHANGED)
+        NotificationLocaleReceiver().onReceive(app, changed)
+
+        locales.applicationLocales = LocaleList.getEmptyLocaleList()
+        users.setUserUnlocked(false)
+        assertEquals("es-CL", app.notificationContext().resources.configuration.locales[0].toLanguageTag())
+
+        users.setUserUnlocked(true)
+        NotificationLocaleReceiver().onReceive(app, changed)
+        users.setUserUnlocked(false)
+        assertEquals(app.resources.configuration.locales, app.notificationContext().resources.configuration.locales)
     }
 
     /**

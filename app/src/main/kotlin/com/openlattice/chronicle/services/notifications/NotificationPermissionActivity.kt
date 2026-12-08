@@ -20,7 +20,6 @@ import com.openlattice.chronicle.Enrollment
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.doMainActivity
 import com.openlattice.chronicle.utils.DeviceSettingsNavigator
-import com.openlattice.chronicle.utils.Utils
 
 class NotificationPermissionActivity : AppCompatActivity() {
     private lateinit var openSettingsBtn: Button
@@ -40,7 +39,7 @@ class NotificationPermissionActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_permission_notification)
-        Utils.createNotificationChannel(this)
+        createLocalizedNotificationChannels()
         if (hasNotificationPermission(this)) {
             doMainActivity(this, intent)
             finish()
