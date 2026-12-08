@@ -59,7 +59,7 @@ class ObservationAdmissionFailureTest(private val caller: String, private val fa
         result as ModuleResult.Failed
         assertSame(error, result.error)
         assertFalse(result.redactedMessage.contains("private admission evidence"))
-        assertEquals("observation persistence failed: ${error.javaClass.simpleName}", result.redactedMessage)
+        assertEquals("observation persistence failed", result.redactedMessage)
         assertFalse(pendingWrite)
         assertEquals(if (caller == "snapshot") 1 else 0, accounted)
     }

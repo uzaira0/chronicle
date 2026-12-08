@@ -1,9 +1,11 @@
 package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.generated.UploadDiagnosticConstraints.MAX_ERROR_TYPE_LENGTH
 import com.openlattice.chronicle.storage.DiagnosticDeliveryState
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleCallException
+import java.io.IOException
 import java.lang.reflect.UndeclaredThrowableException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -32,12 +34,11 @@ import retrofit2.http.GET
 @RunWith(RobolectricTestRunner::class)
 class LocalUploadDiagnosticsStoreTest {
     @Test
-    fun errorTypeLabelsKeepWholeUnicodeCharactersWithinTheWireLimit() {
-        val supplementary = "\uD83D\uDE00"
-        val prefix = "A".repeat(127)
-        assertEquals(prefix + supplementary, LocalUploadDiagnosticsStore.errorTypeLabel(prefix + supplementary + "Z"))
-        assertEquals(supplementary.repeat(128), LocalUploadDiagnosticsStore.errorTypeLabel(supplementary.repeat(129)))
-        assertEquals("A".repeat(128), LocalUploadDiagnosticsStore.errorTypeLabel("A".repeat(129)))
+    fun errorTypesFitTheServerContract() {
+        val labels = UploadFailureIssue.entries.map { it.errorType }
+        val identifier = Regex("[a-z][a-z0-9_]*")
+        assertEquals(labels.size, labels.toSet().size)
+        assertTrue(labels.all { it.length <= MAX_ERROR_TYPE_LENGTH && identifier.matches(it) })
     }
 
     private interface RejectingApi {
@@ -236,26 +237,29 @@ class LocalUploadDiagnosticsStoreTest {
         assertEquals(UploadFailureIssue.DNS_FAILURE, issue)
         val bucket = persistence.buckets.single()
         assertEquals(issue.name, bucket.issue)
-        assertEquals("UnknownHostException", bucket.errorType)
+        assertEquals("dns_failure", bucket.errorType)
     }
 
-    @Test fun failureCatalogClassifiesEveryCurrentFailure() {
-        val failures = mapOf(
-            UploadFailureIssue.HTTP_SERVER_ERROR to ChronicleCallException("unavailable", "https://example.invalid", "", 503),
-            UploadFailureIssue.HTTP_CLIENT_ERROR to ChronicleCallException("unauthorized", "https://example.invalid", "", 401),
-            UploadFailureIssue.TIMEOUT to SocketTimeoutException(),
-            UploadFailureIssue.DNS_FAILURE to UnknownHostException(),
-            UploadFailureIssue.TLS_FAILURE to SSLException("handshake"),
-            UploadFailureIssue.CONNECTION_FAILURE to ConnectException(),
-            UploadFailureIssue.UPLOAD_FAILURE to IllegalStateException(),
+    @Test fun failureCatalogPersistsAndUploadsEveryFixedErrorKind() {
+        val failures = listOf(
+            Triple(UploadFailureIssue.HTTP_SERVER_ERROR, "http_server_error", ChronicleCallException("unavailable", "", "", 503)),
+            Triple(UploadFailureIssue.HTTP_CLIENT_ERROR, "http_client_error", ChronicleCallException("unauthorized", "", "", 401)),
+            Triple(UploadFailureIssue.TIMEOUT, "timeout", SocketTimeoutException()),
+            Triple(UploadFailureIssue.DNS_FAILURE, "dns_failure", UnknownHostException()),
+            Triple(UploadFailureIssue.TLS_FAILURE, "tls_failure", SSLException("handshake")),
+            Triple(UploadFailureIssue.CONNECTION_FAILURE, "connection_failure", ConnectException()),
+            Triple(UploadFailureIssue.UPLOAD_FAILURE, "upload_failure", IllegalStateException()),
+            Triple(UploadFailureIssue.UPLOAD_FAILURE, "upload_failure", IOException("offline")),
         )
-        assertEquals(UploadFailureIssue.entries.toSet(), failures.keys)
-        for ((issue, error) in failures) {
+        assertEquals(UploadFailureIssue.entries.toSet(), failures.map { it.first }.toSet())
+        for ((issue, errorType, error) in failures) {
             assertEquals(issue, classifyUploadFailure(error, uploadHttpStatus(error)))
             val store = LocalUploadDiagnosticsStore(FakePersistence())
             store.recordFailure(LocalUploadModuleFamily.USAGE_LIFECYCLE, error)
             val bucket = store.pending().single()
             assertEquals(issue.name, bucket.issue)
+            assertEquals(errorType, bucket.errorType)
+            assertEquals(errorType, store.toWireEvents(listOf(bucket)).single().errorType)
         }
     }
 

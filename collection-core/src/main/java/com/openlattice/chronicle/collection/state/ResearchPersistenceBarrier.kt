@@ -129,7 +129,7 @@ public fun CollectionPersistenceGuard.writeObservation(
 } catch (error: CancellationException) {
     throw error
 } catch (error: Exception) {
-    val message = "observation persistence failed: ${error.javaClass.simpleName}"
+    val message = "observation persistence failed"
     Log.e("CollectionPersistenceGuard", message)
     ModuleResult.Failed(error, redactedMessage = message)
 }

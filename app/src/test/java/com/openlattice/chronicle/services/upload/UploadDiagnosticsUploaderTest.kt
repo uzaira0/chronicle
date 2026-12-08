@@ -106,9 +106,8 @@ class UploadDiagnosticsUploaderTest {
         archive(SERVER_DISCARDED_CAPTURE, scope, "v86-2")
         archive("AMBIGUOUS_CAPTURE_CLOCK", scope, "disputed")
         archive(SERVER_DISCARDED_CAPTURE, "${server.id}:other-enrollment", "private-other")
-        val expected = mapOf(AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING to 2,
-            AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED to 1)
-        assertEquals(expected, PendingUploadCounter.dashboardSnapshot(context).heldCaptures)
+        assertEquals(mapOf(AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING.name to 2,
+            "AMBIGUOUS_CAPTURE_CLOCK" to 1), PendingUploadCounter.heldCaptures(context))
         val submissions = mutableListOf<List<AndroidUploadDiagnosticEvent>>()
         var attempts = 0
         EnrollmentTestStores.installApi(studyApi { method, args ->
@@ -127,7 +126,8 @@ class UploadDiagnosticsUploaderTest {
         }
         assertEquals(2, attempts)
         assertEquals(submissions.first(), submissions.last())
-        assertEquals(expected, submissions.first().associate { it.captureHoldReason to it.count })
+        assertEquals(mapOf(AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING to 2, null to 1),
+            submissions.first().associate { it.captureHoldReason to it.count })
         assertTrue(submissions.first().all { it.issueCode == "SAMPLE_QUARANTINED" && it.firstOccurredAt.year > 2000 })
         assertEquals(4, db.localDataQuarantineDao().count("dataQueue"))
     }

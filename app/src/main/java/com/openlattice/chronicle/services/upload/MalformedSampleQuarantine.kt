@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.collection.state.AMBIGUOUS_CAPTURE_CLOCK
 import com.openlattice.chronicle.collection.state.currentAppVersion
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
@@ -31,7 +32,9 @@ internal fun quarantineMalformedSample(
     val now = OffsetDateTime.now()
     val scopedSourceId = "${server.id}:${server.createdAt}:$sourceId"
     db.runInTransaction {
-        if (reportOlderHolds && captureHoldReason(reason, false) != null) importHeldCaptureDiagnostics(db, server, now)
+        if (reportOlderHolds && (reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK)) {
+            importHeldCaptureDiagnostics(db, server, now)
+        }
         val inserted = db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
             id = "$sourceTable:$scopedSourceId",
             sourceTable = sourceTable,

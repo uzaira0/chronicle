@@ -34,7 +34,7 @@ class ObservationAdmissionHealthTest {
             assertTrue(result is ModuleResult.Failed)
             result as ModuleResult.Failed
             assertSame(failure, result.error)
-            assertEquals("observation persistence failed: IllegalStateException", result.redactedMessage)
+            assertEquals("observation persistence failed", result.redactedMessage)
             assertEquals(0, acknowledgments)
             assertEquals(1, rejections)
         }

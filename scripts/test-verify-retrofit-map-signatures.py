@@ -10,6 +10,12 @@ import unittest
 CHECK = runpy.run_path(str(Path(__file__).with_name('verify-retrofit-map-signatures.py')))
 MAP = 'Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;'
 ANNOTATIONS = {f'Lretrofit2/http/{name};' for name in ('HeaderMap', 'QueryMap', 'FieldMap', 'PartMap')}
+DIAGNOSTICS = '''
+enum class UploadFailureIssue(val errorType: String) {
+    TIMEOUT("timeout"),
+    UPLOAD_FAILURE("upload_failure"),
+}
+'''
 
 
 class RetrofitMapSignatureTest(unittest.TestCase):
@@ -46,6 +52,18 @@ class RetrofitMapSignatureTest(unittest.TestCase):
     def test_a_map_on_another_parameter_does_not_hide_the_defect(self):
         with self.assertRaisesRegex(ValueError, 'Ljava/lang/String;'):
             self.verify(self.dump(f'(Ljava/lang/String;{MAP})V'))
+
+    def test_upload_diagnostics_refuse_reflected_names(self):
+        expected = {'timeout', 'upload_failure'}
+        self.assertEqual(expected, CHECK['upload_diagnostic_labels'](DIAGNOSTICS))
+        for expression in ('error.javaClass.simpleName', 'error.javaClass.name', 'Failure::class.simpleName'):
+            with self.subTest(expression=expression):
+                with self.assertRaisesRegex(ValueError, 'class name'):
+                    CHECK['upload_diagnostic_labels'](f'{DIAGNOSTICS}\nval errorType = {expression}')
+
+    def test_upload_diagnostic_labels_must_be_whole_dex_strings(self):
+        dex = b'\x07timeout\x00\x13more_upload_failure\x00\x03ck2\x00'
+        self.assertEqual({'timeout'}, CHECK['diagnostic_labels_in_dex'](dex, {'timeout', 'upload_failure'}))
 
 
 if __name__ == '__main__':

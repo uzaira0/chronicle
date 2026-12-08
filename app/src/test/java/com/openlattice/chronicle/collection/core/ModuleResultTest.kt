@@ -42,9 +42,9 @@ class ModuleResultTest {
     }
 
     @Test
-    fun failedDefaultRedactedMessageFallsBackToExceptionClass() {
+    fun failedDefaultRedactedMessageHasAStableFallback() {
         val noMessage = ModuleResult.Failed(RuntimeException())
-        assertEquals("RuntimeException", noMessage.redactedMessage)
+        assertEquals("Collection failed", noMessage.redactedMessage)
         val withMessage = ModuleResult.Failed(RuntimeException("explicit cause"))
         assertEquals("explicit cause", withMessage.redactedMessage)
     }

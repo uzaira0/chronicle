@@ -10,14 +10,13 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 import java.time.OffsetDateTime
 import java.util.UUID
 
-internal fun heldCaptureCounts(db: ChronicleDb, server: UploadServerEntity): Map<AndroidCaptureHoldReason, Int> =
+internal fun heldCaptureCounts(db: ChronicleDb, server: UploadServerEntity): Map<String, Int> =
     db.localDataQuarantineDao().captureHoldCounts(server.studyId, server.participantId, server.sourceRandomDeviceId,
         "${server.id}:${server.createdAt}:", listOf(SERVER_DISCARDED_CAPTURE, AMBIGUOUS_CAPTURE_CLOCK))
-        .groupingBy { requireNotNull(captureHoldReason(it.reason, it.hasOriginalAuthorization)) }
+        .groupingBy { captureHoldReason(it.reason, it.hasOriginalAuthorization)?.name ?: it.reason }
         .fold(0) { total, group -> total + group.count }
 
 internal fun captureHoldReason(reason: String, hasOriginalAuthorization: Boolean): AndroidCaptureHoldReason? = when (reason) {
-    AMBIGUOUS_CAPTURE_CLOCK -> AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED
     SERVER_DISCARDED_CAPTURE -> if (hasOriginalAuthorization) AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE
         else AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING
     else -> null
@@ -34,7 +33,9 @@ internal fun importHeldCaptureDiagnostics(db: ChronicleDb, server: UploadServerE
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
                 id = UUID.randomUUID().toString(), studyId = server.studyId, participantId = server.participantId,
                 randomDeviceId = server.sourceRandomDeviceId, enrollmentEpoch = epoch, day = observedAt.toLocalDate().toString(),
-                moduleFamily = LocalUploadModuleFamily.LOCAL_STORE.name, issueCode = reason.name, count = count,
+                moduleFamily = LocalUploadModuleFamily.LOCAL_STORE.name,
+                issueCode = if (reason == AMBIGUOUS_CAPTURE_CLOCK) LocalOperationalIssue.SAMPLE_QUARANTINED.name else reason,
+                count = count,
                 firstOccurredAt = observedAt.toString(), lastOccurredAt = observedAt.toString(), httpStatus = null, errorType = null,
             ))
         }

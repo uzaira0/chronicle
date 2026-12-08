@@ -49,7 +49,7 @@ public sealed class ModuleResult {
      */
     public data class Failed(
         val error: Throwable,
-        val redactedMessage: String = error.message ?: error.javaClass.simpleName,
+        val redactedMessage: String = error.message ?: "Collection failed",
     ) : ModuleResult() {
         override val label: String get() = "FAILED"
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify reflected Retrofit map parameters in a release APK or AAB, after R8."""
+"""Verify Retrofit map signatures and upload diagnostic labels after R8."""
 
 import os
 from pathlib import Path
@@ -49,8 +49,28 @@ def verify_dump(path, annotations):
     return len(annotated)
 
 
+def upload_diagnostic_labels(source):
+    if re.search(r'\bjavaClass\b|::class\s*(?:\.\s*java\s*)?\.\s*(?:simpleName|name|qualifiedName|canonicalName)\b', source):
+        raise ValueError('Upload diagnostics derive a value from a class name')
+    issue_enum = re.search(r'enum class UploadFailureIssue\b[^{}]*\{([^}]*)\}', source)
+    labels = set(re.findall(r'\b[A-Z_]+\("([a-z][a-z0-9_]*)"\)', issue_enum[1])) if issue_enum else set()
+    if not labels:
+        raise ValueError('UploadFailureIssue has no fixed diagnostic labels')
+    return labels
+
+
+def diagnostic_labels_in_dex(dex, labels):
+    # These short ASCII labels are DEX strings with a one-byte UTF-16 length and a NUL terminator.
+    return {label for label in labels if bytes([len(label)]) + label.encode('ascii') + b'\0' in dex}
+
+
 def main():
     artifact, mapping = map(Path, sys.argv[1:])
+    diagnostics = Path(__file__).resolve().parents[1] / (
+        'app/src/main/java/com/openlattice/chronicle/services/upload/LocalUploadDiagnosticsStore.kt'
+    )
+    labels = upload_diagnostic_labels(diagnostics.read_text())
+    missing_labels = labels.copy()
     renamed = dict(re.findall(r'^(retrofit2\.http\.(?:HeaderMap|QueryMap|FieldMap|PartMap)) -> ([^:]+):$',
                               mapping.read_text(), re.MULTILINE))
     annotations = {'L' + renamed.get('retrofit2.http.' + name, 'retrofit2.http.' + name).replace('.', '/') + ';'
@@ -67,14 +87,19 @@ def main():
             raise ValueError('Release artifact contains no dex files')
         for index, name in enumerate(dex_entries):
             dex = work / f'{index}.dex'
-            dex.write_bytes(archive.read(name))
+            content = archive.read(name)
+            missing_labels.difference_update(diagnostic_labels_in_dex(content, missing_labels))
+            dex.write_bytes(content)
             dump = work / f'{index}.dump'
             with dump.open('w') as output:
                 subprocess.run([str(dexdumps[-1]), '-a', str(dex)], stdout=output, check=True)
             checked += verify_dump(dump, annotations)
     if not checked:
         raise ValueError('Release artifact contains no Retrofit map-annotated parameters')
+    if missing_labels:
+        raise ValueError(f'Release dex missing fixed upload diagnostic labels: {", ".join(sorted(missing_labels))}')
     print(f'OK: {checked} Retrofit map parameters carry generic java.util.Map in release dex: {artifact}')
+    print(f'OK: {len(labels)} fixed upload diagnostic labels in release dex: {artifact}')
 
 
 if __name__ == '__main__':

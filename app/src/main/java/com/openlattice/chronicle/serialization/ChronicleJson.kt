@@ -40,13 +40,13 @@ object ChronicleJson {
         .add(ChronicleDataJsonAdapterFactory)
         .add(
             PolymorphicJsonAdapterFactory.of(SourceDevice::class.java, "@class")
-                .withSubtype(AndroidDevice::class.java, AndroidDevice::class.java.name)
-                .withSubtype(IOSDevice::class.java, IOSDevice::class.java.name)
+                .withSubtype(AndroidDevice::class.java, "com.openlattice.chronicle.sources.AndroidDevice")
+                .withSubtype(IOSDevice::class.java, "com.openlattice.chronicle.sources.IOSDevice")
         )
         .add(
             PolymorphicJsonAdapterFactory.of(ChronicleSample::class.java, "@class")
-                .withSubtype(ExtractedUsageEvent::class.java, ExtractedUsageEvent::class.java.name)
-                .withSubtype(ChronicleUsageEvent::class.java, ChronicleUsageEvent::class.java.name)
+                .withSubtype(ExtractedUsageEvent::class.java, "com.openlattice.chronicle.models.ExtractedUsageEvent")
+                .withSubtype(ChronicleUsageEvent::class.java, "com.openlattice.chronicle.android.ChronicleUsageEvent")
         )
         .addLast(KotlinJsonAdapterFactory())
         .build()

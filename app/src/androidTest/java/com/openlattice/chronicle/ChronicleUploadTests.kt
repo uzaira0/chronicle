@@ -39,7 +39,7 @@ class ChronicleUploadTests {
                         request.url.encodedPath
                     )
                     val requestJson = Buffer().also { request.body?.writeTo(it) }.readUtf8()
-                    assertTrue(requestJson.contains("\"@class\":\"${AndroidDevice::class.java.name}\""))
+                    assertTrue(requestJson.contains("\"@class\":\"com.openlattice.chronicle.sources.AndroidDevice\""))
                     assertTrue(requestJson.contains("test-device-00000000-0000-0000-0000-000000000000"))
                     Response.Builder()
                         .request(request)

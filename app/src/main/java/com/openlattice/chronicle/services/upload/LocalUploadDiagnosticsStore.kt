@@ -10,7 +10,6 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
 import com.openlattice.chronicle.collection.state.CollectionHardStop
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
-import com.openlattice.chronicle.generated.UploadDiagnosticConstraints.MAX_ERROR_TYPE_LENGTH
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.STUDY_ID
@@ -50,9 +49,14 @@ enum class LocalUploadModuleFamily {
         get() = UploadQueueTable.entries.singleOrNull { it.uploaded && uploadFamily(it) == this }?.name ?: name
 }
 
-enum class UploadFailureIssue {
-    HTTP_SERVER_ERROR, HTTP_CLIENT_ERROR, TIMEOUT, DNS_FAILURE,
-    TLS_FAILURE, CONNECTION_FAILURE, UPLOAD_FAILURE,
+enum class UploadFailureIssue(val errorType: String) {
+    HTTP_SERVER_ERROR("http_server_error"),
+    HTTP_CLIENT_ERROR("http_client_error"),
+    TIMEOUT("timeout"),
+    DNS_FAILURE("dns_failure"),
+    TLS_FAILURE("tls_failure"),
+    CONNECTION_FAILURE("connection_failure"),
+    UPLOAD_FAILURE("upload_failure"),
 }
 
 enum class LocalOperationalIssue {
@@ -71,13 +75,15 @@ fun countAbandonedGateBatch(result: ModuleResult, records: Int,
 }
 
 fun recordForExpectedOwner(context: Context, expectedOwner: UploadServerEntity?,
-                           family: LocalUploadModuleFamily, issue: LocalOperationalIssue, records: Int) {
+                           family: LocalUploadModuleFamily, issue: LocalOperationalIssue, records: Int,
+                           onRecorded: (() -> Unit)? = null) {
     if (records <= 0 || expectedOwner == null) return
     runCatching {
         ResearchPersistenceGate.runIfExpectedOwner(
             context, expectedOwner,
         ) {
             LocalUploadDiagnosticsStore.of(context).recordOperational(family, issue, records)
+            onRecorded?.invoke()
             true
         }
     }.onFailure { Log.e(DIAGNOSTICS_TAG, "Unable to record enrollment-bound collection loss", it) }
@@ -134,10 +140,10 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
         occurredAt: OffsetDateTime = OffsetDateTime.now(ZoneOffset.UTC),
     ) {
         val status = uploadHttpStatus(error)
-        val cause = uploadFailureCause(error)
-        recordRedacted(LocalUploadIssueBucket(day.toString(), moduleFamily.name, classifyUploadFailure(error, status).name, 1,
+        val issue = classifyUploadFailure(error, status)
+        recordRedacted(LocalUploadIssueBucket(day.toString(), moduleFamily.name, issue.name, 1,
             firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString(),
-            httpStatus = status, errorType = errorTypeLabel(cause.javaClass.simpleName)))
+            httpStatus = status, errorType = issue.errorType))
     }
 
     fun recordOperational(
@@ -189,10 +195,9 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
     fun recent(days: Long = 7, today: LocalDate = LocalDate.now()): List<LocalUploadIssueBucket> {
         require(days > 0)
         val cutoff = today.minusDays(days - 1).toString()
-        val occurrences = synchronized(mutationLock) {
-            if (persistence is RoomUploadDiagnosticsPersistence) {
-                return@synchronized persistence.recent(cutoff, today.toString())
-            }
+        val occurrences = if (persistence is RoomUploadDiagnosticsPersistence) {
+            persistence.recent(cutoff, today.toString())
+        } else {
             persistence.load().filter { it.day >= cutoff && it.day <= today.toString() }
                 .sortedWith(compareByDescending<LocalUploadIssueBucket> { it.day }.thenBy { it.moduleFamily }.thenBy { it.issue }
                     .thenBy { it.firstOccurredAt })
@@ -252,10 +257,13 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
     fun toWireEvents(buckets: List<LocalUploadIssueBucket>): List<AndroidUploadDiagnosticEvent> =
         buckets.mapNotNull { bucket ->
             runCatching {
-                val holdReason = AndroidCaptureHoldReason.entries.firstOrNull { it.name == bucket.issue }
+                val storedHoldReason = AndroidCaptureHoldReason.entries.firstOrNull { it.name == bucket.issue }
+                val holdReason = storedHoldReason?.takeIf {
+                    it == AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING || it == AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE
+                }
                 AndroidUploadDiagnosticEvent(
                     id = bucket.id, day = LocalDate.parse(bucket.day),
-                    moduleFamily = bucket.moduleFamily, issueCode = if (holdReason == null) bucket.issue
+                    moduleFamily = bucket.moduleFamily, issueCode = if (storedHoldReason == null) bucket.issue
                         else LocalOperationalIssue.SAMPLE_QUARANTINED.name,
                     count = bucket.count,
                     firstOccurredAt = OffsetDateTime.parse(bucket.firstOccurredAt),
@@ -271,12 +279,8 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
     companion object {
         private val mutationLock = Any()
         private const val MAX_UPLOAD_BATCH = 500
-        internal fun errorTypeLabel(typeName: String): String = typeName.take(typeName.offsetByCodePoints(
-            0, minOf(typeName.codePointCount(0, typeName.length), MAX_ERROR_TYPE_LENGTH),
-        ))
-        fun of(context: Context): LocalUploadDiagnosticsStore = LocalUploadDiagnosticsStore(
-            RoomUploadDiagnosticsPersistence(context.applicationContext),
-        )
+        fun of(context: Context): LocalUploadDiagnosticsStore =
+            LocalUploadDiagnosticsStore(RoomUploadDiagnosticsPersistence(context.applicationContext))
     }
 }
 
