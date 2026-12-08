@@ -2,7 +2,6 @@ package com.openlattice.chronicle.services.upload
 
 import android.content.Context
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -79,25 +78,26 @@ object PendingUploadCounter {
             localParticipantLabels = db.userQueueEntryData().count(),
         )
 
-    fun dashboardSnapshot(context: Context, date: LocalDate = LocalDate.now()): UploadDashboardSnapshot =
+    fun uploadedToday(context: Context, date: LocalDate = LocalDate.now()): UploadTodaySummary =
         ChronicleDb.getInstance(context.applicationContext).let { db ->
             val server = exactActiveEnrollmentServer(context, db)
-            val held = server?.let {
-                ResearchPersistenceGate.runIfEnrolled(context) {
-                    if (ResearchPersistenceGate.isSameEnrolledOwner(context, server)) heldCaptureCounts(db, server)
-                    else emptyMap()
-                }
-            }.orEmpty()
-            dashboardSnapshot(db, server, date).copy(heldCaptures = held)
+            uploadedToday(db, server, date)
         }
 
-    private fun dashboardSnapshot(db: ChronicleDb, server: UploadServerEntity?, date: LocalDate): UploadDashboardSnapshot {
+    internal fun heldCaptures(context: Context): Map<String, Int> {
+        val db = ChronicleDb.getInstance(context.applicationContext)
+        val server = exactActiveEnrollmentServer(context, db) ?: return emptyMap()
+        if (!ResearchPersistenceGate.canReadHeldCaptures(context, server)) return emptyMap()
+        val counts = heldCaptureCounts(db, server)
+        return counts.takeIf { ResearchPersistenceGate.canReadHeldCaptures(context, server) }.orEmpty()
+    }
+
+    private fun uploadedToday(db: ChronicleDb, server: UploadServerEntity?, date: LocalDate): UploadTodaySummary {
         val serverId = server?.id ?: -1L
         val epoch = server?.let { "${it.id}:${it.createdAt}" }.orEmpty()
         val day = date.toString()
         val stats = db.uploadStatsDao()
-        return UploadDashboardSnapshot(
-            pending = snapshot(db),
+        return UploadTodaySummary(
             succeededToday = UploadSuccessCounts(
                 usageAndLifecycle = stats.usageUploadedOn(day, serverId, epoch),
                 sensorSamples = stats.sensorUploadedOn(day, serverId, epoch),
@@ -112,9 +112,7 @@ object PendingUploadCounter {
     }
 }
 
-data class UploadDashboardSnapshot(
-    val pending: PendingUploadCounts,
+data class UploadTodaySummary(
     val succeededToday: UploadSuccessCounts,
     val failedToday: UploadFailureCounts,
-    val heldCaptures: Map<AndroidCaptureHoldReason, Int> = emptyMap(),
 )

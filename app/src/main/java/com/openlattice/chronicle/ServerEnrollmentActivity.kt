@@ -6,6 +6,7 @@ import android.util.Log
 import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.openlattice.chronicle.databinding.ActivityServerEnrollmentBinding
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
@@ -13,12 +14,15 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.ui.openStoreRecovery
+import com.openlattice.chronicle.ui.readDashboardCard
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.format.FormatStyle
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 class ServerEnrollmentActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -36,16 +40,39 @@ class ServerEnrollmentActivity : AppCompatActivity() {
     private fun readServer(id: Long): UploadServerEntity? =
         ChronicleDb.getInstance(applicationContext).uploadServerDao().getById(id)
 
-    private fun reportStorageFailure(error: Exception, showFailure: () -> Unit = {
+    private fun showServerUnavailable() {
         binding.serverStatusMessage.setText(R.string.server_load_failed)
         binding.serverStatusMessage.visibility = View.VISIBLE
-    }) {
-        Log.e(TAG, "Server storage unavailable", error)
-        postIfCurrent {
-            if (error is LocalStoreRecoveryRequiredException) {
-                if (openStoreRecovery(error)) finish()
-            } else {
-                showFailure()
+    }
+
+    private fun <T> readLocal(
+        read: () -> T,
+        showFailure: () -> Unit = ::showServerUnavailable,
+        render: (T) -> Unit,
+    ) {
+        lifecycleScope.launch {
+            readDashboardCard({
+                try {
+                    Result.success(read())
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+            }) { result ->
+                if (isFinishing || isDestroyed) return@readDashboardCard
+                if (result == null) {
+                    showFailure()
+                } else {
+                    result.fold(render) { error ->
+                        Log.e(TAG, "Server storage unavailable", error)
+                        if (error is LocalStoreRecoveryRequiredException) {
+                            if (openStoreRecovery(error)) finish()
+                        } else {
+                            showFailure()
+                        }
+                    }
+                }
             }
         }
     }
@@ -83,27 +110,21 @@ class ServerEnrollmentActivity : AppCompatActivity() {
     }
 
     private fun loadServer(id: Long) {
-        executor.execute {
-            val server = try { readServer(id) } catch (error: Exception) {
-                reportStorageFailure(error)
-                return@execute
-            }
+        readLocal({ readServer(id) }) { server ->
             if (server != null) {
-                postIfCurrent {
-                    binding.serverNameText.setText(server.name)
-                    binding.serverUrlText.setText(server.url)
-                    binding.serverStudyIdText.setText(server.studyId)
-                    binding.serverParticipantIdText.setText(server.participantId)
-                }
+                binding.serverNameText.setText(server.name)
+                binding.serverUrlText.setText(server.url)
+                binding.serverStudyIdText.setText(server.studyId)
+                binding.serverParticipantIdText.setText(server.participantId)
             }
         }
     }
 
     private fun loadStats(serverId: Long) {
-        executor.execute {
-            try {
+        readLocal(
+            read = {
                 val stats = ChronicleDb.getInstance(applicationContext).uploadStatsDao().getRecentStats(serverId, 7)
-                val lines = if (stats.isEmpty()) null else stats.joinToString("\n") { stat ->
+                stats.takeIf { it.isNotEmpty() }?.joinToString("\n") { stat ->
                     val date = try {
                         uploadStatDay(LocalDate.parse(stat.date))
                     } catch (e: DateTimeParseException) {
@@ -120,17 +141,15 @@ class ServerEnrollmentActivity : AppCompatActivity() {
                         stat.batteryUploadFailures,
                     )
                 }
-                postIfCurrent {
-                    binding.statsContainer.visibility = View.VISIBLE
-                    binding.statsText.text = getString(R.string.server_upload_history,
-                        lines ?: getString(R.string.server_no_uploads_recorded))
-                }
-            } catch (e: Exception) {
-                reportStorageFailure(e) {
-                    binding.statsContainer.visibility = View.VISIBLE
-                    binding.statsText.setText(R.string.server_upload_history_failed)
-                }
-            }
+            },
+            showFailure = {
+                binding.statsContainer.visibility = View.VISIBLE
+                binding.statsText.setText(R.string.server_upload_history_failed)
+            },
+        ) { lines ->
+            binding.statsContainer.visibility = View.VISIBLE
+            binding.statsText.text = getString(R.string.server_upload_history,
+                lines ?: getString(R.string.server_no_uploads_recorded))
         }
     }
 
@@ -143,24 +162,18 @@ class ServerEnrollmentActivity : AppCompatActivity() {
     private fun doDelete() {
         if (editServerId <= 0) return
 
-        executor.execute {
-            val server = try { readServer(editServerId) } catch (error: Exception) {
-                reportStorageFailure(error)
-                return@execute
-            }
-            postIfCurrent {
-                when {
-                    server == null -> finish()
-                    server.apiKey.isNullOrBlank() -> Toast.makeText(
-                        this, getString(R.string.server_delete_needs_support), Toast.LENGTH_LONG,
-                    ).show()
-                    else -> MaterialAlertDialogBuilder(this)
-                        .setTitle(R.string.server_delete_confirm_title)
-                        .setMessage(R.string.server_delete_confirm_message)
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(R.string.server_delete_confirm_action) { _, _ -> beginWithdrawal() }
-                        .show()
-                }
+        readLocal({ readServer(editServerId) }) { server ->
+            when {
+                server == null -> finish()
+                server.apiKey.isNullOrBlank() -> Toast.makeText(
+                    this, getString(R.string.server_delete_needs_support), Toast.LENGTH_LONG,
+                ).show()
+                else -> MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.server_delete_confirm_title)
+                    .setMessage(R.string.server_delete_confirm_message)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.server_delete_confirm_action) { _, _ -> beginWithdrawal() }
+                    .show()
             }
         }
     }

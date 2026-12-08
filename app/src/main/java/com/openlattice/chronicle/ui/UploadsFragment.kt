@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.ui
 
+import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -10,7 +11,9 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
+import com.openlattice.chronicle.WorkSchedulingStatus
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.state.AMBIGUOUS_CAPTURE_CLOCK
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
@@ -18,12 +21,15 @@ import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.PendingUploadCounts
+import com.openlattice.chronicle.services.upload.PendingUploadCounter
 import com.openlattice.chronicle.services.upload.missingAccessFamilies
 import com.openlattice.chronicle.services.upload.requiredAccessFamilies
-import com.openlattice.chronicle.services.upload.UploadDashboardSnapshot
+import com.openlattice.chronicle.services.upload.UploadTodaySummary
 import com.openlattice.chronicle.services.upload.UploadDestinationIssue
 import com.openlattice.chronicle.services.upload.UploadFailureIssue
+import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.utils.Utils
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -58,18 +64,77 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
 
     override fun onResume() {
         super.onResume()
+        val view = requireView()
+        val app = requireContext().applicationContext
+        val copy = app.copyResolver()
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-            // Grants change only in system Settings, which resumes this fragment on return.
-            val environment = withContext(Dispatchers.IO) {
-                CollectionCapabilityResolver.snapshot(requireContext().applicationContext)
+            refreshDashboardCard({ PendingUploadCounter.snapshot(ChronicleDb.getInstance(app)) }) { pending ->
+                view.findViewById<TextView>(R.id.uploadsRemaining).text = pending?.let {
+                    getString(R.string.uploads_remaining, it.total)
+                } ?: getString(R.string.dashboard_uploads_unavailable)
+                view.findViewById<TextView>(R.id.uploadsBreakdown).text = pending?.let {
+                    renderPendingUploads(it, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, BuildConfig.HAS_APP_NETWORK_USAGE, copy)
+                }.orEmpty()
             }
-            while (true) {
-                val snapshot = DashboardDataRepository.load(requireContext())
-                val missingNow = missingAccessFamilies(activeModulePermissionStatus(snapshot.collectionModules, environment))
-                val requiredNow = requiredAccessFamilies(snapshot.collectionModules, environment)
-                view?.let { bind(it, snapshot, missingNow, requiredNow) }
-                delay(DASHBOARD_REFRESH_MS)
+            refreshDashboardCard({
+                DashboardDataRepository.lastUpload(app) to PendingUploadCounter.uploadedToday(app)
+            }) { summary ->
+                view.findViewById<TextView>(R.id.uploadsAtAGlance).text = summary?.let {
+                    renderUploadsAtAGlance(it.first, it.second, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, copy)
+                } ?: getString(R.string.dashboard_upload_summary_unavailable)
             }
+
+            refreshDetails(view, app, copy)
+        }
+    }
+
+    private fun CoroutineScope.refreshDetails(view: View, app: Context, copy: CopyResolver) {
+        val environment by lazy(LazyThreadSafetyMode.NONE) { CollectionCapabilityResolver.snapshot(app) }
+        var serverHistory: String? = null
+        var localIssues: String? = null
+        var held: String? = null
+        fun bindHistory() {
+            val scheduling = if (WorkSchedulingStatus.unavailable) getString(R.string.work_scheduling_unavailable) else ""
+            view.findViewById<TextView>(R.id.uploadsHistory).text =
+                listOfNotNull(scheduling, held, serverHistory, localIssues).filter(String::isNotBlank)
+                    .joinToString("\n\n").ifBlank {
+                        if (serverHistory != null && localIssues != null && held != null) {
+                            getString(R.string.uploads_none_configured)
+                        } else ""
+                    }
+        }
+        refreshDashboardCard({ DashboardDataRepository.servers(app) }) { servers ->
+            serverHistory = servers?.joinToString("\n\n") {
+                renderUploadHistory(it, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, copy)
+            } ?: getString(R.string.dashboard_upload_history_unavailable)
+            bindHistory()
+        }
+        refreshDashboardCard({
+            val issues = DashboardDataRepository.uploadDiagnostics(app)
+            if (issues.isNullOrEmpty()) issues?.let { "" } else {
+                val modules = DashboardDataRepository.collectionModules(app)
+                renderLocalUploadIssues(
+                    issues, copy,
+                    missingAccessFamilies(activeModulePermissionStatus(modules, environment)),
+                    requiredAccessFamilies(modules, environment),
+                )
+            }
+        }) { issues ->
+            localIssues = issues ?: getString(R.string.upload_diagnostics_unavailable)
+            bindHistory()
+        }
+        refreshDashboardCard({ PendingUploadCounter.heldCaptures(app) }) { counts ->
+            held = when {
+                counts == null -> getString(R.string.dashboard_held_uploads_unavailable)
+                counts.isEmpty() -> ""
+                else -> getString(
+                    R.string.uploads_held_captures,
+                    counts[AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING.name] ?: 0,
+                    counts[AMBIGUOUS_CAPTURE_CLOCK] ?: 0,
+                    counts[AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE.name] ?: 0,
+                )
+            }
+            bindHistory()
         }
     }
 
@@ -78,58 +143,12 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
         refreshJob = null
         super.onPause()
     }
-
-    private fun bind(
-        view: View,
-        snapshot: DashboardSnapshot,
-        missingNow: Set<LocalUploadModuleFamily>,
-        requiredNow: Set<LocalUploadModuleFamily>,
-    ) {
-        val pending = snapshot.uploads.pending
-        view.findViewById<TextView>(R.id.uploadsRemaining).text =
-            getString(R.string.uploads_remaining, pending.total)
-        view.findViewById<TextView>(R.id.uploadsAtAGlance).text = renderUploadsAtAGlance(
-            lastUpload = snapshot.lastUpload,
-            uploads = snapshot.uploads,
-            includeRestricted = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-            copy = requireContext().copyResolver(),
-        )
-        view.findViewById<TextView>(R.id.uploadsBreakdown).text =
-            renderPendingUploads(
-                pending = pending,
-                includeRestricted = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-                includeAppNetwork = BuildConfig.HAS_APP_NETWORK_USAGE,
-                copy = requireContext().copyResolver(),
-            )
-        val serverHistory = snapshot.servers.joinToString("\n\n") { server ->
-                renderUploadHistory(
-                    server = server,
-                    includeRestricted = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-                    copy = requireContext().copyResolver(),
-                )
-            }
-        val localIssues = if (snapshot.localUploadDiagnosticsAvailable) {
-            renderLocalUploadIssues(snapshot.localUploadIssues, requireContext().copyResolver(), missingNow, requiredNow)
-        } else getString(R.string.upload_diagnostics_unavailable)
-        val holds = snapshot.uploads.heldCaptures
-        val held = if (holds.isEmpty()) "" else getString(
-            R.string.uploads_held_captures,
-            holds[AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING] ?: 0,
-            holds[AndroidCaptureHoldReason.CAPTURE_CLOCK_DISPUTED] ?: 0,
-            holds[AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE] ?: 0,
-        )
-        val scheduling = if (snapshot.workSchedulingAvailable) "" else getString(R.string.work_scheduling_unavailable)
-        view.findViewById<TextView>(R.id.uploadsHistory).text = listOf(scheduling, held, serverHistory, localIssues)
-            .filter(String::isNotBlank)
-            .joinToString("\n\n")
-            .ifBlank { getString(R.string.uploads_none_configured) }
-    }
 }
 
 /** The Overview's last successful upload, then today's succeeded and failed uploads. */
 internal fun renderUploadsAtAGlance(
     lastUpload: String,
-    uploads: UploadDashboardSnapshot,
+    uploads: UploadTodaySummary,
     includeRestricted: Boolean,
     copy: CopyResolver,
 ): String {

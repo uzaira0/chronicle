@@ -59,6 +59,7 @@ import com.openlattice.chronicle.services.notifications.notificationPopsUp
 import com.openlattice.chronicle.services.notifications.notificationSettingsIntent
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
+import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.utils.DeviceSettingsNavigator
 import com.openlattice.chronicle.utils.ExternalLinks
@@ -66,6 +67,7 @@ import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -118,6 +120,11 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         view?.let { refresh(it) }
     }
 
+    override fun onPause() {
+        refreshJob?.cancel()
+        super.onPause()
+    }
+
     private fun bindControls(view: View) {
         view.findViewById<MaterialButton>(R.id.surveyNotificationSettingsButton).setOnClickListener {
             DeviceSettingsNavigator.open(requireContext(), notificationSettingsIntent(requireContext(), CHANNEL_ID))
@@ -128,6 +135,56 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         view.findViewById<MaterialButton>(R.id.oemSettingsButton).setOnClickListener {
             OemBackgroundGuidanceDialog().show(parentFragmentManager, "oemBackgroundGuidance")
         }
+        bindIdentificationControls(view)
+
+        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
+            view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch)
+                .setOnClickListener { toggle ->
+                    if (refreshingControls) return@setOnClickListener
+                    val granted = hasNotificationListenerAccess(requireContext())
+                    (toggle as MaterialSwitch).isChecked = granted
+                    // Turning granted access off needs no module and no disclosure: Android's own screen does it.
+                    if (granted) openNotificationListenerSettings()
+                    else confirmNotificationAccess()
+                }
+        }
+
+        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).setOnClickListener {
+            val app = requireContext().applicationContext
+            viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
+                readDashboardCard({
+                    listOfNotNull(ChronicleDb.getInstance(app).uploadServerDao().getConfiguredServer()?.id)
+                }) { ids ->
+                    if (ids == null) {
+                        Toast.makeText(app, R.string.dashboard_study_unavailable, Toast.LENGTH_LONG).show()
+                    } else {
+                        val intent = Intent(requireContext(), ServerEnrollmentActivity::class.java)
+                        ids.firstOrNull()?.let { intent.putExtra(ServerEnrollmentActivity.EXTRA_SERVER_ID, it) }
+                        startActivity(intent)
+                    }
+                }
+            }
+        }
+        view.findViewById<MaterialButton>(R.id.openSourceLicensesButton).setOnClickListener {
+            startActivity(Intent(requireContext(), LicensesActivity::class.java))
+        }
+        view.findViewById<MaterialButton>(R.id.privacyPolicyButton).setOnClickListener {
+            startActivity(Intent(requireContext(), PlatformPolicyActivity::class.java))
+        }
+        view.findViewById<MaterialButton>(R.id.studyWithdrawalSettingsButton).setOnClickListener {
+            activeStudyWithdrawalUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
+        }
+        view.findViewById<MaterialButton>(R.id.reminderTimingButton).apply {
+            visibility = if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS && Build.VERSION.SDK_INT >= 31)
+                View.VISIBLE else View.GONE
+            setOnClickListener { showReminderTimingOptions() }
+        }
+        view.findViewById<MaterialButton>(R.id.studyPrivacyPolicyButton).setOnClickListener {
+            activeStudyPrivacyUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
+        }
+    }
+
+    private fun bindIdentificationControls(view: View) {
         view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).setOnClickListener { clicked ->
             if (refreshingControls) return@setOnClickListener
             val toggle = clicked as MaterialSwitch
@@ -167,46 +224,6 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
 
         view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).setOnClickListener {
             openIdentifyUserNotificationSettings()
-        }
-
-        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch)
-                .setOnClickListener { toggle ->
-                    if (refreshingControls) return@setOnClickListener
-                    val granted = hasNotificationListenerAccess(requireContext())
-                    (toggle as MaterialSwitch).isChecked = granted
-                    // Turning granted access off needs no module and no disclosure: Android's own screen does it.
-                    if (granted) openNotificationListenerSettings()
-                    else confirmNotificationAccess()
-                }
-        }
-
-        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).setOnClickListener {
-            viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-                val snapshot = DashboardDataRepository.load(requireContext())
-                val intent = Intent(requireContext(), ServerEnrollmentActivity::class.java)
-                snapshot.servers.firstOrNull()?.let {
-                    intent.putExtra(ServerEnrollmentActivity.EXTRA_SERVER_ID, it.id)
-                }
-                startActivity(intent)
-            }
-        }
-        view.findViewById<MaterialButton>(R.id.openSourceLicensesButton).setOnClickListener {
-            startActivity(Intent(requireContext(), LicensesActivity::class.java))
-        }
-        view.findViewById<MaterialButton>(R.id.privacyPolicyButton).setOnClickListener {
-            startActivity(Intent(requireContext(), PlatformPolicyActivity::class.java))
-        }
-        view.findViewById<MaterialButton>(R.id.studyWithdrawalSettingsButton).setOnClickListener {
-            activeStudyWithdrawalUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
-        }
-        view.findViewById<MaterialButton>(R.id.reminderTimingButton).apply {
-            visibility = if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS && Build.VERSION.SDK_INT >= 31)
-                View.VISIBLE else View.GONE
-            setOnClickListener { showReminderTimingOptions() }
-        }
-        view.findViewById<MaterialButton>(R.id.studyPrivacyPolicyButton).setOnClickListener {
-            activeStudyPrivacyUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
         }
     }
 
@@ -349,100 +366,73 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         view.findViewById<View>(R.id.deviceUserPanel).visibility = View.GONE
         view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).visibility = View.GONE
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-            val state = withContext(Dispatchers.IO) {
-                val settings = EnrollmentSettings(appContext)
-                val activeEnrollment = ResearchPersistenceGate.isActiveEnrollment(appContext)
-                val userIdentificationAuthorized =
-                    activeEnrollment &&
-                        settings.isUserIdentificationStudyAuthorized() &&
-                        CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION)
-                val userIdentificationPreferenceEnabled =
-                    userIdentificationAuthorized && settings.isUserIdentificationEnabled()
-                SettingsRefreshState(
-                    withdrawal = WithdrawalStateStore(appContext).state(),
-                    access = SettingsAccessState(
-                        surveyReminderEnabled = BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS &&
-                            (settings.getAwarenessNotificationsEnabled() || settings.getMobileReminderRequestCodes().isNotEmpty()),
-                        surveyNotificationGranted = hasNotificationPermission(appContext, CHANNEL_ID),
-                        batteryExempt = hasIgnoreBatteryOptimization(appContext),
-                        monitoringAuthorized = deviceMonitoringMayRun(appContext),
-                    ),
-                    activeEnrollment = activeEnrollment,
-                    userIdentificationAuthorized = userIdentificationAuthorized,
-                    userIdentificationPreferenceEnabled = userIdentificationPreferenceEnabled,
-                    notificationPermissionGranted = hasNotificationPermission(appContext, IDENTIFY_USER_CHANNEL_ID),
-                    promptPopsUp = notificationPopsUp(appContext, IDENTIFY_USER_CHANNEL_ID),
-                    runtimeStartDeferred = UnlockMonitoringRuntimeStatus.isDeferred(appContext),
-                    currentUser = settings.getCurrentUser(),
-                    snapshot = DashboardDataRepository.load(appContext),
-                    notificationListenerGranted = hasNotificationListenerAccess(appContext),
-                )
+            launch {
+                readSettingsCard({
+                    DashboardDataRepository.enrollment(appContext) to
+                        DashboardDataRepository.servers(appContext, includeHistory = false)
+                }) { study ->
+                    renderStudy(view, study?.first, study?.second.orEmpty())
+                }
             }
-            if (this@SettingsHomeFragment.view !== view) return@launch
-            renderRefresh(view, state)
+            readSettingsCard({
+                readSettingsState(appContext)
+            }) { state ->
+                if (state != null) {
+                    renderRefresh(view, state)
+                } else {
+                    view.findViewById<TextView>(R.id.identifyUserStatus).apply {
+                        setText(R.string.dashboard_settings_unavailable)
+                        visibility = View.VISIBLE
+                    }
+                }
+            }
         }
+    }
+
+    private fun readSettingsState(appContext: Context): SettingsRefreshState {
+        val settings = EnrollmentSettings(appContext)
+        val activeEnrollment = ResearchPersistenceGate.isActiveEnrollment(appContext)
+        val userIdentificationAuthorized =
+            activeEnrollment &&
+                settings.isUserIdentificationStudyAuthorized() &&
+                CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION)
+        val userIdentificationPreferenceEnabled =
+            userIdentificationAuthorized && settings.isUserIdentificationEnabled()
+        return SettingsRefreshState(
+            withdrawal = WithdrawalStateStore(appContext).state(),
+            access = SettingsAccessState(
+                surveyReminderEnabled = BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS &&
+                    (settings.getAwarenessNotificationsEnabled() || settings.getMobileReminderRequestCodes().isNotEmpty()),
+                surveyNotificationGranted = hasNotificationPermission(appContext, CHANNEL_ID),
+                batteryExempt = hasIgnoreBatteryOptimization(appContext),
+                monitoringAuthorized = deviceMonitoringMayRun(appContext),
+            ),
+            activeEnrollment = activeEnrollment,
+            userIdentificationAuthorized = userIdentificationAuthorized,
+            userIdentificationPreferenceEnabled = userIdentificationPreferenceEnabled,
+            notificationPermissionGranted = hasNotificationPermission(appContext, IDENTIFY_USER_CHANNEL_ID),
+            promptPopsUp = notificationPopsUp(appContext, IDENTIFY_USER_CHANNEL_ID),
+            runtimeStartDeferred = UnlockMonitoringRuntimeStatus.isDeferred(appContext),
+            currentUser = settings.getCurrentUser(),
+            moduleStates = DashboardDataRepository.collectionModules(appContext),
+            notificationListenerGranted = hasNotificationListenerAccess(appContext),
+        )
     }
 
     private fun renderRefresh(view: View, state: SettingsRefreshState) {
         val withdrawalState = state.withdrawal
         val activeEnrollment = state.activeEnrollment
-        val userIdentificationRuntime = userIdentificationRuntimeState(
-            authorized = state.userIdentificationAuthorized,
-            preferenceEnabled = state.userIdentificationPreferenceEnabled,
-            notificationPermissionGranted = state.notificationPermissionGranted,
-            runtimeStartDeferred = state.runtimeStartDeferred,
-            promptPopsUp = state.promptPopsUp,
-        )
-        val userIdentificationControls = userIdentificationControlState(
-            activeEnrollment = activeEnrollment,
-            studyAuthorized = state.userIdentificationAuthorized,
-            participantEnabled = userIdentificationRuntime.effective,
-        )
         renderPlatformAccess(view, state.access, activeEnrollment)
         refreshingControls = true
         try {
-            view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).apply {
-                visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
-                isChecked = userIdentificationRuntime.effective
-                isEnabled = userIdentificationControls.switchEnabled
-            }
-            view.findViewById<TextView>(R.id.identifyUserStatus).apply {
-                visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
-                text = getString(
-                    when (userIdentificationRuntime) {
-                        UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ->
-                            R.string.identify_user_status_notification_recovery
-                        UserIdentificationRuntimeState.START_DEFERRED -> R.string.identify_user_status_start_deferred
-                        UserIdentificationRuntimeState.RUNNING_SILENT -> R.string.identify_user_status_silent
-                        UserIdentificationRuntimeState.RUNNING -> R.string.identify_user_status_active
-                        UserIdentificationRuntimeState.OFF -> R.string.identify_user_status_off
-                    },
-                )
-            }
-            view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).visibility =
-                if (userIdentificationControls.visible &&
-                    (userIdentificationRuntime == UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ||
-                        userIdentificationRuntime == UserIdentificationRuntimeState.RUNNING_SILENT)
-                ) View.VISIBLE else View.GONE
-            val currentUser = state.currentUser
-            view.findViewById<View>(R.id.deviceUserPanel).visibility =
-                if (userIdentificationControls.deviceUserChoiceVisible) View.VISIBLE else View.GONE
-            view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
-                check(
-                    when (DeviceUser.fromStored(currentUser)) {
-                        DeviceUser.STUDY_PARTICIPANT -> R.id.deviceUserParticipant
-                        DeviceUser.SOMEONE_ELSE -> R.id.deviceUserSomeoneElse
-                        DeviceUser.NOT_SET, null -> R.id.deviceUserUnset
-                    },
-                )
-            }
+            renderIdentificationControls(view, state)
             view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).apply {
                 val shown = notificationAccessControlShown(
                     buildAllows = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
                     mayBeRequested = notificationAccessMayBeRequested(
                         activeEnrollment = activeEnrollment,
                         withdrawalState = withdrawalState,
-                        moduleStates = state.snapshot.collectionModules,
+                        moduleStates = state.moduleStates,
                     ),
                     granted = state.notificationListenerGranted,
                 )
@@ -459,22 +449,71 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         } else {
             DeviceUnlockMonitoringService.stopService(requireContext().applicationContext)
         }
-        val snapshot = state.snapshot
-        view.findViewById<TextView>(R.id.settingsServerSummary).text =
-            activeEnrollmentSummary(
-                studyId = snapshot.studyId,
-                participantId = snapshot.participantId,
-                server = snapshot.servers.firstOrNull(),
-                copy = requireContext().copyResolver(),
+    }
+
+    private fun renderIdentificationControls(view: View, state: SettingsRefreshState) {
+        val userIdentificationRuntime = userIdentificationRuntimeState(
+            authorized = state.userIdentificationAuthorized,
+            preferenceEnabled = state.userIdentificationPreferenceEnabled,
+            notificationPermissionGranted = state.notificationPermissionGranted,
+            runtimeStartDeferred = state.runtimeStartDeferred,
+            promptPopsUp = state.promptPopsUp,
+        )
+        val userIdentificationControls = userIdentificationControlState(
+            activeEnrollment = state.activeEnrollment,
+            studyAuthorized = state.userIdentificationAuthorized,
+            participantEnabled = userIdentificationRuntime.effective,
+        )
+        view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).apply {
+            visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
+            isChecked = userIdentificationRuntime.effective
+            isEnabled = userIdentificationControls.switchEnabled
+        }
+        view.findViewById<TextView>(R.id.identifyUserStatus).apply {
+            visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
+            text = getString(
+                when (userIdentificationRuntime) {
+                    UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ->
+                        R.string.identify_user_status_notification_recovery
+                    UserIdentificationRuntimeState.START_DEFERRED -> R.string.identify_user_status_start_deferred
+                    UserIdentificationRuntimeState.RUNNING_SILENT -> R.string.identify_user_status_silent
+                    UserIdentificationRuntimeState.RUNNING -> R.string.identify_user_status_active
+                    UserIdentificationRuntimeState.OFF -> R.string.identify_user_status_off
+                },
             )
-        activeStudyPrivacyUrl = snapshot.servers.firstOrNull()?.privacyPolicyUrl
-        activeStudyWithdrawalUrl = snapshot.servers.firstOrNull()?.withdrawalUrl
+        }
+        view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).visibility =
+            if (userIdentificationControls.visible &&
+                (userIdentificationRuntime == UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ||
+                    userIdentificationRuntime == UserIdentificationRuntimeState.RUNNING_SILENT)
+            ) View.VISIBLE else View.GONE
+        val currentUser = state.currentUser
+        view.findViewById<View>(R.id.deviceUserPanel).visibility =
+            if (userIdentificationControls.deviceUserChoiceVisible) View.VISIBLE else View.GONE
+        view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
+            check(
+                when (DeviceUser.fromStored(currentUser)) {
+                    DeviceUser.STUDY_PARTICIPANT -> R.id.deviceUserParticipant
+                    DeviceUser.SOMEONE_ELSE -> R.id.deviceUserSomeoneElse
+                    DeviceUser.NOT_SET, null -> R.id.deviceUserUnset
+                },
+            )
+        }
+    }
+
+    private fun renderStudy(view: View, enrollment: DashboardEnrollment?, servers: List<UploadServerSummary>) {
+        val server = servers.firstOrNull()
+        view.findViewById<TextView>(R.id.settingsServerSummary).text =
+            if (enrollment == null) getString(R.string.dashboard_study_unavailable)
+            else activeEnrollmentSummary(enrollment.studyId, enrollment.participantId, server, requireContext().copyResolver())
+        activeStudyPrivacyUrl = server?.privacyPolicyUrl
+        activeStudyWithdrawalUrl = server?.withdrawalUrl
         view.findViewById<MaterialButton>(R.id.studyWithdrawalSettingsButton).apply {
             visibility = if (activeStudyWithdrawalUrl == null) View.GONE else View.VISIBLE
             isEnabled = activeStudyWithdrawalUrl != null
         }
         view.findViewById<TextView>(R.id.studyPolicyEffectiveAt).apply {
-            val effective = snapshot.servers.firstOrNull()?.policyEffectiveAt
+            val effective = server?.policyEffectiveAt
             visibility = if (effective == null) View.GONE else View.VISIBLE
             text = effective?.let { getString(R.string.study_policy_effective_at, it) }
         }
@@ -482,9 +521,8 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             visibility = if (activeStudyPrivacyUrl == null) View.GONE else View.VISIBLE
             isEnabled = activeStudyPrivacyUrl != null
         }
-        bindServerList(view, snapshot.servers)
-        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).isEnabled =
-            snapshot.servers.isNotEmpty()
+        bindServerList(view, servers)
+        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).isEnabled = server != null
     }
 
     private fun confirmNotificationAccess() {
@@ -510,7 +548,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     private fun withNotificationAccessAllowed(onAllowed: (Set<AndroidCollectionSource>) -> Unit) {
         val appContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-            val activeModules = withContext(Dispatchers.IO) {
+            readDashboardCard({
                 val moduleStates = CollectionLoopStore.of(appContext).loadAll().values
                 if (notificationAccessMayBeRequested(
                     activeEnrollment = ResearchPersistenceGate.isActiveEnrollment(appContext),
@@ -521,17 +559,15 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 } else {
                     emptySet()
                 }
-            }
-            if (!isAdded || view == null) return@launch
-            if (activeModules.isNotEmpty()) {
-                onAllowed(activeModules)
-            } else {
-                Toast.makeText(
-                    requireContext(),
-                    getString(R.string.settings_notification_access_needs_module),
-                    Toast.LENGTH_LONG,
-                ).show()
-                view?.let(::refresh)
+            }) { activeModules ->
+                if (!activeModules.isNullOrEmpty()) {
+                    onAllowed(activeModules)
+                } else {
+                    val message = if (activeModules == null) R.string.dashboard_settings_unavailable
+                        else R.string.settings_notification_access_needs_module
+                    Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+                    if (activeModules != null) view?.let(::refresh)
+                }
             }
         }
     }
@@ -554,7 +590,6 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                     server.name,
                     server.healthLabel,
                     server.url,
-                    getString(server.uploadsLabel),
                 )
                 setOnClickListener { openServer(server.id) }
             })
@@ -586,6 +621,10 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             view?.let { refresh(it) }
         }
     }
+}
+
+private suspend fun <T : Any> readSettingsCard(read: () -> T, bind: (T?) -> Unit) {
+    while (!readDashboardCard(read, bind)) delay(DASHBOARD_REFRESH_MS)
 }
 
 internal enum class IdentifyUserNotificationAction {
@@ -635,7 +674,7 @@ private data class SettingsRefreshState(
     val promptPopsUp: Boolean,
     val runtimeStartDeferred: Boolean,
     val currentUser: String?,
-    val snapshot: DashboardSnapshot,
+    val moduleStates: List<CollectionModuleState>,
     val notificationListenerGranted: Boolean,
 )
 

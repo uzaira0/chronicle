@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
 import androidx.core.graphics.Insets
@@ -19,6 +20,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.openlattice.chronicle.Enrollment
 import com.openlattice.chronicle.LocalStoreRecoveryActivity
 import com.openlattice.chronicle.MainActivity
@@ -104,34 +106,65 @@ class ScreenLayoutTest(
                 val bars = if (Build.VERSION.SDK_INT >= 35) applySystemBars(root) else Rect()
                 issues = LayoutChecks.run(root, bars) + LayoutChecks.accessibility(root,
                     if (device == Device.PHONE_DARK) root.drawToBitmap() else null)
-                if (screen == Screen.CONSENT && locale == "es") {
-                    val toolbar = root.findViewById<Toolbar>(androidx.appcompat.R.id.action_bar)
-                    val title = toolbar.children.filterIsInstance<TextView>().single { it.text == toolbar.title }
-                    assertEquals("Spanish collection setup title must fit", 0, title.layout.getEllipsisCount(0))
-                }
-                if (device == Device.TABLET_LANDSCAPE) {
-                    listOf(R.id.overviewContent, R.id.uploadsContent, R.id.settingsHomeContent, R.id.dataSharingContent)
-                        .mapNotNull { root.findViewById<View>(it) }
-                        .forEach { content -> assertTrue("Expanded content must stay within its readable column",
-                            content.width <= activity.resources.getDimensionPixelSize(R.dimen.chronicle_content_max_width)) }
-                }
-                if (Build.VERSION.SDK_INT == 36 && GOLDEN(screen, device, locale)) {
-                    if (COMPARES_OR_RECORDS_GOLDENS) assertHostFormatsDigitsLikeTheGoldens()
-                    root.captureRoboImage(
-                        "src/testOpen/screenshots/${screen.name.lowercase()}_${device.name.lowercase()}_$locale.png",
-                        // Any changed pixel fails: native Robolectric rendering is deterministic, and a
-                        // 1% budget let a changed word (well under 1% of a screen) pass unnoticed.
-                        roborazziOptions = RoborazziOptions(
-                            compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0f),
-                        ),
-                    )
-                }
+                checkScreenContent(activity, root)
+                verifyGolden(root)
             }
             assertTrue(
                 "$screen on $device [$locale] SDK ${Build.VERSION.SDK_INT}:\n  " + issues.joinToString("\n  "),
                 issues.isEmpty(),
             )
         }
+    }
+
+    private fun checkScreenContent(activity: Activity, root: View) {
+        if (screen == Screen.DATA_SHARING) checkSharingRows(root)
+        if (screen == Screen.CONSENT && locale == "es") {
+            val toolbar = root.findViewById<Toolbar>(androidx.appcompat.R.id.action_bar)
+            val title = toolbar.children.filterIsInstance<TextView>().single { it.text == toolbar.title }
+            assertEquals("Spanish collection setup title must fit", 0, title.layout.getEllipsisCount(0))
+        }
+        if (device == Device.TABLET_LANDSCAPE) {
+            listOf(R.id.overviewContent, R.id.uploadsContent, R.id.settingsHomeContent, R.id.dataSharingContent)
+                .mapNotNull { root.findViewById<View>(it) }
+                .forEach { content -> assertTrue("Expanded content must stay within its readable column",
+                    content.width <= activity.resources.getDimensionPixelSize(R.dimen.chronicle_content_max_width)) }
+        }
+    }
+
+    private fun verifyGolden(root: View) {
+        if (Build.VERSION.SDK_INT != 36 || !GOLDEN(screen, device, locale)) return
+        if (COMPARES_OR_RECORDS_GOLDENS) assertHostFormatsDigitsLikeTheGoldens()
+        root.captureRoboImage(
+            "src/testOpen/screenshots/${screen.name.lowercase()}_${device.name.lowercase()}_$locale.png",
+            // Keep native rendering comparisons exact so even a changed word fails.
+            roborazziOptions = RoborazziOptions(
+                compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0f),
+            ),
+        )
+    }
+
+    private fun checkSharingRows(root: View) {
+        val context = root.context
+        val allowed = listOf(R.string.ds_status_on, R.string.ds_status_required_collecting, R.string.ds_status_allowed)
+            .map(context::getString)
+        val unavailable = listOf(R.string.ds_status_device_unavailable, R.string.ds_sensor_unavailable)
+            .map(context::getString)
+        val rows = listOf(R.id.appUsageModuleList, R.id.sensorToggleList).flatMap { id ->
+            root.findViewById<ViewGroup>(id).children.filterIsInstance<ViewGroup>().toList()
+        }
+        var checkedRows = 0
+        val labeledRows = rows.mapNotNull { row ->
+            val label = (row.getChildAt(0) as? TextView)?.text ?: return@mapNotNull null
+            label.lineSequence().drop(1).firstOrNull()?.let { status -> Triple(row, label, status) }
+        }
+        for ((row, label, status) in labeledRows) {
+            val toggle = row.children.filterIsInstance<MaterialSwitch>().singleOrNull()
+            if (status in unavailable) assertTrue("Unavailable row has a switch: $label", toggle == null)
+            if (toggle == null) continue
+            checkedRows++
+            assertEquals(label.toString(), status in allowed, toggle.isChecked)
+        }
+        assertTrue("Data Sharing has no collection switches to check", checkedRows > 0)
     }
 
     private fun intent(context: Context): Intent = when (screen) {

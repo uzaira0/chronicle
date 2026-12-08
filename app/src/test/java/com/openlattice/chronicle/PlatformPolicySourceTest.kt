@@ -26,14 +26,16 @@ class PlatformPolicySourceTest {
     @Test fun dashboardValuesHaveAnInitialLoadingState() {
         Robolectric.buildActivity(PlatformPolicyActivity::class.java).setup().use { host ->
             val activity = host.get()
-            val layouts = mapOf(R.layout.fragment_overview to listOf(R.id.overviewStudyId, R.id.overviewParticipantId,
-                R.id.overviewLastUpload, R.id.overviewLatestTimestamp, R.id.overviewCollectionStatus, R.id.overviewServerHealth),
-                R.layout.fragment_uploads to listOf(R.id.uploadsRemaining),
-                R.layout.fragment_data_sharing to listOf(R.id.sensorsSummary),
-                R.layout.fragment_settings_home to listOf(R.id.settingsServerSummary))
-            for ((layout, ids) in layouts) {
+            val layouts = mapOf(
+                R.layout.fragment_overview to R.id.overviewStudyId,
+                R.layout.fragment_uploads to R.id.uploadsRemaining,
+                R.layout.fragment_data_sharing to R.id.dataSharingPausedBanner,
+                R.layout.fragment_settings_home to R.id.settingsServerSummary,
+            )
+            for ((layout, id) in layouts) {
                 val view = activity.layoutInflater.inflate(layout, null)
-                for (id in ids) assertEquals(activity.getString(R.string.dashboard_loading), view.findViewById<TextView>(id).text.toString())
+                assertEquals(activity.getString(R.string.dashboard_reading_local_data),
+                    view.findViewById<TextView>(id).text.toString())
             }
         }
     }

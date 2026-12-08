@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import android.os.PowerManager
 import android.view.View
 import android.widget.TextView
@@ -33,6 +34,7 @@ import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.storage.ChronicleDb
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -182,6 +184,32 @@ class ActiveEnrollmentSummaryTest {
     }
 
     @Test @Config(sdk = [34], shadows = [HeldBatteryExemption::class])
+    fun settingsControlsRecoverAfterOneSlowReadWithoutLeavingTheScreen() {
+        AuditStores.install(context, enrolled = true)
+        val fragment = SettingsHomeFragment()
+        HeldBatteryExemption.holdNextRead()
+        try {
+            withHostedFragment(fragment) {
+                val view = fragment.requireView()
+                val button = view.findViewById<MaterialButton>(R.id.batterySettingsButton)
+                val status = view.findViewById<TextView>(R.id.identifyUserStatus)
+                awaitDashboardUi { HeldBatteryExemption.entered.count == 0L }
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DASHBOARD_READ_TIMEOUT_MS))
+                assertEquals(context.getString(R.string.dashboard_settings_unavailable), status.text.toString())
+                assertEquals(View.GONE, button.visibility)
+
+                shadowOf(context.getSystemService(PowerManager::class.java))
+                    .setIgnoringBatteryOptimizations(context.packageName, true)
+                HeldBatteryExemption.proceed.countDown()
+                awaitDashboardUi {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    button.visibility == View.VISIBLE && button.isEnabled && button.isActivated
+                }
+            }
+        } finally { HeldBatteryExemption.proceed.countDown() }
+    }
+
+    @Test @Config(sdk = [34], shadows = [HeldBatteryExemption::class])
     fun anOlderRefreshCannotOverwriteTheGrantReadAfterReturningFromSettings() {
         AuditStores.install(context, enrolled = true)
         val fragment = SettingsHomeFragment()
@@ -320,7 +348,6 @@ class ActiveEnrollmentSummaryTest {
     fun surveyNotificationRecoveryIsIndependentOfIdentificationConsent() {
         AuditStores.install(context, enrolled = true)
         val db = ChronicleDb.getInstance(context)
-        val server = requireNotNull(db.uploadServerDao().getConfiguredServer())
         onPersistenceWorker {
             val dao = db.collectionModuleStateDao()
             dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
@@ -330,7 +357,7 @@ class ActiveEnrollmentSummaryTest {
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) {
             val view = fragment.requireView()
-            awaitDashboardUi { view.findViewById<TextView>(R.id.settingsServerSummary).text.contains(server.name) }
+            awaitDashboardUi { view.findViewById<View>(R.id.batterySettingsButton).visibility == View.VISIBLE }
             val button = view.findViewById<View>(R.id.surveyNotificationSettingsButton)
             val status = view.findViewById<TextView>(R.id.surveyNotificationStatus)
             val visibility = if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) View.VISIBLE else View.GONE

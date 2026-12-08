@@ -49,10 +49,11 @@ class WithdrawalDashboardAuditTest {
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) { controller ->
             val expected = "Uploads: stopping (withdrawal pending)"
-            val row = serverRow(controller, fragment, expected)
-            assertEquals(listOf(expected, expected), listOf(summary, row).map { text ->
-                text.lineSequence().single { it.startsWith("Uploads:") }
-            })
+            val row = serverRow(controller, fragment, snapshot.servers.single().name)
+            val summaryView = fragment.requireView().findViewById<TextView>(R.id.settingsServerSummary)
+            awaitDashboardUi { summaryView.text.contains(expected) }
+            assertEquals(expected, summary.lineSequence().single { it.startsWith("Uploads:") })
+            assertFalse(row, row.contains(expected))
         }
     }
 

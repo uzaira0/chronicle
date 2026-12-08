@@ -60,7 +60,7 @@ class ParticipationStopDashboardTest {
         )
         assertEquals(context.getString(R.string.server_health_not_enrolled), serverHealth(ParticipationStatus.NOT_ENROLLED))
         assertEquals(
-            "Stopped — the study team ended your participation",
+            "Allowed\nStopped — the study team ended your participation",
             sensorRow(ParticipationStatus.NOT_ENROLLED),
         )
     }
@@ -77,11 +77,11 @@ class ParticipationStopDashboardTest {
             serverHealth(ParticipationStatus.COLLECTION_COMPLETED),
         )
         assertEquals(
-            "Stopped — the study team marked your participation complete",
+            "Allowed\nStopped — the study team marked your participation complete",
             sensorRow(ParticipationStatus.COLLECTION_COMPLETED),
         )
         assertEquals(
-            context.getString(stop.copy.status),
+            context.getString(R.string.ds_status_allowed) + "\n" + context.getString(stop.copy.status),
             sensorCollectionStatusText(acceptedRequiredSensor, true, null, context::getString, stop = CollectionStopState(stop)),
         )
     }
@@ -97,7 +97,7 @@ class ParticipationStopDashboardTest {
             serverHealth(ParticipationStatus.ENROLLED),
             serverHealth(ParticipationStatus.PAUSED),
         )
-        assertEquals("Paused by the study team", sensorRow(ParticipationStatus.PAUSED))
+        assertEquals("Allowed\nPaused by the study team", sensorRow(ParticipationStatus.PAUSED))
     }
 
     @Test fun `paused and completed collection keep healthy offline and blocked upload messages`() {

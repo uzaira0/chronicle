@@ -41,9 +41,7 @@
             android:textColor="@color/chronicle_text_primary" />
 
         <!--
-          Shown by DataSharingFragment only when collection is globally paused because the
-          study now requires a module the participant has not yet accepted (per-module
-          consent design §5). Accepting the required item below resumes all collection.
+          DataSharingFragment replaces the initial read status with any notice that needs attention.
         -->
         <TextView
             android:id="@+id/dataSharingPausedBanner"
@@ -55,7 +53,8 @@
             android:textColor="@color/eq_focus"
             android:textStyle="bold"
             android:textAppearance="@style/Chronicle.Body"
-            android:visibility="gone" />
+            android:text="@string/dashboard_reading_local_data"
+            android:accessibilityLiveRegion="polite" />
 
         <!-- One Accept row per study-required module the participant has not yet accepted.
              Accepting resumes ALL collection (the global halt lifts). Bound by the fragment. -->
@@ -93,7 +92,6 @@
 
         <TextView
             android:id="@+id/sensorsSummary"
-            android:text="@string/dashboard_loading"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/eq_space_2"

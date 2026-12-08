@@ -20,7 +20,7 @@ import com.openlattice.chronicle.services.upload.PendingUploadCounts
 import com.openlattice.chronicle.services.upload.RestrictedPendingUploadCounts
 import com.openlattice.chronicle.services.upload.UploadDestinationIssue
 import com.openlattice.chronicle.services.upload.UploadFailureIssue
-import com.openlattice.chronicle.services.upload.UploadDashboardSnapshot
+import com.openlattice.chronicle.services.upload.UploadTodaySummary
 import com.openlattice.chronicle.services.upload.UploadFailureCounts
 import com.openlattice.chronicle.services.upload.UploadSuccessCounts
 import com.openlattice.chronicle.storage.UploadStatsEntity
@@ -298,8 +298,7 @@ class UploadDiagnosticsSummaryTest {
     fun theUploadsScreenAlwaysShowsTheLastUploadAndToday() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val copy = context.copyResolver()
-        val none = UploadDashboardSnapshot(
-            pending = PendingUploadCounts(0, 0, 0, AuxiliaryPendingUploadCounts(0, 0, 0, null), 0),
+        val none = UploadTodaySummary(
             succeededToday = UploadSuccessCounts(0, 0, 0),
             failedToday = UploadFailureCounts(0, 0, 0),
         )

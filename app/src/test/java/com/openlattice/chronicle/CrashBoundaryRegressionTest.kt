@@ -150,7 +150,7 @@ class CrashBoundaryRegressionTest {
     }
 
     @Test fun dashboardQueryFailureRoutesLifecycleJobToRecovery() {
-        db.openHelper.writableDatabase.execSQL("DROP TABLE dataQueue")
+        db.openHelper.writableDatabase.execSQL("DROP TABLE upload_servers")
         val host = Robolectric.buildActivity(CrashTestHostActivity::class.java).setup().get()
         host.supportFragmentManager.beginTransaction().add(android.R.id.content, OverviewFragment()).commitNow()
         awaitUi { host.isFinishing }

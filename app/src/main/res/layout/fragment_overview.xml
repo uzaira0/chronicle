@@ -34,14 +34,13 @@
 
             <TextView
                 android:id="@+id/overviewStudyId"
-            android:text="@string/dashboard_loading"
+                android:text="@string/dashboard_reading_local_data"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:textAppearance="@style/Chronicle.Mono" />
 
             <TextView
                 android:id="@+id/overviewParticipantId"
-            android:text="@string/dashboard_loading"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/eq_space_3"
@@ -64,7 +63,6 @@
 
             <TextView
                 android:id="@+id/overviewLastUpload"
-            android:text="@string/dashboard_loading"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/eq_space_2"
@@ -72,7 +70,6 @@
 
             <TextView
                 android:id="@+id/overviewLatestTimestamp"
-            android:text="@string/dashboard_loading"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/eq_space_3"
@@ -81,7 +78,6 @@
 
         <TextView
             android:id="@+id/overviewCollectionStatus"
-            android:text="@string/dashboard_loading"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/eq_space_3"
@@ -91,7 +87,6 @@
 
         <TextView
             android:id="@+id/overviewServerHealth"
-            android:text="@string/dashboard_loading"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/eq_space_3"

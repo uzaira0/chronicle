@@ -5,17 +5,16 @@ import android.app.Dialog
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
-import android.net.Uri
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.fragment.app.Fragment
@@ -34,13 +33,12 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.DistributionSpecialAccess
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.collection.capability.CapabilityEnvironment
 import com.openlattice.chronicle.collection.capability.CollectionCapability
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
-import com.openlattice.chronicle.collection.capability.PermissionStatus
 import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
@@ -55,6 +53,7 @@ import com.openlattice.chronicle.collection.state.ConsentPlan
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.StorageAdmission
+import com.openlattice.chronicle.sensors.SensorTypeMapping
 import com.openlattice.chronicle.utils.DeviceSettingsNavigator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,75 +79,25 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
     private val moduleReviewLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         moduleReview.onResult(requireContext().applicationContext, result.resultCode, result.data)
     }
+    internal val access = DataSharingAccessRequests(this, { moduleReview }, ::startRefresh)
     private var refreshJob: Job? = null
     private val moduleRows = mutableMapOf<AndroidCollectionSource, LinearLayout>()
-    private val affordanceRows = mutableMapOf<Pair<String, String>, View>()
     private val attentionRows = mutableMapOf<Pair<AndroidCollectionSource, Boolean>, View>()
 
     override fun onDestroyView() {
         moduleRows.clear()
-        affordanceRows.clear()
+        access.clearViews()
         attentionRows.clear()
         super.onDestroyView()
     }
 
-    private fun reconcileRows(list: LinearLayout, rows: List<View>) {
-        for (index in list.childCount - 1 downTo 0) {
-            if (list.getChildAt(index) !in rows) list.removeViewAt(index)
-        }
-        rows.forEachIndexed { index, row ->
-            if (list.getChildAt(index) !== row) {
-                (row.parent as? ViewGroup)?.removeView(row)
-                list.addView(row, index)
-            }
-        }
-    }
-
-    /**
-     * Missing-permission status for the currently ACTIVE modules, computed off the main thread (the
-     * Health Connect grant query suspends). Drives the "Grant access" affordance and the
-     * request-on-toggle path. Defaults to "nothing missing" until the first snapshot computes it.
-     */
-    private var permissionStatus = PermissionStatus(emptyList(), needHealthConnect = false)
     private var capabilities: Map<AndroidCollectionSource, CollectionCapability> = emptyMap()
     private var participationStop: ParticipationStop? = null
     private var collectionPauseMessage: String? = null
     private var capabilityEnvironment: CapabilityEnvironment? = null
 
-    /** MainActivity's startup order asked for the request flow; it runs once this screen has read the access status. */
-    private var startupAccessRequestPending = false
-
-    /** A pending access flow, disclosure or native permission request blocks the next startup question. */
-    internal val startupAccessRequestOpen: Boolean
-        get() = startupAccessRequestPending || moduleReview.permissionRequestInFlight || moduleReview.permissionFollowUpPending ||
-            parentFragmentManager.findFragmentByTag(CollectionAccessDisclosureDialog.TAG) != null
-
-    internal fun requestMissingAccessAtStartup() {
-        startupAccessRequestPending = true
-    }
-
-    // Runtime (dangerous) permission request — e.g. ACTIVITY_RECOGNITION, needed by the
-    // android_activity_recognition / android_sleep_segments sources and the step-counter / significant-motion sensors. The
-    // result is not gated; the refresh loop re-reads grants and updates the affordance. If a Health
-    // Connect grant is also pending, it is launched once this resolves (system shows one screen at a time).
-    private val runtimePermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { onCollectionPermissionResult() }
-
-    // Health Connect grant flow (android_health_connect module). NOT the normal runtime dialog — this opens
-    // Health Connect's own permission screen. The Play compiler folds this branch away, so the
-    // no-op flavor compatibility type is not retained in the minimized artifact.
-    private val healthConnectPermissionLauncher: ActivityResultLauncher<Set<String>>? =
-        if (BuildConfig.HAS_HEALTH_CONNECT) {
-            registerForActivityResult(
-                DistributionRestrictedRuntime.healthPermissionContract(),
-            ) { onCollectionPermissionResult() }
-        } else {
-            null
-        }
-
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        startupAccessRequestPending = savedInstanceState?.getBoolean(STARTUP_ACCESS_PENDING) ?: startupAccessRequestPending
+        access.restore(savedInstanceState)
         moduleReview.completion.observe(viewLifecycleOwner) { completion ->
             if (completion == null) return@observe
             moduleReview.completion.value = null
@@ -161,50 +110,24 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(STARTUP_ACCESS_PENDING, startupAccessRequestPending)
+        access.save(outState)
     }
 
     override fun onResume() {
         super.onResume()
         startRefresh()
         // FragmentManager also executes transactions while dispatching onResume.
-        view?.post { continuePermissionFollowUp() }
-    }
-
-    private fun onCollectionPermissionResult() {
-        moduleReview.permissionRequestInFlight = false
-        moduleReview.permissionFollowUpPending = true
-        // A grant takes effect now: the sensor service re-arms a sensor that waited for it (the step counter).
-        val appContext = requireContext().applicationContext
-        lifecycleScope.launch(storageFailureHandler()) {
-            withContext(Dispatchers.IO) { CollectionLoopCoordinator(appContext).updateSensorService() }
-        }
-        continuePermissionFollowUp()
-    }
-
-    private fun continuePermissionFollowUp() {
-        if (!isResumed || parentFragmentManager.isStateSaved || !moduleReview.permissionFollowUpPending) return
-        moduleReview.permissionFollowUpPending = false
-        startRefresh()
-        if (BuildConfig.HAS_HEALTH_CONNECT && moduleReview.pendingHealthConnectRequest) {
-            launchHealthConnect(continuesStartup = true)
-        } else (activity as? MainActivity)?.askNextAfterNotifications()
+        view?.post { access.continuePermissionFollowUp() }
     }
 
     private fun startRefresh() {
         refreshJob?.cancel()
         capabilityEnvironment = null
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-            val environment = withContext(Dispatchers.IO) {
-                CollectionCapabilityResolver.snapshot(requireContext().applicationContext)
-            }
-            capabilityEnvironment = environment
             while (true) {
-                val snapshot = DashboardDataRepository.load(requireContext())
-                capabilities = computeCapabilities(snapshot.collectionModules, environment)
-                permissionStatus = activeModulePermissionStatus(snapshot.collectionModules, environment)
-                view?.let { bindAll(it, snapshot) }
-                if (startupAccessRequestPending) runStartupAccessRequest()
+                refreshSections(requireView()) {
+                    access.onModulesRead()
+                }
                 delay(DASHBOARD_REFRESH_MS)
             }
         }
@@ -217,230 +140,90 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         super.onPause()
     }
 
-    /** Rebinds every section from one snapshot (kept in one place so no surface goes stale). */
-    private fun bindAll(view: View, snapshot: DashboardSnapshot) {
-        participationStop = snapshot.participationStop
-        collectionPauseMessage = collectionPauseReason(requireContext(), snapshot.collectionModules)?.let(::getString)
-        bindAppUsage(view, snapshot)
-        bindSensors(view, snapshot)
+    private suspend fun refreshSections(view: View, onModulesRead: () -> Unit) {
+        val app = requireContext().applicationContext
+        val cachedEnvironment = capabilityEnvironment
+        var states: List<CollectionModuleState>? = null
+        readDashboardCard({
+            SharingRead(
+                DashboardDataRepository.collectionModules(app),
+                DashboardDataRepository.enrollment(app).stop,
+                cachedEnvironment ?: CollectionCapabilityResolver.snapshot(app),
+                StorageAdmission.isPaused(app),
+            )
+        }) { state ->
+            if (state == null) {
+                reconcileRows(view.findViewById(R.id.appUsageModuleList), emptyList())
+                reconcileRows(view.findViewById(R.id.pendingRequiredList), emptyList())
+                reconcileRows(view.findViewById(R.id.sensorToggleList), emptyList())
+                view.findViewById<View>(R.id.sensorsSummary).visibility = View.GONE
+                view.findViewById<TextView>(R.id.dataSharingPausedBanner).apply {
+                    setText(R.string.collection_status_unavailable)
+                    visibility = View.VISIBLE
+                }
+            } else {
+                states = state.modules
+                capabilityEnvironment = state.environment
+                capabilities = computeCapabilities(requireContext(), state.modules, state.environment)
+                access.permissionStatus = activeModulePermissionStatus(state.modules, state.environment)
+                participationStop = state.stop
+                collectionPauseMessage = collectionPauseReason(state.storagePaused, state.modules)?.let(::getString)
+                bindAppUsage(view, state.modules, state.storagePaused)
+                onModulesRead()
+            }
+        }
+        val modules = states ?: return
+        readDashboardCard({ DashboardDataRepository.sensors(app) }) { sensors ->
+            if (sensors != null) {
+                bindSensors(view, modules, sensors)
+            } else {
+                reconcileRows(view.findViewById(R.id.sensorToggleList), emptyList())
+                view.findViewById<TextView>(R.id.sensorsSummary).apply {
+                    setText(R.string.dashboard_sensors_unavailable)
+                    visibility = View.VISIBLE
+                }
+            }
+        }
     }
+
+    private data class SharingRead(
+        val modules: List<CollectionModuleState>,
+        val stop: ParticipationStop?,
+        val environment: CapabilityEnvironment,
+        val storagePaused: Boolean,
+    )
 
     // ----- App & Device Usage section -----
 
-    private fun bindAppUsage(view: View, snapshot: DashboardSnapshot) {
+    private fun bindAppUsage(view: View, states: List<CollectionModuleState>, storagePaused: Boolean) {
         val list = view.findViewById<LinearLayout>(R.id.appUsageModuleList)
         val rows = mutableListOf<View>()
-        val byId = snapshot.collectionModules.associateBy { it.moduleId }
+        val byId = states.associateBy { it.moduleId }
         // A consent-gated module is inert until the OS grants its permission too — surface a
         // "Grant access" affordance at the top whenever an active module is still missing one
         // (ACTIVITY_RECOGNITION for activity/sleep/step-counter; the Health Connect grant for health;
         // notification access for notifications; the accessibility service for interaction).
-        addPermissionAffordances(rows)
+        access.addPermissionAffordances(rows)
         appUsageModulesToShow(byId).forEach { moduleId ->
             rows.add(moduleRow(moduleId, byId[moduleId]))
         }
         reconcileRows(list, rows)
-        bindPausedBanner(view, snapshot.collectionModules)
-    }
-
-    /**
-     * Adds a "Grant access" affordance for each kind of permission an ACTIVE module is still missing.
-     * The runtime + Health Connect grants share one row (they chain through one tap); the two
-     * Settings-based special accesses (notification listener, accessibility) get their own rows
-     * because each deep-links to a different system Settings screen and returns no result.
-     * No rows are added when every active module already holds its permission.
-     */
-    private fun addPermissionAffordances(list: MutableList<View>) {
-        if (permissionStatus.needUsageAccess) {
-            list.add(
-                affordanceRow(
-                    getString(R.string.ds_usage_access_needed),
-                    getString(R.string.ds_review_access),
-                    getString(R.string.ds_review_access_cd),
-                ) { confirmUsageAccessDisclosure() },
-            )
-        }
-        if (permissionStatus.missingRuntime.isNotEmpty() || permissionStatus.needHealthConnect) {
-            list.add(
-                affordanceRow(
-                    getString(R.string.ds_permissions_needed),
-                    getString(if (permanentlyDeniedRuntime()) R.string.ds_open_app_settings else R.string.ds_grant_access),
-                    getString(if (permanentlyDeniedRuntime()) R.string.ds_open_app_settings else R.string.ds_grant_access_cd),
-                ) { requestMissingPermissions() },
-            )
-        }
-        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS && permissionStatus.needNotificationListener) {
-            val disclosure = notificationAccessDisclosure(permissionStatus.notificationAccessModules, requireContext().copyResolver())
-            list.add(
-                affordanceRow(
-                    disclosure.affordanceMessage,
-                    getString(R.string.ds_open_settings),
-                    getString(R.string.ds_open_notification_settings_cd),
-                ) { openNotificationListenerSettings() },
-            )
-        }
-        if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS && permissionStatus.needAccessibility) {
-            list.add(
-                affordanceRow(
-                    getString(R.string.ds_accessibility_needed),
-                    getString(R.string.ds_open_settings),
-                    getString(R.string.ds_open_accessibility_cd),
-                ) { DistributionRestrictedRuntime.showInteractionAccessibilityDisclosure(this) },
-            )
-        }
-    }
-
-    /** A panel with a message and one action button — the shape every permission affordance uses. */
-    private fun affordanceRow(message: String, buttonText: String, buttonCd: String, onClick: () -> Unit): View {
-        val key = message to buttonCd
-        affordanceRows[key]?.let { return it }
-        val row = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = resources.getDimensionPixelSize(R.dimen.eq_space_4)
-            setPadding(pad, pad, pad, pad)
-            setBackgroundResource(R.drawable.bg_panel)
-            val topMargin = resources.getDimensionPixelSize(R.dimen.eq_space_2)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { setMargins(0, topMargin, 0, topMargin) }
-        }
-        row.addView(
-            TextView(requireContext()).apply {
-                text = message
-                setTextColor(resources.getColor(R.color.chronicle_text_primary, null))
-                setTextAppearance(R.style.Chronicle_Body)
-            },
-        )
-        row.addView(
-            MaterialButton(requireContext()).apply {
-                text = buttonText
-                minHeight = resources.getDimensionPixelSize(R.dimen.chronicle_touch_target)
-                contentDescription = buttonCd
-                setOnClickListener { onClick() }
-            },
-        )
-        affordanceRows[key] = row
-        return row
-    }
-
-    /**
-     * Requests the runtime / Health Connect permissions the active modules are still missing. The
-     * system shows one permission UI at a time, so a Health Connect grant (if also needed) is
-     * launched from the runtime request's callback; if only Health Connect is missing it launches
-     * directly. The Settings-based special accesses are handled by their own affordance rows.
-     */
-    private fun permanentlyDeniedRuntime(): Boolean {
-        val requested = requireContext().getSharedPreferences("runtime_permission_requests", Context.MODE_PRIVATE)
-        return permissionStatus.missingRuntime.any {
-            requested.getBoolean(it, false) && !shouldShowRequestPermissionRationale(it)
-        }
-    }
-
-    /**
-     * The existing request flow, started by the startup order. Android's permission screens pause MainActivity, whose
-     * resume asks the next question; a request with nothing to show, or a declined disclosure, asks it here.
-     */
-    private fun runStartupAccessRequest() {
-        startupAccessRequestPending = false
-        if (permissionStatus.hasMissing) requestMissingPermissions(continuesStartup = true)
-        else (activity as? MainActivity)?.askNextAfterNotifications()
-    }
-
-    private fun requestMissingPermissions(continuesStartup: Boolean = false) {
-        if (startupAccessRequestOpen) return
-        (activity as? MainActivity)?.onCollectionAccessRequested()
-        if (permissionStatus.needUsageAccess) {
-            confirmUsageAccessDisclosure(continuesStartup)
-            return
-        }
-        val runtime = permissionStatus.missingRuntime
-        moduleReview.pendingHealthConnectRequest = permissionStatus.needHealthConnect
-        when {
-            runtime.isNotEmpty() && permanentlyDeniedRuntime() -> {
-                val opened = DeviceSettingsNavigator.open(
-                    requireContext(), Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                        .setData(Uri.parse("package:${requireContext().packageName}")),
-                )
-                if (!opened && continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
-            }
-            runtime.isNotEmpty() -> {
-                check(requireContext().getSharedPreferences("runtime_permission_requests", Context.MODE_PRIVATE)
-                    .edit().apply { runtime.forEach { putBoolean(it, true) } }.commit())
-                moduleReview.permissionRequestInFlight = true
-                runtimePermissionLauncher.launch(runtime.toTypedArray())
-            }
-            moduleReview.pendingHealthConnectRequest -> launchHealthConnect(continuesStartup)
-            permissionStatus.needNotificationListener -> openNotificationListenerSettings(continuesStartup)
-            permissionStatus.needAccessibility ->
-                DistributionRestrictedRuntime.showInteractionAccessibilityDisclosure(this, continuesStartup)
-            else -> if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
-        }
-    }
-
-    private fun confirmUsageAccessDisclosure(continuesStartup: Boolean = false) =
-        CollectionAccessDisclosureDialog.show(this, PermissionKind.USAGE_ACCESS, continuesStartup)
-
-    private fun launchHealthConnect(continuesStartup: Boolean = false) {
-        moduleReview.pendingHealthConnectRequest = false
-        if (!BuildConfig.HAS_HEALTH_CONNECT) return
-        val configured = runCatching {
-            HealthConnectScopeStore.of(requireContext()).read()
-        }.getOrElse {
-            Log.e(TAG, "Health Connect scope is unavailable")
-            Toast.makeText(requireContext(), R.string.ds_hc_scope_unavailable, Toast.LENGTH_LONG).show()
-            if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
-            return
-        }
-        if (configured.isEmpty()) {
-            Toast.makeText(
-                requireContext(),
-                getString(R.string.ds_hc_none_configured),
-                Toast.LENGTH_LONG,
-            ).show()
-            if (continuesStartup) (activity as? MainActivity)?.askNextAfterNotifications()
-            return
-        }
-        CollectionAccessDisclosureDialog.show(this, PermissionKind.HEALTH_CONNECT, continuesStartup, healthTypes = configured)
-    }
-
-    internal fun openHealthConnectAccess(configured: Set<HealthConnectRecordType>): Boolean {
-        val launcher = healthConnectPermissionLauncher ?: return false
-        // The permission request stays bound to the record types the participant just reviewed.
-        return runCatching {
-            moduleReview.permissionRequestInFlight = true
-            launcher.launch(DistributionRestrictedRuntime.healthPermissionsToRequest(requireContext(), configured))
-            true
-        }.onFailure { error ->
-            moduleReview.permissionRequestInFlight = false
-            Log.w(TAG, "Unable to open Health Connect permission screen", error)
-            Toast.makeText(requireContext(), R.string.ds_hc_open_failed, Toast.LENGTH_LONG).show()
-        }.getOrDefault(false)
-    }
-
-    private fun openNotificationListenerSettings(continuesStartup: Boolean = false) {
-        if (!BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) return
-        CollectionAccessDisclosureDialog.show(this, PermissionKind.NOTIFICATION_LISTENER, continuesStartup,
-            notificationModules = permissionStatus.notificationAccessModules)
+        bindPausedBanner(view, states, storagePaused)
     }
 
     /**
      * The non-sensor consent-gated modules to show, derived from
-     * [CollectionStateMachine.ACK_GATED_MODULES] (NOT a hardcoded list — a stale hardcoded list
-     * is exactly what hid the sensing-expansion modules). [APP_USAGE_BASE] always shows; every
-     * other gated non-sensor module shows only when the study enables it (so unused data types add
-     * no clutter). Ordered by [APP_USAGE_OPTIONAL_ORDER]; any future gated module not listed there
-     * still appears (appended last) rather than silently vanishing.
+     * [CollectionStateMachine.ACK_GATED_MODULES] and all requested unavailable sources.
      */
     private fun appUsageModulesToShow(
         byId: Map<AndroidCollectionSource, CollectionModuleState>,
     ): List<AndroidCollectionSource> {
         val sensors = SENSOR_SOURCES.toSet()
-        val optional = CollectionStateMachine.ACK_GATED_MODULES
-            .filterNot { it in sensors || it in APP_USAGE_BASE }
-            .filter { byId[it]?.serverEnabled == true }
+        return byId.values
+            .filter { it.unavailable || (it.serverEnabled && it.moduleId in CollectionStateMachine.ACK_GATED_MODULES) }
+            .map { it.moduleId }
+            .filterNot { it in sensors }
             .sortedBy { APP_USAGE_OPTIONAL_ORDER.indexOf(it).let { i -> if (i < 0) Int.MAX_VALUE else i } }
-        return APP_USAGE_BASE + optional
     }
 
     /**
@@ -452,31 +235,22 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
      *    is paused. The banner says so; each declined row offers **Accept** to resume.
      * Hidden entirely when no required module needs attention.
      */
-    private fun bindPausedBanner(view: View, states: List<CollectionModuleState>) {
+    private fun bindPausedBanner(view: View, states: List<CollectionModuleState>, storagePaused: Boolean) {
         val banner = view.findViewById<TextView>(R.id.dataSharingPausedBanner)
         val pendingList = view.findViewById<LinearLayout>(R.id.pendingRequiredList)
         val attention = states.filter { it.requiredButNotAccepted }
         val anyDeclined = attention.any { it.requiredAndDeclined }
         reconcileRows(pendingList, attention.map { attentionRow(it) })
-        val storagePaused = StorageAdmission.isPaused(requireContext())
-        if (attention.isEmpty() && !storagePaused) {
-            banner.visibility = View.GONE
-            pendingList.visibility = View.GONE
-            return
-        }
         banner.text = if (storagePaused) getString(R.string.collection_paused_storage) else if (anyDeclined) {
-            val names = moduleNames(attention.filter { it.requiredAndDeclined })
+            val names = moduleNames(requireContext(), attention.filter { it.requiredAndDeclined })
             getString(R.string.ds_paused_declined, names)
-        } else {
-            getString(R.string.ds_now_requires, moduleNames(attention))
-        }
-        banner.visibility = View.VISIBLE
+        } else if (attention.isNotEmpty()) {
+            getString(R.string.ds_now_requires, moduleNames(requireContext(), attention))
+        } else ""
+        banner.visibility = if (banner.text.isEmpty()) View.GONE else View.VISIBLE
         banner.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        pendingList.visibility = View.VISIBLE
+        pendingList.visibility = if (attention.isEmpty()) View.GONE else View.VISIBLE
     }
-
-    private fun moduleNames(states: List<CollectionModuleState>): String =
-        states.joinToString(", ") { CollectionConsentCopy.label(requireContext(), it.moduleId) }
 
     /**
      * A required-module attention row in the consolidated list. A still-undecided module
@@ -489,7 +263,7 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         val isDeclined = state.requiredAndDeclined
         val key = moduleId to isDeclined
         attentionRows[key]?.let { return it }
-        val row = newModuleRow()
+        val row = newModuleRow(requireContext())
         val label = TextView(requireContext()).apply {
             text = getString(
                 R.string.ds_module_row,
@@ -573,53 +347,75 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         }
     }
 
-    private fun newModuleRow(): LinearLayout = LinearLayout(requireContext()).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        val pad = resources.getDimensionPixelSize(R.dimen.eq_space_4)
-        setPadding(pad, pad, pad, pad)
-        minimumHeight = resources.getDimensionPixelSize(R.dimen.chronicle_sensor_row_min_height)
-        setBackgroundResource(R.drawable.bg_panel)
-        val topMargin = resources.getDimensionPixelSize(R.dimen.eq_space_2)
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { setMargins(0, topMargin, 0, 0) }
-    }
-
     private fun moduleRow(moduleId: AndroidCollectionSource, state: CollectionModuleState?): View {
-        val moduleLabel = CollectionConsentCopy.label(requireContext(), moduleId)
+        val capability = capabilities[moduleId]
+        val unavailable = state?.unavailable == true
+        val moduleLabel = if (unavailable) CollectionConsentCopy.unavailableLabel(requireContext(), moduleId)
+            else CollectionConsentCopy.label(requireContext(), moduleId)
         // `collectedByStudy` true smart-casts `state` non-null, so the inner reads need no ?..
         val collectedByStudy = state?.serverEnabled == true
         // A required module reads as ON+locked only once accepted; a required-but-not-yet-
         // accepted module is paused (Accept lives in the consolidated list above), so its
         // switch shows OFF and non-interactive here.
-        val requiredAccepted = collectedByStudy && state.requiredApplied && state.accepted
         val optional = collectedByStudy && !state.requiredApplied
-        val isActive = state?.phase == CollectionModulePhase.ACTIVE
+        val checked = state?.collectsWhenEnrolled == true
 
-        val row = moduleRows[moduleId] ?: newModuleRow()
+        val row = moduleRows[moduleId] ?: newModuleRow(requireContext())
 
-        val label = moduleRowLabel(row, getString(R.string.ds_module_row, moduleLabel, statusText(moduleId, state)), collectedByStudy)
+        val status = if (unavailable) getString(R.string.ds_status_device_unavailable) else collectionRowStatusText(
+            state, true, capability, ::getString, CollectionStopState(participationStop, collectionPauseMessage), R.string.ds_status_off,
+        )
+        val label = moduleRowLabel(row, getString(R.string.ds_module_row, moduleLabel, status))
         if (label.parent == null) row.addView(label)
+        bindAccessLink(label, state.takeUnless { unavailable }, capability)
+        moduleRows[moduleId] = row
+        if (unavailable) {
+            row.getChildAt(1)?.let(row::removeView)
+            return row
+        }
 
         // Required + not-collected modules show a read-only switch reflecting state; only an
         // optional, study-enabled module is interactive (the participant may turn it on/off).
         val switch = moduleRowSwitch(row, getString(R.string.ds_module_toggle_cd, moduleLabel),
-            optional && capabilities[moduleId].let { it == null || it.canCollectNow || it.canRequestAccess },
-            requiredAccepted || (optional && isActive))
+            optional && (checked || capability == null || capability.canCollectNow || capability.canRequestAccess),
+            checked)
         if (optional) {
             // Order matters: set isChecked above BEFORE attaching the listener so binding does
             // not fire a spurious decision.
             bindOptionalToggle(switch, moduleId)
         }
         if (switch.parent == null) row.addView(switch)
-        moduleRows[moduleId] = row
         return row
+    }
+
+    private fun bindAccessLink(label: TextView, state: CollectionModuleState?, capability: CollectionCapability?) {
+        val environment = capabilityEnvironment
+        val action: (() -> Unit)? = when {
+            state?.accepted != true || capability?.canRequestAccess != true || participationStop != null ||
+                collectionPauseMessage != null || environment == null -> null
+            state.moduleId == AndroidCollectionSource.USER_IDENTIFICATION -> ({
+                val host = activity as? MainActivity
+                host?.selectTab(R.id.nav_settings)
+                host?.findViewById<View>(R.id.identifyUserSwitch)?.let { toggle ->
+                    toggle.post { toggle.requestRectangleOnScreen(Rect(0, 0, toggle.width, toggle.height)) }
+                }
+            })
+            else -> {
+                val status = activeModulePermissionStatus(listOf(state), environment)
+                if (status.hasMissing) ({ access.requestMissingPermissions(status = status) }) else null
+            }
+        }
+        label.setOnClickListener(action?.let { View.OnClickListener { it() } })
+        label.isClickable = action != null
+        label.isFocusable = action != null
+        label.paintFlags = if (action != null) label.paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            else label.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
     }
 
     private fun bindOptionalToggle(switch: MaterialSwitch, moduleId: AndroidCollectionSource) {
         switch.setOnCheckedChangeListener { _, on ->
+            switch.setOnCheckedChangeListener(null)
+            switch.isChecked = !on
             if (BuildConfig.HAS_HEALTH_CONNECT && on && moduleId == AndroidCollectionSource.HEALTH_CONNECT) {
                 switch.isEnabled = false
                 confirmExactHealthConnectScope(
@@ -632,15 +428,11 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
                         )
                     },
                     onCancelled = {
-                        switch.setOnCheckedChangeListener(null)
-                        switch.isChecked = false
                         switch.isEnabled = true
                         bindOptionalToggle(switch, moduleId)
                     },
                 )
             } else if (on) {
-                switch.setOnCheckedChangeListener(null)
-                switch.isChecked = false
                 bindOptionalToggle(switch, moduleId)
                 reviewModule(moduleId)
             } else {
@@ -723,84 +515,31 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
     }
 
     private suspend fun refreshAfterDecision(locallyApplied: Boolean, accepted: Boolean) {
-        val snapshot = DashboardDataRepository.load(requireContext())
-        val environment = loadCapabilityEnvironment()
-        capabilities = computeCapabilities(snapshot.collectionModules, environment)
-        permissionStatus = activeModulePermissionStatus(snapshot.collectionModules, environment)
-        view?.let { bindAll(it, snapshot) }
-        if (accepted && locallyApplied) {
-            requestMissingPermissions()
-        } else if (!locallyApplied) {
+        view?.let { current ->
+            refreshSections(current) {
+                if (accepted && locallyApplied) access.requestMissingPermissions()
+            }
+        }
+        if (!locallyApplied) {
             Toast.makeText(requireContext(), R.string.ds_policy_changed, Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun computeCapabilities(
-        states: List<CollectionModuleState>,
-        environment: CapabilityEnvironment,
-    ): Map<AndroidCollectionSource, CollectionCapability> {
-        // The one-time Play boundary deliberately removes restricted sensor-state rows. Resolve
-        // the canonical sensor IDs as well as persisted state so their absence cannot be mistaken
-        // for support and rendered as configurable controls in the minimal artifact.
-        val ids = (states.map { it.moduleId } + SENSOR_SOURCES).distinct()
-        return runCatching {
-            CollectionCapabilityResolver.resolveAll(
-                ids,
-                environment,
-                requireContext().copyResolver(),
-            )
-        }.getOrElse {
-            ids.associateWith {
-                CollectionCapability.TemporaryFailure(
-                    getString(R.string.ds_capability_failed),
-                )
-            }
-        }
-    }
-
-    private suspend fun loadCapabilityEnvironment(): CapabilityEnvironment {
-        capabilityEnvironment?.let { return it }
-        return withContext(Dispatchers.IO) {
-            CollectionCapabilityResolver.snapshot(requireContext().applicationContext)
-        }.also { capabilityEnvironment = it }
-    }
-
-    private fun statusText(moduleId: AndroidCollectionSource, state: CollectionModuleState?): String = when {
-        state?.serverEnabled != true -> getString(R.string.ds_status_not_collected)
-        participationStop != null -> getString(requireNotNull(participationStop).copy.status)
-        state.accepted && collectionPauseMessage != null -> requireNotNull(collectionPauseMessage)
-        capabilities[moduleId]?.canCollectNow == false -> capabilities.getValue(moduleId).message
-        state.requiredApplied && state.accepted -> getString(R.string.ds_status_required_collecting)
-        state.requiredAndDeclined -> getString(R.string.ds_status_declined_paused)
-        state.requiredApplied -> getString(R.string.ds_status_required_accept)
-        else -> getString(
-            when (state.phase) {
-                CollectionModulePhase.ACTIVE -> R.string.ds_status_on
-                CollectionModulePhase.DECLINED -> R.string.ds_status_off_declined
-                else -> R.string.ds_status_off
-            },
-        )
-    }
-
     // ----- Sensors section -----
     //
-    // Each sensor is its OWN consent-gated module — the
-    // study marks each sensor required / optional / unavailable, and the participant toggles each
-    // one individually, exactly like an App & Device Usage module. There is NO grouped "Hardware
-    // Sensors" toggle. Each sensor's sampling rate + duty cycle are set by the study and shown
-    // READ-ONLY here. A sensor the device lacks shows "Not available on this tablet"; one the study
-    // does not collect shows "Not collected by this study". The section barrier is purely visual.
+    // Each study-enabled sensor has its own consent row. Streaming sensors show the study's rate
+    // and duty cycle. Persistent sensors describe when readings are recorded.
 
-    private fun bindSensors(view: View, snapshot: DashboardSnapshot) {
-        val byId = snapshot.collectionModules.associateBy { it.moduleId }
-        val available = snapshot.sensors.available.toSet()
-        val supportedSensorModules = SENSOR_SOURCES.filterNot { moduleId ->
-            capabilities[moduleId] is CollectionCapability.PolicyDisabled
+    private fun bindSensors(view: View, states: List<CollectionModuleState>, sensors: SensorDashboardSummary) {
+        val byId = states.associateBy { it.moduleId }
+        val available = sensors.available.toSet()
+        val requestedSensorModules = SENSOR_SOURCES.filter { moduleId ->
+            byId[moduleId]?.let { it.serverEnabled || it.unavailable } == true
         }
         val sectionTitle = view.findViewById<TextView>(R.id.sensorsSectionTitle)
         val summary = view.findViewById<TextView>(R.id.sensorsSummary)
         val list = view.findViewById<LinearLayout>(R.id.sensorToggleList)
-        if (supportedSensorModules.isEmpty()) {
+        if (requestedSensorModules.isEmpty()) {
             sectionTitle.visibility = View.GONE
             summary.visibility = View.GONE
             list.visibility = View.GONE
@@ -809,23 +548,14 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         }
         sectionTitle.visibility = View.VISIBLE
         list.visibility = View.VISIBLE
-        val studyCollectsAnySensor = supportedSensorModules.any { byId[it]?.serverEnabled == true }
-
-        summary.apply {
-            if (studyCollectsAnySensor) {
-                visibility = View.GONE
-            } else {
-                text = getString(R.string.ds_no_sensor_collection)
-                visibility = View.VISIBLE
-            }
-        }
+        summary.visibility = View.GONE
 
         val rows = mutableListOf<View>()
         // Ontology order (SENSOR_SOURCES): the same order the enrollment wizard and the web study form
         // (chronicle-web study-constants.ts) present, not an alphabetical scramble.
-        supportedSensorModules.forEach { moduleId ->
+        requestedSensorModules.forEach { moduleId ->
             val sensor = moduleId.sensorType ?: return@forEach
-            rows.add(sensorModuleRow(sensor, moduleId, byId[moduleId], sensor in available, snapshot.sensors))
+            rows.add(sensorModuleRow(sensor, moduleId, byId[moduleId], sensor in available, sensors))
         }
         reconcileRows(list, rows)
     }
@@ -833,8 +563,7 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
     /**
      * One sensor module's Data Sharing row — the per-sensor analogue of [moduleRow]. The toggle
      * accepts / declines that single sensor module (the same [onToggleOptional] path the usage
-     * modules use). The sensor's study-set sampling rate + duty cycle are shown READ-ONLY; the
-     * participant cannot change them here.
+     * modules use). The recording line describes the sensor's collection mode.
      */
     private fun sensorModuleRow(
         sensor: AndroidSensorType,
@@ -844,30 +573,36 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         sensors: SensorDashboardSummary,
     ): View {
         val collectedByStudy = state?.serverEnabled == true
-        val requiredAccepted = collectedByStudy && state.requiredApplied && state.accepted
         val optional = collectedByStudy && !state.requiredApplied
-        val isActive = state?.phase == CollectionModulePhase.ACTIVE
-        val canToggle = optional && isAvailable
+        val checked = state?.collectsWhenEnrolled == true
+        val unavailable = state?.unavailable == true || !isAvailable
+        val moduleLabel = if (state?.unavailable == true) CollectionConsentCopy.unavailableLabel(requireContext(), moduleId)
+            else CollectionConsentCopy.label(requireContext(), moduleId)
 
-        val row = moduleRows[moduleId] ?: newModuleRow()
+        val row = moduleRows[moduleId] ?: newModuleRow(requireContext())
 
         val label = moduleRowLabel(row, getString(
             R.string.ds_module_row,
-            CollectionConsentCopy.label(requireContext(), moduleId),
-            sensorStatusText(moduleId, state, isAvailable) + rateDutyLine(sensor, collectedByStudy && isAvailable, sensors),
-        ), collectedByStudy && isAvailable)
+            moduleLabel,
+            sensorStatusText(moduleId, state, isAvailable) + sensorRecordingLine(sensor, collectedByStudy && isAvailable, sensors),
+        ))
         if (label.parent == null) row.addView(label)
+        bindAccessLink(label, state.takeUnless { unavailable }, capabilities[moduleId])
+        moduleRows[moduleId] = row
+        if (unavailable) {
+            row.getChildAt(1)?.let(row::removeView)
+            return row
+        }
 
         val switch = moduleRowSwitch(row,
             getString(R.string.ds_sensor_toggle_cd, CollectionConsentCopy.label(requireContext(), moduleId)),
-            canToggle, requiredAccepted || (optional && isActive))
-        if (canToggle) {
+            optional, checked)
+        if (optional) {
             // Order matters: set isChecked above BEFORE attaching the listener so binding does not
             // fire a spurious decision. Turning a sensor on reviews its disclosure like any module.
             bindOptionalToggle(switch, moduleId)
         }
         if (switch.parent == null) row.addView(switch)
-        moduleRows[moduleId] = row
         return row
     }
 
@@ -880,29 +615,15 @@ class DataSharingFragment : Fragment(R.layout.fragment_data_sharing) {
         CollectionStopState(participation = participationStop, requiredModuleMessage = collectionPauseMessage),
     )
 
-    /** The read-only, study-set sampling rate + duty cycle line for a sensor the study collects. */
-
     private companion object {
-        private const val TAG = "DataSharingFragment"
-        private const val STARTUP_ACCESS_PENDING = "startup_access_pending"
-
         /**
-         * Always-shown non-sensor consent-gated modules, in display order, for the App & Device
-         * Usage section. `android_user_identification` is intentionally excluded — it is a shared-device
-         * setting (Settings → Identify user), not a data-collection consent choice.
-         */
-        private val APP_USAGE_BASE = listOf(
-            AndroidCollectionSource.USAGE_EVENTS,
-            AndroidCollectionSource.DEVICE_LIFECYCLE,
-            AndroidCollectionSource.BATTERY,
-        )
-
-        /**
-         * Display order for the other non-sensor gated modules (shown only when the study enables
-         * them). Mirrors the web study-form grouping. A gated module missing from this list still
-         * renders (appended last) — see [appUsageModulesToShow].
+         * Always-shown non-sensor consent modules. The Who is using the device row appears when
+         * the study requests it. Its consent switch is separate from Identify device user in Settings.
          */
         private val APP_USAGE_OPTIONAL_ORDER = buildList {
+            add(AndroidCollectionSource.USAGE_EVENTS)
+            add(AndroidCollectionSource.DEVICE_LIFECYCLE)
+            add(AndroidCollectionSource.BATTERY)
             add(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
             if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
                 add(AndroidCollectionSource.ACCESSIBILITY_INTERACTION)
@@ -953,8 +674,8 @@ class CollectionAccessDisclosureDialog : DialogFragment() {
                     PermissionKind.NOTIFICATION_LISTENER -> DeviceSettingsNavigator.open(requireContext(),
                         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     PermissionKind.HEALTH_CONNECT -> parentFragmentManager.fragments.filterIsInstance<DataSharingFragment>()
-                        .firstOrNull()?.openHealthConnectAccess(healthTypes) == true
-                    PermissionKind.ACCESSIBILITY -> DistributionRestrictedRuntime.openInteractionAccessibilitySettings(requireContext())
+                        .firstOrNull()?.access?.openHealthConnectAccess(healthTypes) == true
+                    PermissionKind.ACCESSIBILITY -> DistributionSpecialAccess.openInteractionAccessibilitySettings(requireContext())
                 }
             }.create()
     }
@@ -983,7 +704,7 @@ class CollectionAccessDisclosureDialog : DialogFragment() {
             healthTypes: Set<HealthConnectRecordType> = emptySet(),
             disclosureResources: Pair<Int, Int>? = null,
         ) {
-            if ((fragment as? DataSharingFragment)?.startupAccessRequestOpen == true ||
+            if ((fragment as? DataSharingFragment)?.access?.startupAccessRequestOpen == true ||
                 fragment.parentFragmentManager.findFragmentByTag(TAG) != null) return
             (fragment.activity as? MainActivity)?.onCollectionAccessRequested()
             CollectionAccessDisclosureDialog().apply {
@@ -1118,23 +839,31 @@ internal fun sensorCollectionStatusText(
     capability: CollectionCapability?,
     resolve: (Int) -> String,
     stop: CollectionStopState = CollectionStopState(),
-): String = when {
-    !isAvailable -> resolve(R.string.ds_sensor_unavailable)
-    state?.serverEnabled != true -> resolve(R.string.ds_status_not_collected)
-    stop.participation != null -> resolve(stop.participation.copy.status)
-    state.accepted && stop.requiredModuleMessage != null -> stop.requiredModuleMessage
-    capability?.canCollectNow == false -> capability.message
-    else -> resolve(sensorConsentStatus(state))
-}
+): String = collectionRowStatusText(state, isAvailable, capability, resolve, stop, R.string.ds_status_off_share)
 
-/** Status of a study-enabled, collectable sensor from the participant's consent decision alone. */
-private fun sensorConsentStatus(state: CollectionModuleState): Int = when {
-    state.requiredApplied && state.accepted -> R.string.ds_status_required_collecting
-    state.requiredAndDeclined -> R.string.ds_status_declined_paused
-    state.requiredApplied -> R.string.ds_status_required_accept
-    state.phase == CollectionModulePhase.ACTIVE -> R.string.ds_status_on
-    state.phase == CollectionModulePhase.DECLINED -> R.string.ds_status_off_declined
-    else -> R.string.ds_status_off_share
+internal fun collectionRowStatusText(
+    state: CollectionModuleState?,
+    isAvailable: Boolean,
+    capability: CollectionCapability?,
+    resolve: (Int) -> String,
+    stop: CollectionStopState,
+    offStatus: Int,
+): String {
+    if (state?.unavailable == true) return resolve(R.string.ds_status_device_unavailable)
+    if (!isAvailable) return resolve(R.string.ds_sensor_unavailable)
+    if (state?.serverEnabled != true) return resolve(R.string.ds_status_not_collected)
+    val blocked = stop.participation?.let { resolve(it.copy.status) } ?: stop.requiredModuleMessage
+        ?: capability?.takeUnless { it.canCollectNow }?.message
+    if (state.accepted && blocked != null) return resolve(R.string.ds_status_allowed) + "\n" + blocked
+    return resolve(when {
+        state.requiredApplied && state.accepted -> R.string.ds_status_required_collecting
+        state.requiredAndDeclined -> R.string.ds_status_declined_paused
+        state.requiredApplied -> R.string.ds_status_required_accept
+        state.accepted -> R.string.ds_status_on
+        state.phase == CollectionModulePhase.DECLINED -> R.string.ds_status_off_declined
+        capability != null && !capability.canCollectNow && !capability.canRequestAccess -> return capability.message
+        else -> offStatus
+    })
 }
 
 internal data class PendingModuleReview(val state: CollectionModuleState, val ownerKey: String) {
@@ -1251,14 +980,13 @@ internal class ModuleDisclosureReview(private val savedState: SavedStateHandle) 
     }
 }
 
-private fun Fragment.moduleRowLabel(row: LinearLayout, description: String, available: Boolean): TextView =
+private fun Fragment.moduleRowLabel(row: LinearLayout, description: String): TextView =
     (row.getChildAt(0) as? TextView ?: TextView(requireContext())).apply {
         text = description
         setTextColor(resources.getColor(R.color.chronicle_text_primary, null))
         setTextAppearance(R.style.Chronicle_Body)
         minLines = 2
         includeFontPadding = true
-        alpha = if (available) 1f else 0.6f
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
@@ -1275,8 +1003,9 @@ private fun Fragment.moduleRowSwitch(row: LinearLayout, description: String, ena
         isChecked = checked
     }
 
-private fun Fragment.rateDutyLine(sensor: AndroidSensorType, show: Boolean, sensors: SensorDashboardSummary): String {
+private fun Fragment.sensorRecordingLine(sensor: AndroidSensorType, show: Boolean, sensors: SensorDashboardSummary): String {
     if (!show) return ""
+    if (SensorTypeMapping.isPersistentSensor(sensor)) return "\n" + getString(R.string.ds_sensor_recorded_on_change)
     val rate = sensors.rateHzByType[sensor] ?: return ""
     val active = sensors.activeSecondsByType[sensor] ?: 0
     val period = sensors.periodSecondsByType[sensor] ?: 0
@@ -1284,8 +1013,61 @@ private fun Fragment.rateDutyLine(sensor: AndroidSensorType, show: Boolean, sens
     return "\n" + getString(R.string.ds_sensor_study_setting, rate.toString(), active.toString(), idle.toString())
 }
 
-private fun collectionPauseReason(context: Context, modules: List<CollectionModuleState>): Int? = when {
-    StorageAdmission.isPaused(context) -> R.string.ds_status_paused_storage
+private fun collectionPauseReason(storagePaused: Boolean, modules: List<CollectionModuleState>): Int? = when {
+    storagePaused -> R.string.ds_status_paused_storage
     modules.any { it.requiredAndDeclined } -> R.string.ds_status_paused_required
     else -> null
+}
+
+private fun reconcileRows(list: LinearLayout, rows: List<View>) {
+    for (index in list.childCount - 1 downTo 0) {
+        if (list.getChildAt(index) !in rows) list.removeViewAt(index)
+    }
+    rows.forEachIndexed { index, row ->
+        if (list.getChildAt(index) !== row) {
+            (row.parent as? ViewGroup)?.removeView(row)
+            list.addView(row, index)
+        }
+    }
+}
+
+private fun computeCapabilities(
+    context: Context,
+    states: List<CollectionModuleState>,
+    environment: CapabilityEnvironment,
+): Map<AndroidCollectionSource, CollectionCapability> {
+    // The one-time Play boundary deliberately removes restricted sensor-state rows. Resolve
+    // the canonical sensor IDs as well as persisted state so their absence cannot be mistaken
+    // for support and rendered as configurable controls in the minimal artifact.
+    val ids = (states.map { it.moduleId } + SENSOR_SOURCES).distinct()
+    return runCatching {
+        CollectionCapabilityResolver.resolveAll(
+            ids,
+            environment,
+            context.copyResolver(),
+        )
+    }.getOrElse {
+        ids.associateWith {
+            CollectionCapability.TemporaryFailure(
+                context.getString(R.string.ds_capability_failed),
+            )
+        }
+    }
+}
+
+private fun moduleNames(context: Context, states: List<CollectionModuleState>): String =
+    states.joinToString(", ") { CollectionConsentCopy.label(context, it.moduleId) }
+
+private fun newModuleRow(context: Context): LinearLayout = LinearLayout(context).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER_VERTICAL
+    val pad = resources.getDimensionPixelSize(R.dimen.eq_space_4)
+    setPadding(pad, pad, pad, pad)
+    minimumHeight = resources.getDimensionPixelSize(R.dimen.chronicle_sensor_row_min_height)
+    setBackgroundResource(R.drawable.bg_panel)
+    val topMargin = resources.getDimensionPixelSize(R.dimen.eq_space_2)
+    layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+    ).apply { setMargins(0, topMargin, 0, 0) }
 }

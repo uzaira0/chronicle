@@ -349,11 +349,12 @@ class ParticipantMessageAccuracyTest {
             val view = fragment.requireView()
             view.findViewById<View>(R.id.uploadsDetailsButton).performClick()
             val history = view.findViewById<TextView>(R.id.uploadsHistory)
-            awaitDashboardUi { history.isShown && expected.all { it in history.text } }
+            val remaining = view.findViewById<TextView>(R.id.uploadsRemaining)
+            val noPending = view.context.getString(R.string.uploads_remaining, 0)
+            awaitDashboardUi { history.isShown && expected.all { it in history.text } && remaining.text == noPending }
             assertTrue(expected.all { it in history.text })
             assertFalse("exact archive bytes" in history.text)
-            assertEquals(view.context.getString(R.string.uploads_remaining, 0),
-                view.findViewById<TextView>(R.id.uploadsRemaining).text)
+            assertEquals(noPending, remaining.text)
         } finally { controller.pause().stop().destroy() }
     }
 

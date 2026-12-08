@@ -92,7 +92,7 @@ class DataSharingRefreshAuditTest {
     @Test fun declinedRequiredChoicePausesAcceptedAppAndSensorLabels() = pausedLabels(R.string.ds_status_paused_required)
     @Test fun lowStoragePausesAcceptedAppAndSensorLabels() = pausedLabels(R.string.ds_status_paused_storage)
 
-    @Test fun declinedRequiredChoiceSnapshotShowsPausedWithZeroActive() = runBlocking {
+    @Test fun declinedRequiredChoiceShowsPausedWithZeroActiveAndOneDisabled() = runBlocking {
         AuditStores.install(context, enrolled = true)
         onPersistenceWorker {
             val store = CollectionLoopStore.of(context)
@@ -100,8 +100,9 @@ class DataSharingRefreshAuditTest {
         }
         val summary = DashboardDataRepository.load(context).collection
         assertEquals(context.getString(R.string.ds_status_paused_required) + "\n" +
-            context.getString(R.string.collection_status_counts, 0, 0, 0), summary.message)
+            context.getString(R.string.collection_status_counts, 0, 0, 1), summary.message)
         assertEquals(0, summary.active)
+        assertEquals(1, summary.disabled)
     }
 
     private fun pausedLabels(message: Int) {

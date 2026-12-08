@@ -3,24 +3,23 @@ package com.openlattice.chronicle.ui
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.CollectionModulePhase
 import com.openlattice.chronicle.collection.state.CollectionModuleState
+import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.INVALID_STUDY_ID
 import com.openlattice.chronicle.preferences.SensorSettings
-import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
-import com.openlattice.chronicle.services.upload.PendingUploadCounter
-import com.openlattice.chronicle.services.upload.UploadDashboardSnapshot
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -29,33 +28,38 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.UploadStatsEntity
 import com.openlattice.chronicle.storage.healthStatus
 import com.openlattice.chronicle.utils.Utils
-import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import android.util.Log
-import com.openlattice.chronicle.WorkSchedulingStatus
-import com.openlattice.chronicle.collection.state.StorageAdmission
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 
 const val DASHBOARD_REFRESH_MS = 5_000L
+internal const val DASHBOARD_READ_TIMEOUT_MS = 2_000L
 
-data class DashboardSnapshot(
-    val studyId: UUID?,
-    val participantId: String,
-    val lastUpload: String,
-    val latestTimestampUploaded: String,
-    val uploads: UploadDashboardSnapshot,
-    val collection: CollectionStatusSummary,
-    val collectionModules: List<CollectionModuleState>,
-    val sensors: SensorDashboardSummary,
-    val serverHealth: ServerHealthSummary,
-    val servers: List<UploadServerSummary>,
-    val localUploadIssues: List<LocalUploadIssueBucket>,
-    val localUploadDiagnosticsAvailable: Boolean = true,
-    val workSchedulingAvailable: Boolean = true,
-    val participationStop: ParticipationStop? = null,
-)
+internal suspend fun <T> readDashboardCard(read: () -> T, bind: (T?) -> Unit): Boolean = coroutineScope {
+    val reader = async(Dispatchers.IO) { runInterruptible(block = read) }
+    val value = withTimeoutOrNull(DASHBOARD_READ_TIMEOUT_MS) { reader.await() }
+    if (value == null) reader.cancel()
+    // Render before the scope joins the reader. Some native store reads finish after cancellation.
+    value.also(bind) != null
+}
+
+internal fun <T> CoroutineScope.refreshDashboardCard(read: () -> T, bind: (T?) -> Unit) = launch {
+    while (isActive) {
+        readDashboardCard(read, bind)
+        delay(DASHBOARD_REFRESH_MS)
+    }
+}
+
+internal data class DashboardEnrollment(val studyId: UUID?, val participantId: String, val stop: ParticipationStop?)
 
 data class StopCopy(
     val participant: Int,
@@ -116,18 +120,12 @@ data class CollectionStatusSummary(
 )
 
 data class SensorDashboardSummary(
-    val configured: List<AndroidSensorType>,
-    val enabled: List<AndroidSensorType>,
-    val disabled: List<AndroidSensorType>,
     val available: List<AndroidSensorType>,
-    val pendingByType: Map<String, Int>,
     // Per-sensor study config (per-sensor consent redesign): each configured sensor's own
     // sampling rate + duty cycle, for read-only display in the Data Sharing sensor rows.
     val rateHzByType: Map<AndroidSensorType, Int>,
     val activeSecondsByType: Map<AndroidSensorType, Int>,
     val periodSecondsByType: Map<AndroidSensorType, Int>,
-    val lastUpload: String?,
-    val serviceRunning: Boolean,
 )
 
 data class ServerHealthSummary(
@@ -163,70 +161,43 @@ data class UploadServerSummary(
 }
 
 object DashboardDataRepository {
-    suspend fun load(context: Context): DashboardSnapshot = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val enrollment = EnrollmentSettings(appContext)
-        val enrolledStudy = enrollment.getStudyId().takeIf { it != INVALID_STUDY_ID }
-        val participationStop = participationStop(appContext, enrollment, enrolledStudy)
-        val db = ChronicleDb.getInstance(appContext)
-        val uploadDashboard = PendingUploadCounter.dashboardSnapshot(appContext, LocalDate.now())
-        val servers = listOfNotNull(db.uploadServerDao().getConfiguredServer())
-        val online = hasValidatedInternet(appContext)
-        val latestServerUpload = latestUploadSuccessTime(
-            servers.flatMap { server ->
-                listOf(
-                    server.lastUsageUploadSuccessTime,
-                    server.lastSensorUploadSuccessTime,
-                    server.lastBatteryUploadSuccessTime,
-                )
-            },
-        )
-
-        val diagnostics = try {
-            LocalUploadDiagnosticsStore.of(appContext).recent()
-        } catch (error: Exception) {
-            Log.e("DashboardDataRepository", "Upload diagnostics unavailable; legacy import will retry", error)
-            null
-        }
-        DashboardSnapshot(
-            studyId = enrolledStudy,
-            participantId = enrollment.getParticipantId(),
-            // Every uploader records its success on UploadServerEntity. The encrypted-pref
-            // timestamp is legacy usage-only state, so using it alone made Overview say
-            // "Never" while the Uploads tab showed successful sensor/battery deliveries.
-            lastUpload = latestServerUpload?.let(Utils::formatAsMediumDateTime)
-                ?: Utils.getLastUpload(appContext),
-            latestTimestampUploaded = Utils.getLatestTimestampUploaded(appContext),
-            uploads = uploadDashboard,
-            collection = participationStop?.let { CollectionStatusSummary(0, 0, 0, appContext.getString(it.copy.status)) }
-                ?: loadCollectionSummary(appContext),
-            // An unreadable module table fails the load (StorageFailureBoundary), never "no modules".
-            collectionModules = CollectionLoopStore.of(appContext).loadAll().values.toList(),
-            sensors = loadSensorSummary(appContext, db),
-            serverHealth = loadServerHealth(appContext, servers, online, participationStop),
-            participationStop = participationStop,
-            localUploadIssues = diagnostics.orEmpty(),
-            localUploadDiagnosticsAvailable = diagnostics != null,
-            workSchedulingAvailable = !WorkSchedulingStatus.unavailable,
-            servers = servers.map { server ->
-                loadServerSummary(
-                    context = appContext,
-                    db = db,
-                    server = server,
-                    health = loadServerHealth(appContext, listOf(server), online, participationStop),
-                    participationStop = participationStop,
-                )
-            },
-        )
+    internal fun enrollment(context: Context): DashboardEnrollment {
+        val settings = EnrollmentSettings(context)
+        val studyId = settings.getStudyId().takeIf { it != INVALID_STUDY_ID }
+        return DashboardEnrollment(studyId, settings.getParticipantId(), participationStop(context, settings, studyId))
     }
 
-    private fun participationStop(context: Context, enrollment: EnrollmentSettings, studyId: UUID?): ParticipationStop? {
-        val withdrawal = WithdrawalStateStore(context).state()
-        return when {
-            withdrawal == WithdrawalState.PENDING || withdrawal == WithdrawalState.NEEDS_SUPPORT -> ParticipationStop.WITHDRAWAL_PENDING
-            studyId == null -> ParticipationStop.NOT_ENROLLED
-            else -> ParticipationStop.of(enrollment.getParticipationStatus())
-        }
+    internal fun collectionModules(context: Context): List<CollectionModuleState> =
+        CollectionLoopStore.of(context).loadAll().values.toList()
+
+    internal fun lastUpload(context: Context): String {
+        val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()
+        // The preference timestamp predates sensor and battery uploads.
+        return server?.let(::latestSuccess) ?: Utils.getLastUpload(context)
+    }
+
+    internal fun serverHealth(context: Context): ServerHealthSummary = loadServerHealth(
+        context,
+        listOfNotNull(ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()),
+        hasValidatedInternet(context),
+        enrollment(context).stop,
+    )
+
+    internal fun servers(context: Context, includeHistory: Boolean = true): List<UploadServerSummary> {
+        val db = ChronicleDb.getInstance(context)
+        val server = db.uploadServerDao().getConfiguredServer() ?: return emptyList()
+        val stop = enrollment(context).stop
+        val health = loadServerHealth(context, listOf(server), hasValidatedInternet(context), stop)
+        return listOf(loadServerSummary(context, db, server, health, stop, includeHistory))
+    }
+
+    internal fun uploadDiagnostics(context: Context): List<LocalUploadIssueBucket>? = try {
+        LocalUploadDiagnosticsStore.of(context).recent()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.e("DashboardDataRepository", "Upload diagnostics unavailable", error)
+        null
     }
 
     private fun loadServerSummary(
@@ -235,6 +206,7 @@ object DashboardDataRepository {
         server: UploadServerEntity,
         health: ServerHealthSummary,
         participationStop: ParticipationStop?,
+        includeHistory: Boolean,
     ): UploadServerSummary {
         val disclosure = parseDisclosure(server.studyDisclosureJson)
         return UploadServerSummary(
@@ -250,13 +222,11 @@ object DashboardDataRepository {
             sensorFailedAttempts = server.sensorUploadFailureCount,
             batteryItemsUploaded = server.batteryUploadSuccessCount,
             batteryFailedAttempts = server.batteryUploadFailureCount,
-            history = db.uploadStatsDao().getRecentStats(server.id, "${server.id}:${server.createdAt}", 7).map { stat ->
-                formatDailyUploadStats(
-                    stat,
-                    includeRestricted = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-                    copy = context.copyResolver(),
-                )
-            },
+            history = if (includeHistory) {
+                db.uploadStatsDao().getRecentStats(server.id, "${server.id}:${server.createdAt}", 7).map { stat ->
+                    formatDailyUploadStats(stat, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, context.copyResolver())
+                }
+            } else emptyList(),
             responsibleInstitution = disclosure?.participantPolicy?.responsibleInstitution,
             researchContact = disclosure?.participantPolicy?.researchContact,
             privacyPolicyUrl = disclosure?.participantPolicy?.privacyPolicyUrl,
@@ -267,19 +237,24 @@ object DashboardDataRepository {
         )
     }
 
-    private fun loadCollectionSummary(context: Context): CollectionStatusSummary {
+    internal fun collectionSummary(
+        context: Context,
+        states: List<CollectionModuleState>,
+        stop: ParticipationStop?,
+    ): CollectionStatusSummary {
+        if (stop != null) return CollectionStatusSummary(0, 0, 0, context.getString(stop.copy.status))
         return try {
             if (StorageAdmission.isPaused(context)) {
                 return CollectionStatusSummary(0, 0, 0, context.getString(R.string.collection_paused_storage))
             }
-            val states = CollectionLoopStore.of(context).loadAll().values
             if (states.isEmpty()) {
                 CollectionStatusSummary(0, 0, 0, context.getString(R.string.collection_status_waiting))
             } else {
                 val halted = CollectionModuleState.collectionHalted(states)
                 val active = if (halted) 0 else states.count { it.phase == CollectionModulePhase.ACTIVE }
                 val waitingReview = states.count { it.phase == CollectionModulePhase.AWAITING_DECISION }
-                val disabled = states.count { it.phase == CollectionModulePhase.INACTIVE }
+                val disabled = states.count { it.phase == CollectionModulePhase.DECLINED }
+                val unavailable = states.count { it.unavailable }
                 CollectionStatusSummary(
                     active = active,
                     waitingReview = waitingReview,
@@ -289,7 +264,7 @@ object DashboardDataRepository {
                         active,
                         waitingReview,
                         disabled,
-                    ),
+                    ) + if (unavailable == 0) "" else "\n" + context.getString(R.string.collection_build_unavailable_count, unavailable),
                 )
             }
         } catch (e: Exception) {
@@ -297,38 +272,18 @@ object DashboardDataRepository {
         }
     }
 
-    private fun loadSensorSummary(context: Context, db: ChronicleDb): SensorDashboardSummary {
+    internal fun sensors(context: Context): SensorDashboardSummary {
+        val available = CollectionCapabilityResolver.availableSensors(context).sortedBy { it.name }
         if (!BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            return SensorDashboardSummary(
-                configured = emptyList(),
-                enabled = emptyList(),
-                disabled = emptyList(),
-                available = CollectionCapabilityResolver.availableSensors(context).sortedBy { it.name },
-                pendingByType = emptyMap(),
-                rateHzByType = emptyMap(),
-                activeSecondsByType = emptyMap(),
-                periodSecondsByType = emptyMap(),
-                lastUpload = null,
-                serviceRunning = false,
-            )
+            return SensorDashboardSummary(available, emptyMap(), emptyMap(), emptyMap())
         }
         val settings = SensorSettings(context)
         val configuredSet = settings.getConfiguredSensors()
-        val configured = configuredSet.sortedBy { it.name }
-        val enabled = settings.getEnabledSensors().sortedBy { it.name }
-        val disabled = (configuredSet - settings.getEnabledSensors()).sortedBy { it.name }
         return SensorDashboardSummary(
-            configured = configured,
-            enabled = enabled,
-            disabled = disabled,
-            available = CollectionCapabilityResolver.availableSensors(context).sortedBy { it.name },
-            pendingByType = db.sensorSampleDao().countBySensorType()
-                .associate { it.sensorType to it.count },
+            available = available,
             rateHzByType = configuredSet.associateWith { settings.getSamplingRateHz(it) },
             activeSecondsByType = configuredSet.associateWith { settings.getDutyCycleActiveSeconds(it) },
             periodSecondsByType = configuredSet.associateWith { settings.getDutyCyclePeriodSeconds(it) },
-            lastUpload = settings.getLastSensorUpload(),
-            serviceRunning = DistributionRestrictedRuntime.hardwareSensorsRunning(context),
         )
     }
 
@@ -370,30 +325,39 @@ object DashboardDataRepository {
         }
         return ServerHealthSummary(servers.size, message)
     }
-
-    private fun hasValidatedInternet(context: Context): Boolean {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }
-
-    private fun latestSuccess(server: UploadServerEntity): String? =
-        latestUploadSuccessTime(
-            listOf(
-                server.lastUsageUploadSuccessTime,
-                server.lastSensorUploadSuccessTime,
-                server.lastBatteryUploadSuccessTime,
-            ),
-        )?.let(Utils::formatAsMediumDateTime)
-
-    private fun parseDisclosure(rawJson: String?): MobileEnrollmentManifest? =
-        rawJson?.let {
-            runCatching {
-                ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java).fromJson(it)
-            }.getOrNull()
-        }
 }
+
+private fun participationStop(context: Context, enrollment: EnrollmentSettings, studyId: UUID?): ParticipationStop? {
+    val withdrawal = WithdrawalStateStore(context).state()
+    return when {
+        withdrawal == WithdrawalState.PENDING || withdrawal == WithdrawalState.NEEDS_SUPPORT -> ParticipationStop.WITHDRAWAL_PENDING
+        studyId == null -> ParticipationStop.NOT_ENROLLED
+        else -> ParticipationStop.of(enrollment.getParticipationStatus())
+    }
+}
+
+private fun hasValidatedInternet(context: Context): Boolean {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+    val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities) ?: return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
+
+private fun latestSuccess(server: UploadServerEntity): String? =
+    latestUploadSuccessTime(
+        listOf(
+            server.lastUsageUploadSuccessTime,
+            server.lastSensorUploadSuccessTime,
+            server.lastBatteryUploadSuccessTime,
+        ),
+    )?.let(Utils::formatAsMediumDateTime)
+
+private fun parseDisclosure(rawJson: String?): MobileEnrollmentManifest? =
+    rawJson?.let {
+        runCatching {
+            ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java).fromJson(it)
+        }.getOrNull()
+    }
 
 /** Returns the chronologically latest valid ISO-8601 success timestamp across upload families. */
 internal fun latestUploadSuccessTime(rawTimes: Iterable<String?>): String? =

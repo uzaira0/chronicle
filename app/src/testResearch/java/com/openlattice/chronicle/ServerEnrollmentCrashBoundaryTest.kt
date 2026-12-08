@@ -23,7 +23,6 @@ import com.openlattice.chronicle.ui.SettingsHomeFragment
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -133,20 +132,23 @@ class ServerEnrollmentCrashBoundaryTest {
         awaitUi { activity.findViewById<TextView>(R.id.serverNameText).text.toString() == "study" }
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val reader = AtomicReference<Thread>()
+        val interrupted = CountDownLatch(1)
         beforeQuery = { sql ->
             if (sql.startsWith("SELECT") && "upload_servers" in sql) {
-                reader.set(Thread.currentThread()); entered.countDown()
-                check(release.await(5, TimeUnit.SECONDS))
+                entered.countDown()
+                try {
+                    check(release.await(5, TimeUnit.SECONDS))
+                } catch (error: InterruptedException) {
+                    interrupted.countDown()
+                    throw error
+                }
             }
         }
         try {
             activity.findViewById<View>(R.id.serverDeleteButton).performClick()
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             controller.pause().stop().destroy()
-            release.countDown()
-            reader.get().join(TimeUnit.SECONDS.toMillis(5))
-            assertFalse("destroyed editor's submitted read must finish", reader.get().isAlive)
+            assertTrue("destroying the editor must cancel its blocked read", interrupted.await(2, TimeUnit.SECONDS))
             shadowOf(Looper.getMainLooper()).idle()
             assertNull(shadowOf(activity).nextStartedActivity)
             assertNull(ShadowDialog.getLatestDialog())

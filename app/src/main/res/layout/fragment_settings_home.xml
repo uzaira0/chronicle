@@ -178,7 +178,7 @@
             android:layout_marginTop="@dimen/eq_space_3"
             android:background="@drawable/bg_panel"
             android:padding="@dimen/eq_space_4"
-            android:text="@string/dashboard_loading"
+            android:text="@string/dashboard_reading_local_data"
             android:textAppearance="@style/Chronicle.Body" />
 
         <LinearLayout

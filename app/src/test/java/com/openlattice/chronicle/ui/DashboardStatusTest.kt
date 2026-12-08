@@ -3,6 +3,9 @@ package com.openlattice.chronicle.ui
 import android.app.Application
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.fragment.app.Fragment
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.EnrollmentTestStores
@@ -13,10 +16,19 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.upload.LOCAL_STORAGE_RESERVE_BYTES
+import com.openlattice.chronicle.services.upload.LocalOperationalIssue
+import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsPersistence
+import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
+import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.insertOwnedDay
 import java.time.Duration
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,6 +65,107 @@ class DashboardStatusTest {
     }
 
     private fun snapshot() = onPersistenceWorker { runBlocking { DashboardDataRepository.load(context) } }
+
+    @Test fun overviewCardsBindWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
+        assertBinds(OverviewFragment(), R.id.overviewStudyId, R.id.overviewParticipantId,
+            R.id.overviewLastUpload, R.id.overviewLatestTimestamp, R.id.overviewCollectionStatus, R.id.overviewServerHealth)
+    }
+
+    @Test fun uploadCardsBindWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
+        assertBinds(UploadsFragment(), R.id.uploadsRemaining, R.id.uploadsAtAGlance, R.id.uploadsHistory)
+    }
+
+    @Test fun dataSharingBindsWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
+        assertBinds(DataSharingFragment(), R.id.sensorsSummary) { view ->
+            view.findViewById<ViewGroup>(R.id.appUsageModuleList).childCount > 0
+        }
+    }
+
+    @Test fun settingsBindWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
+        assertBinds(SettingsHomeFragment(), R.id.settingsServerSummary)
+    }
+
+    @Test fun uploadHistoryReadsRoomWhileDiagnosticsWriterHasItsMonitor() {
+        val store = onPersistenceWorker {
+            LocalUploadDiagnosticsStore.of(context).apply {
+                repeat(2) { recordOperational(LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.LOCAL_WRITE_FAILED) }
+            }
+        }
+        withWriter({ entered, release ->
+            LocalUploadDiagnosticsStore(object : LocalUploadDiagnosticsPersistence {
+                override fun load(): List<LocalUploadIssueBucket> = emptyList()
+
+                override fun save(buckets: List<LocalUploadIssueBucket>) {
+                    entered.countDown()
+                    release.await()
+                }
+            }).clear()
+        }) {
+            assertBinds(UploadsFragment(), R.id.uploadsHistory)
+            val read = FutureTask { store.recent() }
+            thread(isDaemon = true) { read.run() }
+            assertEquals(2, read.get(2, TimeUnit.SECONDS).single().count)
+        }
+    }
+
+    @Test fun deadlineRendersWhileTheBlockingReadIsStillWaiting() {
+        val monitor = Any()
+        val rendered = CountDownLatch(1)
+        val result = FutureTask {
+            runBlocking {
+                readDashboardCard({ synchronized(monitor) { "late result" } }) {
+                    assertEquals(null, it)
+                    rendered.countDown()
+                }
+            }
+        }
+        synchronized(monitor) {
+            thread(isDaemon = true) { result.run() }
+            assertTrue("The reader blocked the deadline callback", rendered.await(3, TimeUnit.SECONDS))
+            assertFalse(result.isDone)
+        }
+        result.get(2, TimeUnit.SECONDS)
+    }
+
+    private fun assertBinds(fragment: Fragment, vararg fields: Int, extra: (View) -> Boolean = { true }) {
+        val pending = listOf(R.string.dashboard_reading_local_data, R.string.dashboard_study_unavailable,
+            R.string.dashboard_uploads_unavailable, R.string.dashboard_upload_summary_unavailable,
+            R.string.collection_status_unavailable, R.string.dashboard_server_unavailable,
+            R.string.dashboard_upload_history_unavailable, R.string.dashboard_sensors_unavailable)
+            .map(context::getString)
+        withHostedFragment(fragment) {
+            val start = System.nanoTime()
+            val view = fragment.requireView()
+            awaitDashboardUi {
+                fields.all { id ->
+                    val field = view.findViewById<TextView>(id)
+                    field.visibility == View.GONE || field.text.isNotBlank() && pending.none { it in field.text }
+                } && extra(view)
+            }
+            assertTrue("Dashboard took more than two seconds to bind",
+                System.nanoTime() - start <= TimeUnit.SECONDS.toNanos(2))
+        }
+    }
+
+    private fun withPrivacyWriter(check: () -> Unit) = withWriter({ entered, release ->
+        ResearchPersistenceGate.stop {
+            entered.countDown()
+            release.await()
+        }
+    }, check)
+
+    private fun withWriter(hold: (CountDownLatch, CountDownLatch) -> Unit, check: () -> Unit) {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val writer = thread(isDaemon = true) { hold(entered, release) }
+        try {
+            assertTrue("Writer never acquired its lease", entered.await(5, TimeUnit.SECONDS))
+            check()
+        } finally {
+            release.countDown()
+            writer.join(5_000)
+        }
+    }
 
     /** The phone runs low on storage: the dashboard says collection is paused for storage, and stops once space returns. */
     @Test fun lowStorageShowsCollectionPausedUntilSpaceReturns() {
