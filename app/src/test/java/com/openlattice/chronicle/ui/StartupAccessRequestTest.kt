@@ -50,7 +50,7 @@ class StartupAccessRequestTest {
         shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS,
             app.applicationInfo.uid, app.packageName, AppOpsManager.MODE_ALLOWED)
         val fragment = DataSharingFragment()
-        fragment.requestMissingAccessAtStartup()
+        fragment.access.requestMissingAccessAtStartup()
         withHostedFragment(fragment) { controller ->
             awaitDashboardUi(attempts = 1000) {
                 fragment.requireView().findViewById<LinearLayout>(R.id.appUsageModuleList).childCount > 0
@@ -67,7 +67,7 @@ class StartupAccessRequestTest {
             if (recreate) {
                 controller.recreate()
                 val restored = controller.get().supportFragmentManager.fragments.filterIsInstance<DataSharingFragment>().single()
-                assertTrue("an unanswered disclosure still blocks startup", restored.startupAccessRequestOpen)
+                assertTrue("an unanswered disclosure still blocks startup", restored.access.startupAccessRequestOpen)
             }
             val dialog = ShadowDialog.getLatestDialog() as AlertDialog
             assertEquals(title, dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)?.text?.toString())

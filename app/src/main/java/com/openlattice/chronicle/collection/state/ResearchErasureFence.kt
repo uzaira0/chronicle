@@ -99,7 +99,9 @@ class ResearchErasureFence(
         }
         if (durableIntent) editor.putStringSet("pending", (pending() + modules).map { it.id }.toSet())
         checkLocalStoreWrite(editor.commit()) { "Unable to commit research erasure intent" }
-        val affected = synchronized(observers) { observers.entries.filter { it.value.any(modules::contains) }.map { it.key } }
+        val affected = synchronized(observers) {
+            observers.entries.mapNotNull { entry -> entry.key.takeIf { entry.value.any(modules::contains) } }
+        }
         affected.forEach { observer -> observer.eraseResearchObservations() }
     }
 
@@ -323,7 +325,9 @@ class ResearchErasureFence(
         fun unregisterObserver(observer: Observer) { synchronized(observers) { observers.remove(observer) } }
         fun enrollmentKey(owner: UploadServerEntity): String = MessageDigest.getInstance("SHA-256")
             .digest(
-                "${owner.id}:${owner.createdAt}:${owner.enrollmentIssuedAtEpochMillis}:${owner.studyId}:${owner.participantId}:${owner.sourceRandomDeviceId}".toByteArray(Charsets.UTF_8))
+                ("${owner.id}:${owner.createdAt}:${owner.enrollmentIssuedAtEpochMillis}:" +
+                    "${owner.studyId}:${owner.participantId}:${owner.sourceRandomDeviceId}").toByteArray(Charsets.UTF_8),
+            )
             .joinToString("") { "%02x".format(it) }
     }
 }

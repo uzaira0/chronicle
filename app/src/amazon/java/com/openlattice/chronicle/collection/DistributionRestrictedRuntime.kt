@@ -1,23 +1,28 @@
 package com.openlattice.chronicle.collection
 
 import androidx.work.ExistingWorkPolicy
+import androidx.work.Operation
 import androidx.annotation.CheckResult
 import android.content.Context
 import androidx.activity.result.contract.ActivityResultContract
-import androidx.fragment.app.Fragment
 import com.openlattice.chronicle.storage.ChronicleDb
 
-/** No-op implementation for functionality deliberately absent from Play and Amazon. */
+/** Amazon does not ship the restricted hardware sensor runtime. */
 internal object DistributionRestrictedRuntime {
     val sensorSettingsWorkNames: Set<String> = emptySet()
     @CheckResult
     fun tryStartHardwareSensors(context: Context): Boolean = false
     fun stopHardwareSensors(context: Context): Unit = Unit
     fun hardwareSensorsRunning(context: Context): Boolean = false
-    fun enqueueSensorSettingsRefresh(context: Context, policy: ExistingWorkPolicy): Unit = Unit
+    fun enqueueSensorSettingsRefresh(context: Context, policy: ExistingWorkPolicy): Operation? = null
     fun scheduleSensorSettingsRefresh(context: Context): Unit = Unit
-    fun drainDirectBootSamples(context: Context): Unit = Unit
+    val directBootDrainWorkName: String? = null
+    fun drainDirectBootSamples(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP): Operation? = null
     fun retireDirectBootSensors(context: Context, sensorTypes: Set<String>): Unit = Unit
+    fun uploadSensors(context: Context, db: ChronicleDb, stopped: () -> Boolean, onFailure: (Exception) -> Unit): Int = 0
+}
+
+internal object DistributionActivityHealth {
     fun eraseActivityRegistration(context: Context, module: AndroidCollectionSource) =
         UnlinkedActivityHealth.eraseActivityRegistration(context, module)
 
@@ -27,14 +32,8 @@ internal object DistributionRestrictedRuntime {
 
     fun eraseHealthSource(context: Context) = UnlinkedActivityHealth.eraseHealthSource(context)
 
-    fun uploadSensors(context: Context, db: ChronicleDb, stopped: () -> Boolean): Int = 0
-
     fun activityRecognitionAvailable(context: Context): Boolean = false
     fun unregisterActivityRecognition(context: Context): Unit = Unit
-    fun interactionAccessibilityEnabled(context: Context): Boolean = false
-    fun notificationListenerAccessGranted(context: Context): Boolean = false
-    fun openInteractionAccessibilitySettings(context: Context): Boolean = false
-    fun showInteractionAccessibilityDisclosure(fragment: Fragment, continuesStartup: Boolean = false): Unit = Unit
     fun healthConnectAvailable(context: Context): Boolean = false
     fun healthConnectGranted(context: Context): Boolean = false
     fun healthPermissionsToRequest(

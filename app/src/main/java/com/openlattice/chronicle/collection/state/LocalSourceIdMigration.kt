@@ -2,7 +2,7 @@ package com.openlattice.chronicle.collection.state
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.DistributionActivityHealth
 import com.openlattice.chronicle.collection.activity.ACTIVITY_REGISTRATION_PREFS
 import com.openlattice.chronicle.storage.RetiredModuleIds
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
@@ -73,7 +73,7 @@ internal object LocalSourceIdMigration {
         migrateIdSets(applied, applied.all.filterValues { it is Set<*> }.keys)
         val registrations = context.getSharedPreferences(ACTIVITY_REGISTRATION_PREFS, Context.MODE_PRIVATE)
         registrations.all.keys.filter { RetiredModuleIds.SOURCES.containsKey(it) }.forEach { storedId ->
-            DistributionRestrictedRuntime.retireStoredActivityRegistration(context, storedId,
+            DistributionActivityHealth.retireStoredActivityRegistration(context, storedId,
                 RetiredModuleIds.SOURCES.getValue(storedId))
         }
     }

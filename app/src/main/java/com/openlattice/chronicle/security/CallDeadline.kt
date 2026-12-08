@@ -35,7 +35,7 @@ internal class CallDeadline private constructor(private val parent: CallDeadline
 
     private fun cancel() = synchronized(this) {
         cancelled = true
-        calls.keys.toList()
+        calls.keys.asSequence().toList()
     }.forEach(Call::cancel)
 
     companion object {

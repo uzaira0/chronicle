@@ -8,6 +8,12 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CompletableFuture
+import com.openlattice.chronicle.api.MobileEnrollmentManifest
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.HealthConnectRecordType
+import com.openlattice.chronicle.collection.state.PendingCollectionAckRecord
+import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.serialization.JsonSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -338,23 +344,23 @@ class ChronicleDbMigrationTest {
             assertEquals("android_upload_diagnostics\nandroid_usage_events", it.getString(0))
             assertEquals("android_usage_events_activity_class", it.getString(1))
             assertEquals("android_sensor_gyroscope", it.getString(2))
-            val manifest = requireNotNull(com.openlattice.chronicle.serialization.ChronicleJson.moshi
-                .adapter(com.openlattice.chronicle.api.MobileEnrollmentManifest::class.java).fromJson(it.getString(3)))
+            val manifest = requireNotNull(ChronicleJson.moshi
+                .adapter(MobileEnrollmentManifest::class.java).fromJson(it.getString(3)))
             assertEquals(2, manifest.schemaVersion)
             assertEquals(4, manifest.collectionSettings.settingsVersion)
             val sources = manifest.collectionSettings.sources
-            assertEquals(setOf(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS,
-                com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY,
-                com.openlattice.chronicle.collection.AndroidCollectionSource.HEALTH_CONNECT), sources.keys)
-            val usage = sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS)
+            assertEquals(setOf(AndroidCollectionSource.USAGE_EVENTS,
+                AndroidCollectionSource.BATTERY,
+                AndroidCollectionSource.HEALTH_CONNECT), sources.keys)
+            val usage = sources.getValue(AndroidCollectionSource.USAGE_EVENTS)
             assertTrue(usage.enabled && usage.required)
             assertEquals(2, usage.consentEpoch)
             // A cadence on a source that does not accept one is dropped; the battery keeps its own.
             assertEquals(null, usage.collectionCadence)
-            assertEquals(3600L, sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY)
+            assertEquals(3600L, sources.getValue(AndroidCollectionSource.BATTERY)
                 .collectionCadence?.intervalSeconds)
-            assertEquals(setOf(com.openlattice.chronicle.collection.HealthConnectRecordType.STEPS),
-                sources.getValue(com.openlattice.chronicle.collection.AndroidCollectionSource.HEALTH_CONNECT)
+            assertEquals(setOf(HealthConnectRecordType.STEPS),
+                sources.getValue(AndroidCollectionSource.HEALTH_CONNECT)
                     .healthConnectRecordTypes)
             // The digest names what the participant reviewed and is kept.
             assertEquals("a".repeat(64), it.getString(4))
@@ -365,8 +371,8 @@ class ChronicleDbMigrationTest {
     private fun assertAcksCarrySourceIds(db: SupportSQLiteDatabase) {
         db.query("SELECT stableKey, record FROM pending_collection_acks").use {
             assertTrue(it.moveToFirst())
-            val record = requireNotNull(com.openlattice.chronicle.serialization.JsonSerializer
-                .fromJson<com.openlattice.chronicle.collection.state.PendingCollectionAckRecord>(it.getString(1)))
+            val record = requireNotNull(JsonSerializer
+                .fromJson<PendingCollectionAckRecord>(it.getString(1)))
             assertEquals(listOf("android_battery", "android_upload_diagnostics", "android_usage_events"),
                 record.acceptedSourceIds)
             assertEquals(listOf("android_usage_events_activity_class"), record.declinedSourceIds)
@@ -376,8 +382,8 @@ class ChronicleDbMigrationTest {
         }
         db.query("SELECT `key`, value FROM lifecycle_state ORDER BY `key`").use {
             assertTrue(it.moveToNext())
-            val receipt = requireNotNull(com.openlattice.chronicle.serialization.JsonSerializer
-                .fromJson<com.openlattice.chronicle.collection.state.PendingCollectionAckRecord>(it.getString(1)))
+            val receipt = requireNotNull(JsonSerializer
+                .fromJson<PendingCollectionAckRecord>(it.getString(1)))
             assertEquals(listOf("android_battery", "android_upload_diagnostics", "android_usage_events"),
                 receipt.acceptedSourceIds)
             assertTrue(it.moveToNext())

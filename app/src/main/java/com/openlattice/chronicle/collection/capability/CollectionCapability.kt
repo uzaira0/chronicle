@@ -10,7 +10,8 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidFlavour
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.DistributionActivityHealth
+import com.openlattice.chronicle.collection.DistributionSpecialAccess
 import com.openlattice.chronicle.collection.permissions.ModulePermissions
 import com.openlattice.chronicle.collection.permissions.PermissionKind
 import com.openlattice.chronicle.collection.state.CaptureRegistrationStatus
@@ -38,9 +39,7 @@ public enum class DistributionChannel(public val minimalPublic: Boolean, public 
 /**
  * Distribution-level collection boundary. The Amazon artifact intentionally carries only the
  * smallest useful research surface: app usage, basic device telemetry, upload diagnostics, and
- * the participant's explicitly requested unlock-identification prompt. A study requesting any
- * other module must be rejected before consent rather than silently collecting less than its
- * signed manifest promises.
+ * the participant's explicitly requested unlock-identification prompt.
  */
 internal object DistributionModulePolicy {
     internal fun supports(moduleId: AndroidCollectionSource): Boolean = supports(DistributionChannel.current(), moduleId)
@@ -66,8 +65,7 @@ internal object DistributionModulePolicy {
      * Modules whose collectors, services and OS special accesses ship only behind
      * `ALLOW_RESTRICTED_RESEARCH_PERMISSIONS`: the sensor service, the accessibility collector,
      * the notification listener and the GMS activity/sleep registration. A build with that flag
-     * off never starts them, so a study enabling one of these must be rejected before consent
-     * instead of collecting a promise the artifact cannot keep.
+     * off never starts them.
      */
     internal val restrictedResearchModules: Set<AndroidCollectionSource> = setOf(
         AndroidCollectionSource.ACCESSIBILITY_INTERACTION,
@@ -148,8 +146,8 @@ private val ENGLISH_CAPABILITY: CopyResolver = englishCopy(
         R.string.cap_gms_fire_os to "%s requires Google Play Services and is unavailable on Fire OS",
         R.string.cap_gms_required to "%s requires Google Play Services",
         R.string.cap_usage_access to "Usage access must be enabled in Settings",
-        R.string.cap_identify_off to "Off — turn on Identify device user in Settings",
-        R.string.cap_identify_paused to "Paused — notifications are off. Open Identify device user in Settings to allow them",
+        R.string.cap_identify_off to "Waiting for you to turn on Identify device user in Settings",
+        R.string.cap_identify_paused to "Waiting for notifications. Open Identify device user in Settings to allow them",
         R.string.cap_device_permission to "Device permission is required",
         R.string.cap_notification_access to "Notification access must be enabled in Settings",
         R.string.cap_accessibility to "Chronicle accessibility access must be enabled",
@@ -177,9 +175,9 @@ public object CollectionCapabilityResolver {
             sdkInt = Build.VERSION.SDK_INT,
             distribution = DistributionChannel.current(),
             googleServicesAvailable = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS &&
-                DistributionRestrictedRuntime.activityRecognitionAvailable(appContext),
-            healthConnectAvailable = BuildConfig.HAS_HEALTH_CONNECT && DistributionRestrictedRuntime.healthConnectAvailable(appContext),
-            healthConnectGranted = BuildConfig.HAS_HEALTH_CONNECT && DistributionRestrictedRuntime.healthConnectGranted(appContext),
+                DistributionActivityHealth.activityRecognitionAvailable(appContext),
+            healthConnectAvailable = BuildConfig.HAS_HEALTH_CONNECT && DistributionActivityHealth.healthConnectAvailable(appContext),
+            healthConnectGranted = BuildConfig.HAS_HEALTH_CONNECT && DistributionActivityHealth.healthConnectGranted(appContext),
             usageAccessGranted = hasUsageSettingPermission(appContext),
             failedCaptureRegistrations = CaptureRegistrationStatus.failedModules(appContext),
             grantedRuntimePermissions = activeRuntimePermissions.filterTo(linkedSetOf()) {
@@ -187,7 +185,7 @@ public object CollectionCapabilityResolver {
             },
             notificationListenerEnabled = hasNotificationListenerAccess(appContext),
             accessibilityEnabled = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS &&
-                DistributionRestrictedRuntime.interactionAccessibilityEnabled(appContext),
+                DistributionSpecialAccess.interactionAccessibilityEnabled(appContext),
             availableSensors = availableSensors(appContext),
             identifyDeviceUser = identifyDeviceUserState(appContext),
         )

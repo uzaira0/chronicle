@@ -36,12 +36,17 @@ public fun interface SensorSampleWriter {
         }
         public fun registerRuntime(runtime: Discardable) { synchronized(runtimes) { runtimes[runtime] = Unit } }
 
+        // A weak key may disappear after reading the map size, even under the monitor.
+        private fun liveRuntimes(): List<Discardable> = synchronized(runtimes) {
+            runtimes.keys.asSequence().toList()
+        }
+
         /** Persists every live runtime's buffer, so samples below the flush threshold still reach an upload run. */
         public fun flushRuntimes() {
-            synchronized(runtimes) { runtimes.keys.toList() }.forEach { it.flushBuffer() }
+            liveRuntimes().forEach { it.flushBuffer() }
         }
         public fun discardSensorSamples(sensorType: String): Int {
-            val live = synchronized(runtimes) { runtimes.keys.toList() }
+            val live = liveRuntimes()
             val pooled = synchronized(retained) {
                 val before = retained.size
                 retained.removeIf { it.entry.sensorType == sensorType }
