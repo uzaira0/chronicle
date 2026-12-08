@@ -116,12 +116,39 @@ class AccessLossDiagnosticsTest {
     }
 
     @Test
+    fun recordingAndEndingAnEpisodeLeaveUnrelatedPreferencesAlone() {
+        prefs.edit().putString("unrelated-application-setting", "saved").commit()
+
+        recordAccessEpisodes(store, prefs, "s:p", interaction, interaction, t0)
+        recordAccessEpisodes(store, prefs, "s:p", emptySet(), interaction, t0.plusHours(1))
+
+        assertEquals("saved", prefs.getString("unrelated-application-setting", null))
+        assertEquals(1, accessMissing().size)
+    }
+
+    @Test
+    fun movingTheLegacyCheckpointKeepsItsOriginalDiagnosticAndRetryIdentity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val legacy = context.getSharedPreferences("chronicle_access_missing_episodes", Context.MODE_PRIVATE)
+        legacy.edit().putString("s:p|INTERACTION", t0.toString())
+            .putString("s:p|granted|INTERACTION", "1").commit()
+
+        migrateAccessLossEpisodes(context, prefs)
+        recordAccessEpisodes(store, prefs, "s:p", interaction, interaction, t0.plusHours(1))
+        migrateAccessLossEpisodes(context, prefs)
+        recordAccessEpisodes(store, prefs, "s:p", interaction, interaction, t0.plusHours(2))
+
+        assertEquals(t0.toString(), accessMissing().single().firstOccurredAt)
+        assertEquals(emptyMap<String, Any>(), context.getSharedPreferences("chronicle_access_missing_episodes", Context.MODE_PRIVATE).all)
+    }
+
+    @Test
     fun aNewEnrollmentStartsItsOwnEpisode() {
         recordAccessEpisodes(store, prefs, "s:p", emptySet(), interaction, t0.minusHours(1))
         recordAccessEpisodes(store, prefs, "s:p", interaction, interaction, t0)
         // The new enrollment never had the access: diagnostic only, and nothing kept from the old one.
         assertEquals(emptySet<LocalUploadModuleFamily>(),
             recordAccessEpisodes(store, prefs, "s:q", interaction, interaction, t0.plusHours(1)))
-        assertEquals(setOf("s:q|INTERACTION"), prefs.all.keys)
+        assertEquals(setOf("collection_access_episode|s:q|INTERACTION"), prefs.all.keys)
     }
 }

@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.audit
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
@@ -32,9 +33,11 @@ import com.openlattice.chronicle.services.notifications.armReminder
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
+import com.openlattice.chronicle.services.upload.recordCollectionAccessLoss
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.ui.DashboardDataRepository
+import com.openlattice.chronicle.ui.load
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
@@ -64,6 +67,19 @@ class RuntimeOperationsAuditTest {
         .query("SELECT coalesce(sum(count),0) FROM upload_diagnostics WHERE moduleFamily = ? AND issueCode = ?", arrayOf(family.name, issue.name))
         .use { it.moveToFirst();it.getInt(0) }
     private fun await(check: () -> Boolean) { repeat(100) { if(check())return;Thread.sleep(20) }; assertTrue(check()) }
+
+    @Test fun missingUsageAccessDoesNotWriteEnrollmentIdentityToPlaintext() = onPersistenceWorker {
+        AuditStores.install(context, true)
+        init()
+        shadowOf(context.getSystemService(AppOpsManager::class.java)).setMode(
+            AppOpsManager.OPSTR_GET_USAGE_STATS, context.applicationInfo.uid, context.packageName, AppOpsManager.MODE_IGNORED,
+        )
+        recordCollectionAccessLoss(context)
+
+        assertEquals(1, count(LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.COLLECTION_ACCESS_MISSING))
+        assertTrue(context.getSharedPreferences("chronicle_access_missing_episodes", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
     @Test fun diagnosticsStayOnTheCallingTransactionAndRollBackWithIt() = onPersistenceWorker {
         AuditStores.install(context, true); init()
         val family = LocalUploadModuleFamily.LOCAL_STORE

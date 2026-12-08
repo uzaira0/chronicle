@@ -21,20 +21,20 @@ class InvitedServerCaTest {
     private val leaf = HeldCertificate.Builder().commonName("leaf").signedBy(root).build()
 
     @Test fun parsesTheBase64UrlDerOfACaRoot() {
-        assertEquals(root.certificate, InvitedServerCa.parse(parameter(root)))
+        assertEquals(root.certificate, parseInvitedCa(parameter(root)))
     }
 
     @Test fun refusesAnythingThatIsNotOneCaCertificate() {
-        assertNull("end-entity certificate", InvitedServerCa.parse(parameter(leaf)))
+        assertNull("end-entity certificate", parseInvitedCa(parameter(leaf)))
         val intermediate = HeldCertificate.Builder().certificateAuthority(0).signedBy(root).build()
-        assertNull("intermediate is not a self-signed root", InvitedServerCa.parse(parameter(intermediate)))
-        assertNull("trailing certificate", InvitedServerCa.parse(Base64.getUrlEncoder().withoutPadding()
+        assertNull("intermediate is not a self-signed root", parseInvitedCa(parameter(intermediate)))
+        assertNull("trailing certificate", parseInvitedCa(Base64.getUrlEncoder().withoutPadding()
             .encodeToString(root.certificate.encoded + leaf.certificate.encoded)))
-        assertNull("padded base64", InvitedServerCa.parse(parameter(root) + "="))
-        assertNull("empty", InvitedServerCa.parse(""))
-        assertNull("not base64url", InvitedServerCa.parse("not+base64/url="))
-        assertNull("not a certificate", InvitedServerCa.parse(Base64.getUrlEncoder().encodeToString("hello".toByteArray())))
-        assertNull("oversized", InvitedServerCa.parse("A".repeat(4_097)))
+        assertNull("padded base64", parseInvitedCa(parameter(root) + "="))
+        assertNull("empty", parseInvitedCa(""))
+        assertNull("not base64url", parseInvitedCa("not+base64/url="))
+        assertNull("not a certificate", parseInvitedCa(Base64.getUrlEncoder().encodeToString("hello".toByteArray())))
+        assertNull("oversized", parseInvitedCa("A".repeat(4_097)))
     }
 
     @Test fun acceptsOnlyLanOrigins() {

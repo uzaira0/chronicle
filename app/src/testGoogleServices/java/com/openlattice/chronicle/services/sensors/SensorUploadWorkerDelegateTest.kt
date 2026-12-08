@@ -30,6 +30,7 @@ import java.util.UUID
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
@@ -165,6 +166,26 @@ class SensorUploadWorkerDelegateTest {
     private fun newRelease(release: String) = ServerRelease.resendRefusedRows(context, db,
         ResearchErasureFence(context).queuedCaptureWindows(), db.uploadServerDao().getById(server.id)!!, release)
 
+    @Test fun theReleaseCheckpointDoesNotStoreAnEnrollmentIdentifierInPlaintext() {
+        newRelease("2026.12.3")
+        assertTrue(context.getSharedPreferences("chronicle_server_release", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test fun migratingTheReleaseCheckpointDoesNotResendUnderTheSameRelease() {
+        val legacy = context.getSharedPreferences("chronicle_server_release", Context.MODE_PRIVATE)
+        assertTrue(legacy.edit().putString("${server.id}:${server.createdAt}", "2026.12.3").commit())
+        val rejected = sample("pending-release-migration")
+        db.sensorSampleDao().insertAll(listOf(rejected))
+        assertEquals(0, uploader { refusal(listOf(UUID.fromString(rejected.id) to "CONTENT_DIFFERS:values")) }.execute())
+
+        newRelease("2026.12.3")
+        assertEquals(setOf(rejected.id), quarantined().keys)
+        assertTrue(context.getSharedPreferences("chronicle_server_release", Context.MODE_PRIVATE).all.isEmpty())
+
+        newRelease("2026.12.4")
+        assertEquals(listOf(rejected), db.sensorSampleDao().getOldest(10))
+    }
+
     /** Before, one bad row halved its batch until it stood alone: nineteen requests for a batch of 500. */
     @Test fun aRefusalNamingRowsQuarantinesExactlyThoseWithTheServersReasonAndSendsTheRestOnce() {
         val rows = (0 until 6).map { sample("row-$it") }
@@ -194,6 +215,28 @@ class SensorUploadWorkerDelegateTest {
         }
         assertEquals(0, delegate.execute())
         assertEquals(mapOf(bad.toString() to "UPLOAD_REJECTED"), quarantined())
+    }
+
+    @Test fun negativeZeroRefusedWithoutARowListIsDeliveredAfterTheServerUpgrade() {
+        val reading = sample("before-receipt-fix").copy(x = -0f, y = 9.81f, z = -0f, valuesJson = "[-0.0, 9.81, -0.0]")
+        val dao = db.sensorSampleDao()
+        newRelease("2026.12.3")
+        dao.insertAll(listOf(reading))
+        val oldServer = uploader {
+            httpError(400, """{"code":"${UploadLimits.UPLOAD_ROW_REJECTED_CODE}","message":"refused"}""")
+        }
+        assertEquals(0, oldServer.execute())
+        assertEquals(mapOf(reading.id to "UPLOAD_REJECTED"), quarantined())
+        newRelease("2026.12.3")
+        assertEquals(0, dao.count())
+
+        newRelease("2026.12.4")
+        assertEquals(0, uploader().execute())
+        assertEquals(0, uploader().execute())
+        assertEquals(listOf(reading.toAndroidSensorSample(), reading.toAndroidSensorSample()), posts.flatten())
+        assertEquals(0, dao.count())
+        assertEquals(emptyMap<String, String>(), quarantined())
+        assertEquals(1, db.uploadServerDao().getById(server.id)!!.sensorUploadSuccessCount)
     }
 
     /**

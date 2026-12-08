@@ -9,6 +9,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -55,6 +56,30 @@ class InvitedServerCaHandshakeTest {
     @Test fun theInvitedRootLetsThePhoneTrustTheTrialServer() {
         InvitedServerCa.replace(context, origin(), trialRoot.certificate)
         assertEquals(200, get().code)
+    }
+
+    @Test fun restoringTrustDoesNotPutTheServerOriginInPlaintext() {
+        val legacy = context.createDeviceProtectedStorageContext().getSharedPreferences("invited_server_ca", Context.MODE_PRIVATE)
+        InvitedServerCa.replace(context, origin(), trialRoot.certificate)
+        InvitedServerCa.simulateProcessStart()
+        InvitedServerCa.attach(context)
+
+        assertEquals(trialRoot.certificate, InvitedServerCa.rootFor(origin()))
+        assertFalse(legacy.all.containsKey(origin()))
+    }
+
+    @Test fun theOldOriginMovesOutOfDeviceStorageOnFirstUse() {
+        InvitedServerCa.clear(context)
+        val device = context.createDeviceProtectedStorageContext()
+        val legacy = device.getSharedPreferences("invited_server_ca", Context.MODE_PRIVATE)
+        val root = Base64.getUrlEncoder().withoutPadding().encodeToString(trialRoot.certificate.encoded)
+        assertTrue(legacy.edit().putString(origin(), root).commit())
+
+        InvitedServerCa.simulateProcessStart()
+        InvitedServerCa.prepare(context)
+        assertTrue(legacy.contains(origin()))
+        assertEquals(trialRoot.certificate, InvitedServerCa.rootFor(origin()))
+        assertFalse(device.getSharedPreferences("invited_server_ca", Context.MODE_PRIVATE).contains(origin()))
     }
 
     @Test fun aDifferentInvitedRootIsRejectedAsACertificateFailure() {

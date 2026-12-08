@@ -11,6 +11,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.profileinstaller.ProfileInstallerInitializer
 import androidx.startup.AppInitializer
 import com.openlattice.chronicle.services.upload.installPreAndroid11CrashHandler
+import com.openlattice.chronicle.services.notifications.cacheNotificationLocale
 
 /**
  * Application shell for WorkManager **on-demand initialization** ([Configuration.Provider]).
@@ -28,7 +29,7 @@ class ChronicleApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         installPreAndroid11CrashHandler(this)
-        InvitedServerCa.attach(this)
+        InvitedServerCa.prepare(this)
         registerActivityLifecycleCallbacks(SystemBarInsets)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) {
@@ -37,6 +38,7 @@ class ChronicleApplication : Application(), Configuration.Provider {
             }
         })
         if (getSystemService(UserManager::class.java)?.isUserUnlocked == true) {
+            cacheNotificationLocale()
             ResearchPersistenceGate.initializeAsync(this)
         }
     }

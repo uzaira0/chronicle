@@ -2,8 +2,10 @@ package com.openlattice.chronicle.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.UserManager
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.storage.LocalStoreRecoveryReason
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
@@ -42,10 +44,8 @@ import javax.net.ssl.X509ExtendedTrustManager
 object InvitedServerCa {
     private const val TAG = "InvitedServerCa"
     private const val PREFERENCES = "invited_server_ca"
-    // A 4096-bit RSA root is about 1.4 KB of DER; anything far larger is not a CA root.
-    private const val MAX_PARAMETER_CHARS = 4_096
-
     @Volatile private var preferences: SharedPreferences? = null
+    private var pendingStorageContext: Context? = null
     private val clients = WeakHashMap<OkHttpClient, Unit>()
     /**
      * The trust generation before any invitation of this process changed trust. Clearing at it retires only what an
@@ -54,32 +54,41 @@ object InvitedServerCa {
     const val INHERITED_TRUST_GENERATION = 0L
     @Volatile private var generation = INHERITED_TRUST_GENERATION
 
-    /**
-     * Makes stored roots readable to every client the process builds; Application.onCreate calls
-     * it. The root is public and uploads can run before first unlock, so device-protected storage.
-     */
-    @Synchronized fun attach(context: Context): SharedPreferences = context.createDeviceProtectedStorageContext()
-        .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        .also { preferences = it }
-
-    /** The link parameter as a CA certificate, or null when it is not exactly that. */
-    fun parse(parameter: String): X509Certificate? {
-        if (parameter.isEmpty() || parameter.length > MAX_PARAMETER_CHARS) return null
-        val der = runCatching { Base64.getUrlDecoder().decode(parameter) }.getOrNull() ?: return null
-        if (Base64.getUrlEncoder().withoutPadding().encodeToString(der) != parameter) return null
-        val certificate = runCatching {
-            CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
-        }.getOrNull() ?: return null
-        // Reject trailing objects, intermediates and end-entity certificates at the link boundary.
-        if (!certificate.encoded.contentEquals(der) || certificate.basicConstraints < 0 ||
-            certificate.subjectX500Principal != certificate.issuerX500Principal) return null
-        return runCatching { certificate.verify(certificate.publicKey); certificate }.getOrNull()
+    /** The process can start before unlock, when no enrollment networking is available. */
+    @Synchronized fun prepare(context: Context) {
+        preferences = null
+        pendingStorageContext = context.applicationContext
     }
 
-    /**
-     * Only LAN servers take a link root. The bundle's private CA exists only in the LAN trial,
-     * and a link must never add an anchor for a public host that a stranger could be serving.
-     */
+    @VisibleForTesting
+    @Synchronized internal fun attach(context: Context): SharedPreferences {
+        val secure = EncryptedPrefsHelper.openEncryptedPrefs(context, PREFERENCES)
+        val device = context.createDeviceProtectedStorageContext()
+        val old = device.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).all
+        if (old.isNotEmpty() && secure.all.isEmpty()) {
+            val editor = secure.edit()
+            old.forEach { (origin, value) ->
+                if (value is String && acceptsOrigin(origin) && parseInvitedCa(value) != null) editor.putString(origin, value)
+            }
+            checkLocalStoreWrite(editor.commit())
+        }
+        if (old.isNotEmpty()) checkLocalStoreWrite(device.deleteSharedPreferences(PREFERENCES))
+        pendingStorageContext = null
+        return secure.also { preferences = it }
+    }
+
+    private fun currentPreferences(): SharedPreferences? {
+        preferences?.let { return it }
+        val context = pendingStorageContext ?: return null
+        if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
+        return runCatching { attach(context) }.getOrElse { error ->
+            if (error !is IllegalStateException && error !is SecurityException) throw error
+            Log.w(TAG, "Invitation trust unavailable (${error.javaClass.simpleName})")
+            null
+        }
+    }
+
+    /** An invitation can add its CA only for a LAN HTTPS origin. */
     fun acceptsOrigin(origin: String): Boolean {
         val uri = runCatching { URI(origin) }.getOrNull() ?: return false
         return uri.scheme == "https" && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
@@ -95,16 +104,21 @@ object InvitedServerCa {
         val parameter = root?.let {
             require(origin != null && acceptsOrigin(origin)) { "An invitation CA applies only to a LAN server" }
             Base64.getUrlEncoder().withoutPadding().encodeToString(it.encoded).also { encoded ->
-                require(parse(encoded) != null) { "An invitation CA must be a self-signed root" }
+                require(parseInvitedCa(encoded) != null) { "An invitation CA must be a self-signed root" }
             }
         }
         // Withdraw in-memory trust before touching disk; failed writes must also fail closed.
         preferences = null
+        pendingStorageContext = null
         generation++
-        retireClients()
+        clients.keys.forEach { client ->
+            // UploadTransport's two clients share this dispatcher and pool.
+            client.dispatcher.cancelAll()
+            client.connectionPool.evictAll()
+        }
         val committed = try {
-            val stored = attach(context)
-            preferences = null
+            val stored = EncryptedPrefsHelper.openEncryptedPrefs(context, PREFERENCES)
+            checkLocalStoreWrite(context.createDeviceProtectedStorageContext().deleteSharedPreferences(PREFERENCES))
             val editor = stored.edit().clear()
             if (parameter != null) editor.putString(requireNotNull(origin), parameter)
             editor.commit().also { if (it) preferences = stored }
@@ -127,7 +141,7 @@ object InvitedServerCa {
 
     /** Editing the server address cannot carry trust from the previous origin into enrollment. */
     @Synchronized fun retainOrigin(context: Context, origin: String) {
-        if (preferences?.all?.keys?.any { it != origin } == true) clear(context)
+        if (currentPreferences()?.all?.keys?.any { it != origin } == true) clear(context)
     }
 
     /**
@@ -146,14 +160,6 @@ object InvitedServerCa {
             Log.w(TAG, "Invitation CA revocation deferred to the next start (${error.recoveryReason})")
         }
         return true
-    }
-
-    private fun retireClients() {
-        clients.keys.forEach { client ->
-            // UploadTransport's two clients share this dispatcher and pool.
-            client.dispatcher.cancelAll()
-            client.connectionPool.evictAll()
-        }
     }
 
     /** Cached Retrofit APIs resolve a fresh client after every trust change. */
@@ -198,8 +204,10 @@ object InvitedServerCa {
         override fun newCall(request: Request): Call = current().newCall(request)
     }
 
-    @Synchronized fun rootFor(origin: String): X509Certificate? =
-        if (acceptsOrigin(origin)) preferences?.getString(origin, null)?.let(::parse) else null
+    @Synchronized fun rootFor(origin: String): X509Certificate? {
+        val secure = currentPreferences()
+        return if (acceptsOrigin(origin)) secure?.getString(origin, null)?.let(::parseInvitedCa) else null
+    }
 
     /** The platform trust manager, which applies the flavor's network-security-config. */
     val systemTrustManager: X509ExtendedTrustManager by lazy {
@@ -207,6 +215,23 @@ object InvitedServerCa {
             .apply { init(null as KeyStore?) }
             .trustManagers.filterIsInstance<X509ExtendedTrustManager>().single()
     }
+}
+
+// A 4096-bit RSA root is about 1.4 KB of DER; anything far larger is not a CA root.
+private const val MAX_PARAMETER_CHARS = 4_096
+
+/** Parses a link parameter containing one self-signed CA certificate. */
+internal fun parseInvitedCa(parameter: String): X509Certificate? {
+    if (parameter.isEmpty() || parameter.length > MAX_PARAMETER_CHARS) return null
+    val der = runCatching { Base64.getUrlDecoder().decode(parameter) }.getOrNull() ?: return null
+    if (Base64.getUrlEncoder().withoutPadding().encodeToString(der) != parameter) return null
+    val certificate = runCatching {
+        CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
+    }.getOrNull() ?: return null
+    // Reject trailing objects, intermediates and end-entity certificates at the link boundary.
+    if (!certificate.encoded.contentEquals(der) || certificate.basicConstraints < 0 ||
+        certificate.subjectX500Principal != certificate.issuerX500Principal) return null
+    return runCatching { certificate.verify(certificate.publicKey); certificate }.getOrNull()
 }
 
 /** IP literals in loopback, private and link-local ranges, `localhost` and mDNS `.local` names. */

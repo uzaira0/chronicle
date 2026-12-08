@@ -2,6 +2,7 @@ package com.openlattice.chronicle
 
 import com.openlattice.chronicle.participants.ParticipantIds
 import com.openlattice.chronicle.security.InvitedServerCa
+import com.openlattice.chronicle.security.parseInvitedCa
 import com.openlattice.chronicle.utils.Utils
 import java.net.URI
 import java.net.URLDecoder
@@ -70,7 +71,7 @@ private fun enrollmentFields(
     }
     val participantId = participant?.trim()?.takeIf(String::isNotBlank)
     val trustedServerUrl = server?.let(Utils::normalizeTrustedServerUrl)
-    val invitedRoot = serverCa?.let(InvitedServerCa::parse)
+    val invitedRoot = serverCa?.let(::parseInvitedCa)
     return when {
         participantId != null && !ParticipantIds.isValid(participantId) ->
             EnrollmentLink.Invalid(R.string.invalid_participant, EnrollmentField.PARTICIPANT)

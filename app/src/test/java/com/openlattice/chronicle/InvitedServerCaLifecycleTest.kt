@@ -3,7 +3,6 @@ package com.openlattice.chronicle
 import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteFullException
@@ -479,29 +478,24 @@ class InvitedServerCaLifecycleTest {
         @Volatile var throwOnCommit = false
         @Volatile var dieBeforeCommit = false
         @Volatile var dieAfterCommit = false
-        override fun createDeviceProtectedStorageContext(): Context {
-            val device = super.createDeviceProtectedStorageContext()
-            return object : ContextWrapper(device) {
-                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
-                    val prefs = super.getSharedPreferences(name, mode)
-                    return object : SharedPreferences by prefs {
-                        override fun edit(): SharedPreferences.Editor {
-                            val editor = prefs.edit()
-                            return object : SharedPreferences.Editor by editor {
-                                override fun clear(): SharedPreferences.Editor { editor.clear(); return this }
-                                override fun putString(key: String?, value: String?): SharedPreferences.Editor {
-                                    editor.putString(key, value); return this
-                                }
-                                override fun commit(): Boolean {
-                                    val invitationCa = name == "invited_server_ca"
-                                    if (invitationCa && dieBeforeCommit) throw ProcessDeath()
-                                    if (invitationCa && diskFull) throw LocalStoreRecoveryRequiredException(
-                                        LocalStoreRecoveryReason.KEY_PERSISTENCE_FAILED, SQLiteFullException("disk full before preference mutation"))
-                                    check(!(invitationCa && throwOnCommit)) { "CA storage unavailable" }
-                                    return (!failWrites && editor.commit()).also {
-                                        if (invitationCa && dieAfterCommit) throw ProcessDeath()
-                                    }
-                                }
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val prefs = super.getSharedPreferences(name, mode)
+            if (name != "invited_server_ca") return prefs
+            return object : SharedPreferences by prefs {
+                override fun edit(): SharedPreferences.Editor {
+                    val editor = prefs.edit()
+                    return object : SharedPreferences.Editor by editor {
+                        override fun clear(): SharedPreferences.Editor { editor.clear(); return this }
+                        override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                            editor.putString(key, value); return this
+                        }
+                        override fun commit(): Boolean {
+                            if (dieBeforeCommit) throw ProcessDeath()
+                            if (diskFull) throw LocalStoreRecoveryRequiredException(
+                                LocalStoreRecoveryReason.KEY_PERSISTENCE_FAILED, SQLiteFullException("disk full before preference mutation"))
+                            check(!throwOnCommit) { "CA storage unavailable" }
+                            return (!failWrites && editor.commit()).also {
+                                if (dieAfterCommit) throw ProcessDeath()
                             }
                         }
                     }

@@ -194,6 +194,9 @@ internal object EnrollmentTestStores {
 
     @Implements(value = EncryptedPrefsHelper::class, isInAndroidSdk = false)
     class Preferences {
+        @Implementation fun openEncryptedPrefs(context: Context, name: String): SharedPreferences =
+            context.getSharedPreferences(name, Context.MODE_PRIVATE)
+
         @Implementation fun getEncryptedPrefs(ignored: Context): SharedPreferences = prefs
             ?: run {
                 failedPreferenceOpenThread.compareAndSet(null, Thread.currentThread())

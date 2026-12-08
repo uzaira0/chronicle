@@ -19,7 +19,7 @@ object EncryptedPrefsHelper {
 
     fun getEncryptedPrefs(context: Context): SharedPreferences {
         return instance ?: synchronized(this) {
-            instance ?: createEncryptedPrefs(context).also { instance = it }
+            instance ?: openEncryptedPrefs(context, ENCRYPTED_PREFS_FILE).also { instance = it }
         }
     }
 
@@ -37,7 +37,7 @@ object EncryptedPrefsHelper {
         context.deleteSharedPreferences(ENCRYPTED_PREFS_FILE)
     }
 
-    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+    fun openEncryptedPrefs(context: Context, name: String): SharedPreferences {
         return try {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -45,7 +45,7 @@ object EncryptedPrefsHelper {
 
             EncryptedSharedPreferences.create(
                 context,
-                ENCRYPTED_PREFS_FILE,
+                name,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM

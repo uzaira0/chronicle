@@ -18,7 +18,9 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.collection.capability.PermissionStatus
 import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
+import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.services.notifications.postNotificationIfPermitted
+import com.openlattice.chronicle.services.notifications.notificationContext
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
@@ -27,11 +29,29 @@ import com.openlattice.chronicle.storage.checkLocalStoreWrite
 
 private const val ACCESS_TAG = "AccessLossDiagnostics"
 private const val PREFS = "chronicle_access_missing_episodes"
+private const val EPISODE_PREFIX = "collection_access_episode|"
 private const val NOTIFICATION_ID_ACCESS = 47_004
+private val episodeLock = Any()
 
-internal fun clearAccessLossEpisodes(context: Context) {
-    checkLocalStoreWrite(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit())
+internal fun clearAccessLossEpisodes(context: Context) = synchronized(episodeLock) {
+    checkLocalStoreWrite(context.deleteSharedPreferences(PREFS))
+    val secure = EncryptedPrefsHelper.getEncryptedPrefs(context)
+    val keys = secure.all.keys.filter { it.startsWith(EPISODE_PREFIX) }
+    if (keys.isNotEmpty()) checkLocalStoreWrite(secure.edit().apply { keys.forEach(::remove) }.commit())
+}
+
+/** The existing diagnostic IDs and checkpoints survive the move out of plaintext storage. */
+internal fun migrateAccessLossEpisodes(context: Context, destination: SharedPreferences? = null) = synchronized(episodeLock) {
+    val previous = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+    if (previous.isEmpty()) return@synchronized
+    val secure = destination ?: EncryptedPrefsHelper.getEncryptedPrefs(context)
+    checkLocalStoreWrite(secure.edit().apply {
+        previous.forEach { (key, value) ->
+            val secureKey = EPISODE_PREFIX + key
+            if (value is String && !secure.contains(secureKey)) putString(secureKey, value)
+        }
+    }.commit())
+    checkLocalStoreWrite(context.deleteSharedPreferences(PREFS))
 }
 
 /** Families whose accepted, ACTIVE module lacks the special Android access it collects through. */
@@ -78,12 +98,13 @@ internal fun recordAccessEpisodes(
     now: OffsetDateTime = OffsetDateTime.now(ZoneOffset.UTC),
     notifyInitiallyMissing: Set<LocalUploadModuleFamily> = emptySet(),
 ): Set<LocalUploadModuleFamily> {
-    val prefix = "$ownerScope|"
+    val prefix = "$EPISODE_PREFIX$ownerScope|"
     val grantedPrefix = "${prefix}granted|"
     val granted = (required - missing).mapTo(hashSetOf()) { grantedPrefix + it.name }
     val keep = missing.mapTo(hashSetOf()) { prefix + it.name } +
         required.map { grantedPrefix + it.name }.filter { it in granted || prefs.contains(it) }
-    dropStaleEpisodes(store, prefs, ownerScope, prefs.all.keys - keep)
+    val stale = prefs.all.keys.filterTo(hashSetOf()) { it.startsWith(EPISODE_PREFIX) && it !in keep }
+    dropStaleEpisodes(store, prefs, ownerScope, stale)
     val began = missing.filterTo(linkedSetOf()) { prefs.getString(prefix + it.name, null) == null }
     val lost = began.filterTo(linkedSetOf()) { it in notifyInitiallyMissing || prefs.contains(grantedPrefix + it.name) }
     if (began.isNotEmpty() || granted.isNotEmpty()) {
@@ -101,7 +122,7 @@ internal fun recordAccessEpisodes(
 /** An ended episode of this owner may have died before its diagnostic was written: record it, then drop it. */
 private fun dropStaleEpisodes(store: LocalUploadDiagnosticsStore, prefs: SharedPreferences, ownerScope: String, stale: Set<String>) {
     if (stale.isEmpty()) return
-    val prefix = "$ownerScope|"
+    val prefix = "$EPISODE_PREFIX$ownerScope|"
     stale.filter { it.startsWith(prefix) && !it.startsWith("${prefix}granted|") }.forEach { key ->
         val family = LocalUploadModuleFamily.entries.firstOrNull { it.name == key.removePrefix(prefix) } ?: return@forEach
         prefs.getString(key, null)?.let { recordEpisode(store, ownerScope, family, it) }
@@ -124,19 +145,21 @@ fun recordCollectionAccessLoss(context: Context, sensorStartRefused: Boolean = f
         val owner = ResearchPersistenceGate.captureOwner(context) ?: return
         val states = CollectionLoopStore.of(context).loadAll().values.toList()
         val environment = CollectionCapabilityResolver.snapshot(context)
-        val sensors = if (CollectionLoopCoordinator(context).anySensorCollects()) setOf(LocalUploadModuleFamily.SENSOR) else emptySet()
+        val sensors = if (CollectionLoopCoordinator(context).collectorRuntime.anySensorCollects()) {
+            setOf(LocalUploadModuleFamily.SENSOR)
+        } else emptySet()
         val stoppedSensors = stoppedSensorFamilies(context, sensors, sensorStartRefused)
         val missing = missingAccessFamilies(activeModulePermissionStatus(states, environment)) + stoppedSensors
         val required = requiredAccessFamilies(states, environment) + sensors
         if (missing.isNotEmpty()) Log.i(ACCESS_TAG, "Collection access missing: ${missing.map { it.name }}")
-        val lost = recordAccessEpisodes(
-            LocalUploadDiagnosticsStore.of(context),
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
-            "${owner.studyId}:${owner.participantId}",
-            missing,
-            required,
-            notifyInitiallyMissing = stoppedSensors,
-        )
+        val lost = ResearchPersistenceGate.runIfExpectedOwner(context, owner) {
+            synchronized(episodeLock) {
+                val secure = EncryptedPrefsHelper.getEncryptedPrefs(context)
+                migrateAccessLossEpisodes(context, secure)
+                recordAccessEpisodes(LocalUploadDiagnosticsStore.of(context), secure,
+                    "${owner.studyId}:${owner.participantId}", missing, required, notifyInitiallyMissing = stoppedSensors)
+            }
+        } ?: return
         if (lost.isNotEmpty()) notifyAccessMissing(context.applicationContext) else if (missing.isEmpty()) clearAccessMissing(context)
     } catch (e: Exception) {
         Log.w(ACCESS_TAG, "Could not check collection access", e)
@@ -151,10 +174,11 @@ private fun notifyAccessMissing(appContext: Context) {
         appContext, NOTIFICATION_ID_ACCESS, intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    val text = appContext.getString(R.string.notif_access_missing)
-    val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+    val localized = appContext.notificationContext()
+    val text = localized.getString(R.string.notif_access_missing)
+    val notification = NotificationCompat.Builder(localized, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_notification)
-        .setContentTitle(appContext.getString(R.string.notif_action_needed))
+        .setContentTitle(localized.getString(R.string.notif_action_needed))
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setAutoCancel(true)
