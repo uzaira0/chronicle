@@ -7,28 +7,50 @@ import android.content.IntentFilter
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.Configuration
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
+import androidx.work.impl.WorkManagerImpl
+import androidx.work.impl.WorkerWrapper
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.state.CollectionSettingsSyncWorker
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.receivers.lifecycle.BootRecoveryWorker
 import com.openlattice.chronicle.receivers.lifecycle.StartOnBoot
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
+import com.openlattice.chronicle.services.sync.CHRONICLE_SYNC_IMMEDIATE_WORK_NAME
+import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.enrollment.ENROLLMENT_REFRESH_WORK_NAME
+import com.openlattice.chronicle.services.enrollment.enqueueEnrollmentStatusRefresh
+import com.openlattice.chronicle.services.upload.COMBINED_UPLOAD_IMMEDIATE_WORK_NAME
+import com.openlattice.chronicle.services.upload.triggerImmediateUpload
+import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
+import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
+import com.openlattice.chronicle.ui.awaitDashboardUi
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -47,6 +69,8 @@ class BootBroadcastWorkTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val boot = StartOnBoot()
     private val work get() = WorkManager.getInstance(context)
+    private var schedulingTime = System.currentTimeMillis()
+    private val scheduling = Configuration.Builder().setExecutor(Executor {}).setClock { schedulingTime }.build()
 
     @Before fun enroll() {
         onPersistenceWorker {
@@ -90,17 +114,16 @@ class BootBroadcastWorkTest {
     private fun deliver(action: String, expectedExpedited: Boolean = true) {
         context.sendBroadcast(Intent(action).setPackage(context.packageName))
         shadowOf(Looper.getMainLooper()).idle()
-        if (action != Intent.ACTION_TIME_CHANGED) {
-            shadowOf(checkNotNull(shadowOf(boot).originalPendingResult)).future.get(10, TimeUnit.SECONDS)
-            val recovery = live(BootRecoveryWorker.WORK_NAME).single()
-            onPersistenceWorker {
-                val spec = androidx.work.impl.WorkManagerImpl.getInstance(context).workDatabase.workSpecDao()
-                    .getWorkSpec(recovery.id.toString())!!
-                assertEquals(expectedExpedited, spec.expedited)
-                assertEquals(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST, spec.outOfQuotaPolicy)
-                assertEquals(androidx.work.ListenableWorker.Result.success(),
-                    BootRecoveryWorker(context, auditWorkerParameters()).doWork())
-            }
+        shadowOf(checkNotNull(shadowOf(boot).originalPendingResult)).future.get(10, TimeUnit.SECONDS)
+        val clockChanged = action == Intent.ACTION_TIME_CHANGED
+        val recovery = live(if (clockChanged) BootRecoveryWorker.CLOCK_WORK_NAME else BootRecoveryWorker.WORK_NAME).single()
+        onPersistenceWorker {
+            val spec = WorkManagerImpl.getInstance(context).workDatabase.workSpecDao().getWorkSpec(recovery.id.toString())!!
+            assertEquals(expectedExpedited, spec.expedited)
+            assertEquals(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST, spec.outOfQuotaPolicy)
+            assertEquals(clockChanged, spec.input.getBoolean(BootRecoveryWorker.CLOCK_CHANGED, false))
+            assertEquals(androidx.work.ListenableWorker.Result.success(),
+                BootRecoveryWorker(context, auditWorkerParameters(inputData = spec.input)).doWork())
         }
     }
 
@@ -189,5 +212,209 @@ class BootBroadcastWorkTest {
         assertTrue(EnrolledWorkBootTest.PILOT_PERIODIC_WORK.keys.all { live(it).isEmpty() })
         deliver(Intent.ACTION_MY_PACKAGE_REPLACED)
         assertOneLiveScheduleEach()
+    }
+
+    @Test fun periodicUploadsRecoverWhenTheClockStepsBack() {
+        val restoredTime = finishPeriodsTwoDaysAhead()
+        deliver(Intent.ACTION_TIME_CHANGED)
+        assertPeriodicWorkDueWithinOnePeriod(restoredTime)
+    }
+
+    @Test fun clockRollbackLetsTheNextAppOpenStartSyncWithinBackoff() {
+        val started = AtomicBoolean(false)
+        val config = Configuration.Builder().setClock { schedulingTime }.setWorkerFactory(object : WorkerFactory() {
+            override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): Worker {
+                assertEquals(ChronicleSyncWorker::class.java.name, workerClassName)
+                return object : Worker(appContext, workerParameters) {
+                    override fun doWork(): Result {
+                        started.set(true)
+                        return Result.success()
+                    }
+                }
+            }
+        }).build()
+        // Drive the exact WorkSpec via WorkerWrapper after checking what KEEP enqueued.
+        val manager = workManagerRule.install(config) { app, cfg ->
+            WorkManagerImpl(app, cfg) { _, _, _, _, _, _ -> emptyList() }
+        }
+        val dao = manager.workDatabase.workSpecDao()
+        val restoredTime = schedulingTime
+        val delayed = OneTimeWorkRequestBuilder<ChronicleSyncWorker>().setInitialDelay(3, TimeUnit.DAYS).build()
+        work.enqueue(delayed).result.get(10, TimeUnit.SECONDS)
+        triggerImmediateChronicleSync(context).result.get(10, TimeUnit.SECONDS)
+        val original = live(CHRONICLE_SYNC_IMMEDIATE_WORK_NAME)
+        val sync = original.single { ChronicleSyncWorker::class.java.name in it.tags }
+        val sibling = original.first { it.id != sync.id }
+        val id = sync.id.toString()
+        schedulingTime += TimeUnit.HOURS.toMillis(26)
+        val unrelated = OneTimeWorkRequestBuilder<ChronicleSyncWorker>().build()
+        work.enqueue(unrelated).result.get(10, TimeUnit.SECONDS)
+        onPersistenceWorker {
+            dao.incrementWorkSpecRunAttemptCount(id)
+            dao.setLastEnqueueTime(id, schedulingTime)
+        }
+        val backoff = onPersistenceWorker { checkNotNull(dao.getWorkSpec(id)).backoffDelayDuration }
+        schedulingTime = restoredTime
+        deliver(Intent.ACTION_TIME_CHANGED)
+        assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(sibling.id).get(10, TimeUnit.SECONDS)?.state)
+
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            awaitDashboardUi {
+                activity.get().supportFragmentManager.findFragmentById(R.id.mainFragmentContainer) != null
+            }
+            val next = live(CHRONICLE_SYNC_IMMEDIATE_WORK_NAME).singleOrNull { ChronicleSyncWorker::class.java.name in it.tags }
+                ?: error("The existing auxiliary member blocked KEEP after clock repair")
+            assertTrue("The app-open sync must be due within its backoff after rollback",
+                next.nextScheduleTimeMillis in restoredTime..(restoredTime + backoff))
+            assertTrue("Opening the app created a new sync", next.id != sync.id)
+            val spec = onPersistenceWorker { checkNotNull(dao.getWorkSpec(next.id.toString())) }
+            val execution = WorkerWrapper.Builder(context, config, manager.workTaskExecutor, manager.processor,
+                manager.workDatabase, spec, emptyList()).build().launch()
+            awaitDashboardUi { execution.isDone }
+            execution.get(10, TimeUnit.SECONDS)
+            assertTrue("WorkManager started the replacement sync", started.get())
+        } finally {
+            activity.pause().stop().destroy()
+        }
+        assertEquals(WorkInfo.State.ENQUEUED, work.getWorkInfoById(unrelated.id).get(10, TimeUnit.SECONDS)?.state)
+        assertEquals(WorkInfo.State.ENQUEUED, work.getWorkInfoById(delayed.id).get(10, TimeUnit.SECONDS)?.state)
+    }
+
+    @Test fun bootRecoversTheScheduleWhenTheRollbackBroadcastWasMissed() {
+        val restoredTime = finishPeriodsTwoDaysAhead()
+        deliver(Intent.ACTION_BOOT_COMPLETED)
+        assertPeriodicWorkDueWithinOnePeriod(restoredTime)
+    }
+
+    @Test fun clockRollbackRecreatesANotEnrolledParticipantsPendingWithdrawal() {
+        val manager = workManagerRule.install(scheduling)
+        val restoredTime = schedulingTime
+        schedulingTime += TimeUnit.HOURS.toMillis(26)
+        val state = WithdrawalStateStore(context)
+        val requestId = onPersistenceWorker {
+            state.beginWithdrawal().also { ParticipantWithdrawalManager.resumePendingOnWorker(context) }
+        }
+        val name = ParticipantWithdrawalManager.WORK_NAME
+        val stranded = live(name).single()
+        onPersistenceWorker { manager.workDatabase.workSpecDao().incrementWorkSpecRunAttemptCount(stranded.id.toString()) }
+        schedulingTime = restoredTime
+
+        deliver(Intent.ACTION_TIME_CHANGED)
+
+        val next = live(name).single()
+        assertTrue("The pending withdrawal needs a new work record", next.id != stranded.id)
+        assertEquals(restoredTime, next.nextScheduleTimeMillis)
+        assertEquals(requestId, onPersistenceWorker { state.withdrawalRequestIdForRetry() })
+    }
+
+    @Test fun clockRollbackRecreatesTheImmediateEnrollmentRefresh() {
+        workManagerRule.install(scheduling)
+        val restoredTime = schedulingTime
+        schedulingTime += TimeUnit.HOURS.toMillis(26)
+        enqueueEnrollmentStatusRefresh(context)
+        val stranded = live(ENROLLMENT_REFRESH_WORK_NAME).single()
+        schedulingTime = restoredTime
+
+        deliver(Intent.ACTION_TIME_CHANGED)
+
+        val next = live(ENROLLMENT_REFRESH_WORK_NAME).single()
+        assertTrue("Clock recovery needs to enqueue a new enrollment refresh after repair", next.id != stranded.id)
+        assertEquals(restoredTime, next.nextScheduleTimeMillis)
+    }
+
+    @Test fun clockRollbackRecreatesDeferredBootSettingsAndUploadWork() {
+        workManagerRule.install(scheduling)
+        val restoredTime = schedulingTime
+        schedulingTime += TimeUnit.HOURS.toMillis(26)
+        work.enqueueUniqueWork(BootRecoveryWorker.WORK_NAME, ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<BootRecoveryWorker>().build()).result.get(10, TimeUnit.SECONDS)
+        CollectionSettingsSyncWorker.enqueueNow(context, ExistingWorkPolicy.KEEP)
+        DistributionRestrictedRuntime.enqueueSensorSettingsRefresh(context, ExistingWorkPolicy.KEEP)
+        triggerImmediateUpload(context)
+        val names = listOf(BootRecoveryWorker.WORK_NAME, CollectionSettingsSyncWorker.ONESHOT_NAME, COMBINED_UPLOAD_IMMEDIATE_WORK_NAME) +
+            if (BuildConfig.HAS_GOOGLE_SERVICES) listOf("sensor_settings_refresh") else emptyList()
+        val stranded = names.associateWith { live(it).single().id }
+        schedulingTime = restoredTime
+
+        deliver(Intent.ACTION_TIME_CHANGED)
+
+        for ((name, oldId) in stranded) {
+            val next = live(name).singleOrNull() ?: error("Clock rollback lost the pending $name work")
+            assertTrue(name, next.id != oldId)
+            assertEquals(name, restoredTime, next.nextScheduleTimeMillis)
+        }
+    }
+
+    @Test fun clockRollbackRecreatesThePendingDirectBootDrain() {
+        assumeTrue(BuildConfig.HAS_GOOGLE_SERVICES)
+        val manager = workManagerRule.install(scheduling)
+        val restoredTime = schedulingTime
+        schedulingTime += TimeUnit.HOURS.toMillis(26)
+        DistributionRestrictedRuntime.drainDirectBootSamples(context)
+        val name = "direct_boot_sample_drain"
+        val stranded = live(name).single()
+        onPersistenceWorker { manager.workDatabase.workSpecDao().incrementWorkSpecRunAttemptCount(stranded.id.toString()) }
+        schedulingTime = restoredTime
+
+        deliver(Intent.ACTION_TIME_CHANGED)
+
+        val next = live(name).single()
+        assertTrue("The direct-boot buffer needs a new drain work record", next.id != stranded.id)
+        assertEquals(restoredTime, next.nextScheduleTimeMillis)
+    }
+
+    @Test fun appUpdateRecoversPeriodicUploadsStrandedByClockRollback() {
+        val restoredTime = finishPeriodsTwoDaysAhead()
+        deliver(Intent.ACTION_MY_PACKAGE_REPLACED)
+        assertPeriodicWorkDueWithinOnePeriod(restoredTime)
+    }
+
+    @Test fun processStartupRecoversThePersistedScheduleAfterClockRollback() {
+        val restoredTime = finishPeriodsTwoDaysAhead()
+        workManagerRule.install(scheduling)
+        assertTrue("WorkManager reopened its on-disk schedule", live("chronicle_sync").isNotEmpty())
+        ResearchPersistenceGate.initializeAsync(context)
+        val startupCompleted = CountDownLatch(1)
+        ResearchPersistenceGate.executeAsync { startupCompleted.countDown() }
+        assertTrue(startupCompleted.await(10, TimeUnit.SECONDS))
+        assertPeriodicWorkDueWithinOnePeriod(restoredTime)
+    }
+
+    private fun finishPeriodsTwoDaysAhead(): Long {
+        workManagerRule.install(scheduling)
+        deliver(Intent.ACTION_BOOT_COMPLETED)
+        val restoredTime = schedulingTime
+        val steppedTime = restoredTime + TimeUnit.DAYS.toMillis(2)
+        schedulingTime = steppedTime
+        val before = periodicWork()
+        deliver(Intent.ACTION_TIME_CHANGED)
+        assertEquals(before.map { it.id }.toSet(), periodicWork().map { it.id }.toSet())
+        val dao = WorkManagerImpl.getInstance(context).workDatabase.workSpecDao()
+        onPersistenceWorker {
+            before.forEach {
+                // WorkerWrapper resets the period using the wall clock at the end of a run.
+                dao.incrementPeriodCount(it.id.toString())
+                dao.setLastEnqueueTime(it.id.toString(), steppedTime)
+            }
+        }
+        schedulingTime = restoredTime
+        assertTrue(periodicWork().all { it.nextScheduleTimeMillis >= steppedTime })
+        return restoredTime
+    }
+
+    private fun periodicWork() = EnrolledWork.uniqueWorkNames().flatMap(::live).filter {
+        it.periodicityInfo != null
+    }
+
+    private fun assertPeriodicWorkDueWithinOnePeriod(restoredTime: Long) {
+        assertOneLiveScheduleEach()
+        val periodic = periodicWork()
+        assertTrue(periodic.size >= EnrolledWorkBootTest.PILOT_PERIODIC_WORK.size)
+        for (info in periodic) {
+            val deadline = restoredTime + checkNotNull(info.periodicityInfo).repeatIntervalMillis
+            assertTrue("${info.tags} is due at ${info.nextScheduleTimeMillis}, after $deadline",
+                info.nextScheduleTimeMillis <= deadline)
+        }
     }
 }

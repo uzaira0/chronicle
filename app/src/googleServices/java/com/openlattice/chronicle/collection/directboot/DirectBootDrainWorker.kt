@@ -24,6 +24,8 @@ class DirectBootDrainWorker(context: Context, params: WorkerParameters) : LeaseB
     override fun runWork(): Result = if (drain(applicationContext)) Result.success() else Result.retry()
 
     companion object {
+        internal const val WORK_NAME = "direct_boot_sample_drain"
+
         /**
          * Drains through the consent gate: declined modules' observations and samples before
          * the erasure floor are dropped. A temporary stop keeps pending samples for a retry. Lease before buffer lock,
@@ -50,12 +52,11 @@ class DirectBootDrainWorker(context: Context, params: WorkerParameters) : LeaseB
             }
         }
 
-        fun enqueue(context: Context) {
+        fun enqueue(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) =
             WorkManager.getInstance(context).enqueueUniqueWork(
-                "direct_boot_sample_drain",
-                ExistingWorkPolicy.KEEP,
+                WORK_NAME,
+                policy,
                 OneTimeWorkRequestBuilder<DirectBootDrainWorker>().build(),
             )
-        }
     }
 }

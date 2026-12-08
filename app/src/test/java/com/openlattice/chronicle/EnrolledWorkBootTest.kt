@@ -74,7 +74,8 @@ class EnrolledWorkBootTest {
         val PILOT_PERIODIC_WORK = mapOf(
             "chronicle_sync" to 15L, "battery_telemetry" to 15L, "battery_telemetry_upload" to 15L,
             "enrollment_monitor" to 15L, "collection_settings_sync_periodic" to 60L,
-        ) + if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) mapOf("notifications" to 15L) else emptyMap()
+        ) + (if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) mapOf("notifications" to 15L) else emptyMap()) +
+            if (BuildConfig.DISTRIBUTION_CHANNEL == "RESEARCH") mapOf("interaction_events_upload" to 15L) else emptyMap()
         val RETIRED_SPLIT_WORK = listOf("usage", "combined_upload")
     }
 

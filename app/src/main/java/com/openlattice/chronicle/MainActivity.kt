@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -62,7 +63,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     private var accessRouteAttempted = false
     /** Read with the startup route, off-main: an accepted, active module lacks its Android access. */
     private var startupAccessMissing = false
-    private var lastForegroundSyncEnqueuedAt = 0L
+    private var lastForegroundSyncEnqueuedAt: Long? = null
 
     // Optional, one-time notification ask (Android 13+). Notifications are NOT required to
     // collect data — this is the single place the app asks, on first dashboard land after a
@@ -244,7 +245,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
                 // only hides reminders and alerts. The optional ask is the dashboard's first dialog (showNextExemptionDialog).
                 DeviceStateSampler.record(applicationContext)
                 EnrolledWork.reconcile(applicationContext)
-                CollectionLoopCoordinator(applicationContext).updateSensorService()
+                CollectionLoopCoordinator(applicationContext).collectorRuntime.updateSensorService()
                 DeviceUnlockMonitoringService.reconcile(applicationContext)
             }
         }.invokeOnCompletion { if (it != null) enrolledServicesStarted = false }
@@ -294,7 +295,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
             onCollectionAccessRequested()
             selectTab(R.id.nav_data_sharing)
             // Data Sharing owns the request flow and its Usage Access disclosure; its answer asks the next question.
-            currentDataSharing?.requestMissingAccessAtStartup()
+            currentDataSharing?.access?.requestMissingAccessAtStartup()
             return
         }
         if (!hasIgnoreBatteryOptimization(this) &&
@@ -332,7 +333,7 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     /** A tagged startup dialog, or Data Sharing's startup access request, is waiting for its answer. */
     private val startupDialogOpen: Boolean
         get() = STARTUP_DIALOG_TAGS.any { supportFragmentManager.findFragmentByTag(it) != null } ||
-            currentDataSharing?.startupAccessRequestOpen == true
+            currentDataSharing?.access?.startupAccessRequestOpen == true
 
     private fun resumeEnrolled() {
         promoteServicesIfNotificationsNowAllowed()
@@ -365,8 +366,8 @@ class MainActivity(private val ioDispatcher: CoroutineDispatcher = Dispatchers.I
     }
 
     private fun maybeTriggerForegroundSync() {
-        val now = System.currentTimeMillis()
-        if (now - lastForegroundSyncEnqueuedAt < FOREGROUND_SYNC_INTERVAL) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastForegroundSyncEnqueuedAt?.let { now - it < FOREGROUND_SYNC_INTERVAL } == true) return
         lastForegroundSyncEnqueuedAt = now
         triggerImmediateChronicleSync(applicationContext)
     }

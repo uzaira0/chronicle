@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -68,12 +69,12 @@ internal fun nextConsecutiveUploadFailureCount(currentFailures: Int): Int =
 internal fun persistedUploadFailureCode(error: Exception): String =
     classifyUploadFailure(error, uploadHttpStatus(error)).name
 
-fun triggerImmediateUpload(context: Context) {
+fun triggerImmediateUpload(context: Context): Operation {
     val request = OneTimeWorkRequestBuilder<CombinedUploadWorker>()
         .setConstraints(UPLOAD_NETWORK_CONSTRAINT)
         .build()
 
-    WorkManager.getInstance(context).enqueueUniqueWork(
+    return WorkManager.getInstance(context).enqueueUniqueWork(
         COMBINED_UPLOAD_IMMEDIATE_WORK_NAME,
         ExistingWorkPolicy.REPLACE,
         request

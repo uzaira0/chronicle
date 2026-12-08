@@ -21,6 +21,7 @@ import com.openlattice.chronicle.constants.TelemetryEvents
 import com.openlattice.chronicle.preferences.SensorSettings
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.telemetry.LocalTelemetry
+import java.net.HttpURLConnection
 import java.time.OffsetDateTime
 
 private val COMBINED_UPLOAD_WORKER_TAG = CombinedUploadWorker::class.java.simpleName
@@ -66,18 +67,27 @@ private fun runCombinedUploadOwned(context: Context, runAttemptCount: Int, stopp
     val db = ChronicleDb.getInstance(context)
     val primary = runCombinedUploadCore(
         runAttemptCount = runAttemptCount,
-        runUsageUpload = { runUsageUpload(context, db, stopped) },
-        runSensorUpload = { runSensorUpload(context, db, stopped) },
+        runUsageUpload = { backoffFailures { runUsageUpload(context, db, stopped, it) } },
+        runSensorUpload = { backoffFailures { runSensorUpload(context, db, stopped, it) } },
     ).toWorkerResult()
-    val withBattery = mergeUploadWorkerResult(runAttemptCount, primary, runBatteryUpload(context, db, stopped))
-    return mergeDiagnosticUploadResult(runAttemptCount, withBattery, UploadDiagnosticsUploader(context, db).execute())
+    val batteryFailures = backoffFailures { runBatteryUpload(context, db, stopped, it) }
+    val withBattery = mergeUploadWorkerResult(runAttemptCount, primary, batteryFailures)
+    val diagnosticFailures = backoffFailures { UploadDiagnosticsUploader(context, db).execute(it) }
+    return mergeDiagnosticUploadResult(runAttemptCount, withBattery, diagnosticFailures)
+}
+
+/** An unreadable request remains queued for the normal upload interval. */
+private fun backoffFailures(drain: ((Exception) -> Unit) -> Int): Int {
+    var badRequest = false
+    val failures = drain { badRequest = uploadHttpStatus(it) == HttpURLConnection.HTTP_BAD_REQUEST }
+    return if (badRequest && failures > 0) 0 else failures
 }
 
 // Delegate, telemetry and storage failures retain rows for retry while sibling streams continue.
 @Suppress("TooGenericExceptionCaught")
-private fun runUsageUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean): Int = try {
+private fun runUsageUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean, onFailure: (Exception) -> Unit): Int = try {
     LocalTelemetry.logEvent(TelemetryEvents.UPLOAD_START, null)
-    UploadWorkerDelegate(context, db).execute(stopped)
+    UploadWorkerDelegate(context, db).execute(stopped, onFailure)
 } catch (error: Exception) {
     Log.e(COMBINED_UPLOAD_WORKER_TAG, "Usage upload failed: ${persistedUploadFailureCode(error)}")
     LocalTelemetry.logEvent(TelemetryEvents.UPLOAD_FAILURE, null)
@@ -86,9 +96,9 @@ private fun runUsageUpload(context: Context, db: ChronicleDb, stopped: () -> Boo
 
 // Restricted delegates have no closed exception contract; retain the queue and continue siblings.
 @Suppress("TooGenericExceptionCaught")
-private fun runSensorUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean): Int = try {
+private fun runSensorUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean, onFailure: (Exception) -> Unit): Int = try {
     LocalTelemetry.logEvent(TelemetryEvents.SENSOR_UPLOAD_START, null)
-    val failures = DistributionRestrictedRuntime.uploadSensors(context, db, stopped)
+    val failures = DistributionRestrictedRuntime.uploadSensors(context, db, stopped, onFailure)
     if (failures == 0) {
         LocalTelemetry.logEvent(TelemetryEvents.SENSOR_UPLOAD_SUCCESS, null)
         SensorSettings(context).setLastSensorUpload(OffsetDateTime.now().toString())
@@ -104,11 +114,11 @@ private fun runSensorUpload(context: Context, db: ChronicleDb, stopped: () -> Bo
 
 // Collection, transport and accounting failures must release ownership and request retry.
 @Suppress("TooGenericExceptionCaught")
-private fun runBatteryUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean): Int {
+private fun runBatteryUpload(context: Context, db: ChronicleDb, stopped: () -> Boolean, onFailure: (Exception) -> Unit): Int {
     if (!UploadQueueSingleFlight.tryAcquire(BATTERY_UPLOAD_WORK_NAME)) return 0
     return try {
         collectBatterySampleIfDue(context)
-        BatteryUploadWorkerDelegate(context, db, stopped = stopped).execute()
+        BatteryUploadWorkerDelegate(context, db, stopped = stopped).execute(onFailure)
     } catch (error: Exception) {
         Log.e(COMBINED_UPLOAD_WORKER_TAG, "Battery upload failed: ${persistedUploadFailureCode(error)}")
         UPLOAD_DELEGATE_THREW

@@ -383,8 +383,8 @@ class MainActivityWithdrawalRoutingTest {
 /** Observes the enrolled-service boundary, including a transient failure before scheduling finishes. */
 @Implements(value = EnrolledWork::class, isInAndroidSdk = false)
 class ObservedEnrolledWork {
-    @Implementation fun reconcile(context: Context, refreshSettings: Boolean) {
-        check(context === context.applicationContext && refreshSettings)
+    @Implementation fun reconcile(context: Context, refreshSettings: Boolean, repairClock: Boolean) {
+        check(context === context.applicationContext && refreshSettings && !repairClock)
         calls++
         if (fail) throw LocalStoreRecoveryRequiredException(LocalStoreRecoveryReason.DATABASE_OPEN_FAILED,
             SQLiteFullException("disk full during service reconciliation"))

@@ -7,6 +7,7 @@ import com.openlattice.chronicle.collection.audio.AudioUploadWorker
 import com.openlattice.chronicle.collection.audio.scheduleAudioUploadWork
 import com.openlattice.chronicle.collection.interaction.INTERACTION_UPLOAD_WORK_NAME
 import com.openlattice.chronicle.collection.interaction.InteractionUploadWorker
+import com.openlattice.chronicle.collection.interaction.scheduleInteractionUploadWork
 
 /**
  * The audio and interaction collectors are compiled into this source set for every distribution
@@ -28,7 +29,12 @@ internal fun restrictedAuxiliaryUploads(): List<AuxiliaryUploadDescriptor> =
 internal fun scheduleRestrictedUploadWork(context: Context) {
     if (restrictedPeriodicWorkNames().isEmpty()) return
     scheduleAudioUploadWork(context)
+    scheduleInteractionUploadWork(context)
 }
 
 internal fun restrictedPeriodicWorkNames(): Set<String> =
-    if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) setOf(AUDIO_UPLOAD_WORK_NAME) else emptySet()
+    if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
+        setOf(AUDIO_UPLOAD_WORK_NAME, INTERACTION_UPLOAD_WORK_NAME)
+    } else {
+        emptySet()
+    }

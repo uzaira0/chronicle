@@ -16,9 +16,10 @@ private const val UPLOAD_DIAGNOSTICS_TAG = "UploadDiagnosticsUploader"
 
 /** Uploads previously recorded failures without recursively recording its own failures. */
 internal class UploadDiagnosticsUploader(private val context: Context, private val db: ChronicleDb) {
-    fun execute(): Int = ResearchPersistenceGate.runIfEnrolled(context) { executeActive() } ?: 0
+    fun execute(onFailure: (Exception) -> Unit = {}): Int =
+        ResearchPersistenceGate.runIfEnrolled(context) { executeActive(onFailure) } ?: 0
 
-    private fun executeActive(): Int {
+    private fun executeActive(onFailure: (Exception) -> Unit): Int {
         val server = exactActiveEnrollmentServer(context, db) ?: return 0
         val store = LocalUploadDiagnosticsStore.of(context)
         val clock = ServerClock.of(context)
@@ -30,11 +31,11 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             importHeldCaptureDiagnostics(db, server, observedAt)
         }
         val pending = store.pending()
-        return if (pending.isEmpty()) 0 else uploadBatch(server, store, pending)
+        return if (pending.isEmpty()) 0 else uploadBatch(server, store, pending, onFailure)
     }
 
     private fun uploadBatch(server: UploadServerEntity, store: LocalUploadDiagnosticsStore,
-                            batch: List<LocalUploadIssueBucket>): Int {
+                            batch: List<LocalUploadIssueBucket>, onFailure: (Exception) -> Unit): Int {
         val events = store.toWireEvents(batch)
         if (events.size != batch.size) {
             val valid = events.mapTo(hashSetOf()) { it.id }
@@ -52,6 +53,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             0
         } catch (error: Exception) {
             Log.w(UPLOAD_DIAGNOSTICS_TAG, "Upload diagnostics remain queued for retry", error)
+            onFailure(error)
             1
         }
     }

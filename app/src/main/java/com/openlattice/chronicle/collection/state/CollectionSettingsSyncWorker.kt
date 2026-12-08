@@ -8,6 +8,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -59,12 +60,12 @@ class CollectionSettingsSyncWorker(
         }
 
         /** Fires an immediate sync (piggyback / enrollment / push). REPLACE coalesces bursts. */
-        fun enqueueNow(context: Context, policy: ExistingWorkPolicy) {
+        fun enqueueNow(context: Context, policy: ExistingWorkPolicy): Operation {
             val request = OneTimeWorkRequestBuilder<CollectionSettingsSyncWorker>()
                 .setConstraints(NETWORK_CONSTRAINT)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
+            return WorkManager.getInstance(context).enqueueUniqueWork(
                 ONESHOT_NAME, policy, request,
             )
         }

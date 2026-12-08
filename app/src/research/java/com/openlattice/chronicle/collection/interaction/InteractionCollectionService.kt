@@ -163,8 +163,6 @@ class InteractionCollectionService : AccessibilityService(), ResearchErasureFenc
             Log.e(TAG, "Interaction policy store unavailable; collection closed until reconnect", error)
             null
         }
-        // Ensure the periodic upload drains whatever this service records.
-        scheduleInteractionUploadWork(applicationContext)
         Log.i(TAG, "Interaction accessibility service connected")
     }
 

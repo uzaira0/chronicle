@@ -10,7 +10,9 @@ import android.os.Build
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.workDataOf
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.WorkManager
@@ -33,44 +35,25 @@ import java.util.concurrent.RejectedExecutionException
 val TAG = StartOnBoot::class.java.simpleName
 class StartOnBoot : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
-        // UsageStats moves its stored history by each wall-clock step and takes a new reference at boot: record both
-        // as they happen, so a step made after the last usage poll of a boot still moves the cursor in the next one.
-        if (context != null) {
-            // A failed write is read again at the next usage poll of this boot.
-            try { UsageClockFrameTracker.of(context).observe() }
-            catch (error: LocalStoreRecoveryRequiredException) { Log.e(TAG, "Unable to record the usage clock frame", error) }
-        }
-        // A manual clock change re-measures the server clock (ServerClock); a time zone change moves no instant.
-        if (context != null && intent?.action == ACTION_TIME_CHANGED) {
-            enqueueEnrollmentStatusRefresh(context.applicationContext)
-            return
-        }
-        if (
-            context == null ||
-            intent == null ||
-            (intent.action != ACTION_BOOT_COMPLETED && intent.action != ACTION_MY_PACKAGE_REPLACED)
-        ) {
+        context?.let(::observeClockFrame)
+        val action = intent?.action
+        val clockChanged = action == ACTION_TIME_CHANGED
+        val bootOrUpdate = action == ACTION_BOOT_COMPLETED || action == ACTION_MY_PACKAGE_REPLACED
+        if (context == null || (!clockChanged && !bootOrUpdate)) {
             Log.e(javaClass.canonicalName, "Unable to start Usage Service at Boot.")
             return
         }
-        val request = OneTimeWorkRequestBuilder<BootRecoveryWorker>().apply {
-            // Earlier Android releases emulate expedited work with a foreground service.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            }
-        }.build()
         val pendingResult = goAsync()
         try {
             IO_EXECUTOR.execute {
                 try {
-                    WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                        BootRecoveryWorker.WORK_NAME, ExistingWorkPolicy.KEEP, request,
-                    ).result.get()
-                    if (ResearchPersistenceGate.awaitAuthorization(context.applicationContext, AUTHORIZATION_WAIT_MS)) {
-                        DeviceUnlockMonitoringService.reconcile(context.applicationContext, restartOnBoot = true)
+                    val app = context.applicationContext
+                    BootRecoveryWorker.enqueue(app, clockChanged).result.get()
+                    if (!clockChanged && ResearchPersistenceGate.awaitAuthorization(app, AUTHORIZATION_WAIT_MS)) {
+                        DeviceUnlockMonitoringService.reconcile(app, restartOnBoot = true)
                     }
                 } catch (error: Exception) {
-                    Log.e(TAG, "Boot recovery scheduling unavailable; retrying locally", error)
+                    Log.e(TAG, "Lifecycle recovery scheduling unavailable; retrying locally", error)
                     ResearchPersistenceGate.initializeAsync(context.applicationContext)
                 } finally {
                     pendingResult.finish()
@@ -78,13 +61,20 @@ class StartOnBoot : BroadcastReceiver() {
             }
         } catch (error: RejectedExecutionException) {
             pendingResult.finish()
-            Log.e(javaClass.canonicalName, "Boot recovery executor rejected work", error)
+            Log.e(javaClass.canonicalName, "Lifecycle recovery executor rejected work", error)
         }
     }
 
-    internal fun runBootTask(context: Context, finish: () -> Unit): Boolean =
+    /** Keep the clock reference across a boot even if the last usage poll missed a clock step. */
+    private fun observeClockFrame(context: Context) {
+        // A failed write is read again at the next usage poll of this boot.
+        try { UsageClockFrameTracker.of(context).observe() }
+        catch (error: LocalStoreRecoveryRequiredException) { Log.e(TAG, "Unable to record the usage clock frame", error) }
+    }
+
+    internal fun runBootTask(context: Context, clockChanged: Boolean = false, finish: () -> Unit): Boolean =
         try {
-            handleBoot(context)
+            handleRecovery(context, clockChanged)
             true
         } catch (error: Exception) {
             Log.e(TAG, "Boot initialization unavailable; retrying locally", error)
@@ -94,17 +84,25 @@ class StartOnBoot : BroadcastReceiver() {
             finish()
         }
 
-    private fun handleBoot(context: Context) {
+    private fun handleRecovery(context: Context, clockChanged: Boolean) {
         ResearchPersistenceGate.initialize(context)
         val settings = EnrollmentSettings(context)
-        if (settings.isEnrolledOrThrow()) {
+        val enrolled = settings.isEnrolledOrThrow()
+        if (!enrolled) EnrolledWork.repairWorkAfterClockChange(context)
+        if (clockChanged) {
+            // Time zone changes do not move the wall clock.
+            if (enrolled) EnrolledWork.reconcile(context, refreshSettings = false, repairClock = true)
+            enqueueEnrollmentStatusRefresh(context)
+            return
+        }
+        if (enrolled) {
             restoreReminderAlarmsAsync(context)
-            EnrolledWork.reconcile(context)
+            EnrolledWork.reconcile(context, repairClock = true)
             // Device state at boot; later samples come with each sync and when Chronicle opens.
             DeviceStateSampler.record(context)
             // A reboot resets the server clock's anchor: re-measure now, not at the next periodic poll.
             enqueueEnrollmentStatusRefresh(context)
-            CollectionLoopCoordinator(context).updateSensorService()
+            CollectionLoopCoordinator(context).collectorRuntime.updateSensorService()
         }
         if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS &&
             settings.getParticipationStatus() == ParticipationStatus.ENROLLED) {
@@ -124,9 +122,30 @@ class StartOnBoot : BroadcastReceiver() {
 /** A durable job owns database open and migration independently of the broadcast. */
 class BootRecoveryWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result =
-        if (StartOnBoot().runBootTask(applicationContext) {}) Result.success() else Result.retry()
+        if (StartOnBoot().runBootTask(applicationContext, inputData.getBoolean(CLOCK_CHANGED, false)) {}) {
+            Result.success()
+        } else {
+            Result.retry()
+        }
 
     companion object {
         internal const val WORK_NAME = "boot_recovery"
+        internal const val CLOCK_WORK_NAME = "clock_recovery"
+        internal const val CLOCK_CHANGED = "clock_changed"
+
+        internal fun enqueue(
+            context: Context,
+            clockChanged: Boolean,
+            policy: ExistingWorkPolicy = if (clockChanged) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+        ): Operation {
+            val request = OneTimeWorkRequestBuilder<BootRecoveryWorker>().apply {
+                setInputData(workDataOf(CLOCK_CHANGED to clockChanged))
+                // Earlier Android releases emulate expedited work with a foreground service.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                }
+            }.build()
+            return WorkManager.getInstance(context).enqueueUniqueWork(if (clockChanged) CLOCK_WORK_NAME else WORK_NAME, policy, request)
+        }
     }
 }

@@ -19,6 +19,7 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.lang.reflect.Proxy
+import java.time.OffsetDateTime
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -55,6 +56,38 @@ class LowRateSensorFlushTest {
             SensorSampleSink(db.sensorSampleDao()), ManualSensorRuntimeScheduler(executeImmediately = false))
         runtime.recordSample(AndroidSensorType.proximity, floatArrayOf(5f), 3)
         assertEquals(1, runtime.bufferedCount)
+        val posts = upload(runtime)
+        assertEquals(listOf(1), posts.map { it.size })
+    }
+
+    @Test fun tabletRatesFitInTheRuntimeBufferBetweenSuccessfulUploads() {
+        val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
+        val runtime = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(),
+            SensorSampleSink(db.sensorSampleDao()), scheduler)
+        val motion = listOf(AndroidSensorType.accelerometer, AndroidSensorType.gyroscope, AndroidSensorType.magnetometer,
+            AndroidSensorType.gravity, AndroidSensorType.linearAcceleration, AndroidSensorType.rotationVector)
+        val at = OffsetDateTime.parse("2026-12-06T02:00:00-06:00")
+        var peak = 0
+        repeat(15 * 60 * 10) { tick ->
+            val timestamp = at.plusNanos(tick * 100_000_000L)
+            // Feed every light callback, a higher storage load than the real on-change gateway admits.
+            runtime.recordSample(AndroidSensorType.light, floatArrayOf(18f), 3, timestamp)
+            if (tick % 3_000 < 300 && tick % 2 == 0) {
+                motion.forEach { runtime.recordSample(it, floatArrayOf(1f, 2f, 3f), 3, timestamp) }
+            }
+            peak = maxOf(peak, runtime.bufferedCount)
+            scheduler.runNextExecution()
+        }
+        val samples = upload(runtime).flatten()
+        assertEquals(9_000, samples.count { it.sensor == AndroidSensorType.light })
+        motion.forEach { sensor -> assertEquals(450, samples.count { it.sensor == sensor }) }
+        assertEquals(samples.size, samples.map { it.id }.distinct().size)
+        assertEquals(0L, runtime.droppedCount)
+        assertEquals(0, db.sensorSampleDao().count())
+        check(peak < SensorRuntimeController.MAX_BUFFERED_SAMPLES)
+    }
+
+    private fun upload(runtime: SensorRuntimeController): List<List<AndroidSensorSample>> {
         val posts = mutableListOf<List<AndroidSensorSample>>()
         val api = Proxy.newProxyInstance(RestrictedChronicleStudyApi::class.java.classLoader,
             arrayOf(RestrictedChronicleStudyApi::class.java)) { _, _, args ->
@@ -65,7 +98,8 @@ class LowRateSensorFlushTest {
 
         assertEquals(0, SensorUploadWorkerDelegate(context, db, restrictedApiFor = { api }).execute())
 
-        assertEquals(listOf(1), posts.map { it.size })
         assertEquals(0, runtime.bufferedCount)
+        runtime.stop()
+        return posts
     }
 }

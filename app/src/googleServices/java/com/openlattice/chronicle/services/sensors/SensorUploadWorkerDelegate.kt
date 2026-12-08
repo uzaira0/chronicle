@@ -39,7 +39,7 @@ class SensorUploadWorkerDelegate internal constructor(
     },
 ) {
     /** @return 1 when the run failed and its rows stay queued, otherwise 0. */
-    fun execute(): Int {
+    fun execute(onFailure: (Exception) -> Unit = {}): Int {
         val server = db.uploadServerDao().getConfiguredServer()
         if (server == null || !server.enabled) return 0
         SensorSampleWriter.flushRuntimes()
@@ -57,12 +57,15 @@ class SensorUploadWorkerDelegate internal constructor(
             override fun toWire(item: SensorSampleEntry) = item.toAndroidSensorSample()
             override fun post(headers: Map<String, String>, body: CollectedUploadBody<AndroidSensorSample>) =
                 api.uploadAndroidSensorDataReceipt(studyId, server.participantId, headers, body)
-            override fun remove(done: List<SensorSampleEntry>) = removeFinished(done)
+            override fun remove(done: List<SensorSampleEntry>, accepted: List<SensorSampleEntry>) = removeFinished(done)
             override fun wireId(row: AndroidSensorSample) = row.id
             override fun delivered(items: List<SensorSampleEntry>) =
                 recordDelivered(db, server, UploadQueueTable.SENSOR, items.size, items.maxOf { it.timestamp })
         }
-        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error -> recordFailure(server, error) })
+        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error ->
+            recordFailure(server, error)
+            onFailure(error)
+        })
     }
 
     private fun recordFailure(server: UploadServerEntity, error: Exception) {

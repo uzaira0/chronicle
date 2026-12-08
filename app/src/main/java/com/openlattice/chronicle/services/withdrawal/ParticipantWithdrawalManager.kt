@@ -11,6 +11,7 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -18,7 +19,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.LiveData
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.R
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.DistributionActivityHealth
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -308,10 +309,10 @@ public object ParticipantWithdrawalManager {
     /** Reasserts the immediate collection shutdown without cancelling the deletion worker. */
     public fun enforceCollectionStopped(context: Context) {
         val appContext = context.applicationContext
-        CollectionLoopCoordinator(appContext).stopSensorServiceForWithdrawal()
+        CollectionLoopCoordinator(appContext).collectorRuntime.stopSensorServiceForWithdrawal()
         DeviceUnlockMonitoringService.stopService(appContext)
         if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            DistributionRestrictedRuntime.unregisterActivityRecognition(appContext)
+            DistributionActivityHealth.unregisterActivityRecognition(appContext)
         }
         NotificationManagerCompat.from(appContext).cancel(
             IDENTIFY_USER_NOTIFICATION_TAG,
@@ -364,25 +365,28 @@ public object ParticipantWithdrawalManager {
                 }
             }
             enforceCollectionStopped(appContext)
-            if (WithdrawalStateStore(appContext).state() == WithdrawalState.PENDING) {
-                enqueue(appContext, cancelExistingWork = false)
-            }
+            enqueuePending(appContext, ExistingWorkPolicy.KEEP)
         }.onFailure { error ->
             Log.e(TAG, "Failed to resume pending withdrawal; collection remains blocked", error)
         }
     }
 
-    private fun enqueue(context: Context, cancelExistingWork: Boolean) {
+    internal fun enqueuePending(context: Context, policy: ExistingWorkPolicy): Operation? =
+        if (WithdrawalStateStore(context.applicationContext).stateOrThrow() == WithdrawalState.PENDING) {
+            enqueue(context, cancelExistingWork = false, policy = policy)
+        } else null
+
+    private fun enqueue(
+        context: Context,
+        cancelExistingWork: Boolean,
+        policy: ExistingWorkPolicy = if (cancelExistingWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+    ): Operation {
         val workManager = WorkManager.getInstance(context)
         if (cancelExistingWork) workManager.cancelAllWork()
         val request = OneTimeWorkRequestBuilder<ParticipantWithdrawalWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-        workManager.enqueueUniqueWork(
-            WORK_NAME,
-            if (cancelExistingWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-            request,
-        )
+        return workManager.enqueueUniqueWork(WORK_NAME, policy, request)
     }
 
     private const val TAG = "ParticipantWithdrawal"

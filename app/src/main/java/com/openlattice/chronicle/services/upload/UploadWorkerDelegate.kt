@@ -21,7 +21,7 @@ class UploadWorkerDelegate(
      *   Caller (worker) uses the count to decide between Result.success/retry/failure
      *   so partial-failure runs aren't silently reported as success.
      */
-    fun execute(stopped: () -> Boolean = { false }): Int {
+    fun execute(stopped: () -> Boolean = { false }, onFailure: (Exception) -> Unit = {}): Int {
         Log.i(UPLOAD_WORKER_DELEGATE_TAG, "Usage upload started")
         LocalTelemetry.logEvent(TelemetryEvents.UPLOAD_START, null)
 
@@ -44,6 +44,7 @@ class UploadWorkerDelegate(
             val today = LocalDate.now().toString()
             chronicleDb.uploadStatsDao().insertOwnedDay(server, today)
             chronicleDb.uploadStatsDao().incrementUsageFailureCount(server.id, today, 1)
+            onFailure(error)
         }
     }
 }

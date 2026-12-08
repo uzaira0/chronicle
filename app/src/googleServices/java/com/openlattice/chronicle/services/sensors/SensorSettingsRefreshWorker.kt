@@ -5,6 +5,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -39,12 +40,12 @@ class SensorSettingsRefreshWorker(context: Context, params: WorkerParameters) : 
 
 }
 
-fun enqueueSensorSettingsRefresh(context: Context, policy: ExistingWorkPolicy) {
+fun enqueueSensorSettingsRefresh(context: Context, policy: ExistingWorkPolicy): Operation {
     val workRequest = OneTimeWorkRequestBuilder<SensorSettingsRefreshWorker>()
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         .build()
 
-    WorkManager.getInstance(context).enqueueUniqueWork(
+    return WorkManager.getInstance(context).enqueueUniqueWork(
         SENSOR_SETTINGS_REFRESH_WORK_NAME,
         policy,
         workRequest

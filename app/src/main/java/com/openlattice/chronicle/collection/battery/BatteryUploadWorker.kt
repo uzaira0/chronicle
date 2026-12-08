@@ -96,7 +96,7 @@ class BatteryUploadWorkerDelegate(
     private val db: ChronicleDb,
     private val stopped: () -> Boolean = { false },
 ) {
-    fun execute(): Int {
+    fun execute(onFailure: (Exception) -> Unit = {}): Int {
         if (!DistributionUploadPolicy.allows(AndroidCollectionSource.BATTERY)) return 0
         val destination = exactActiveEnrollmentServerResolution(context, db)
         val server = destination.server
@@ -118,12 +118,15 @@ class BatteryUploadWorkerDelegate(
             // The route answers per row; a row the participant's decisions refuse is discarded, never re-sent.
             override fun post(headers: Map<String, String>, body: CollectedUploadBody<BatterySample>) =
                 api.uploadAndroidBatteryData(studyId, server.participantId, headers, body)
-            override fun remove(done: List<BatterySampleEntry>) = removeFinished(done)
+            override fun remove(done: List<BatterySampleEntry>, accepted: List<BatterySampleEntry>) = removeFinished(done)
             override fun wireId(row: BatterySample): UUID = UUID.fromString(row.id)
             override fun delivered(items: List<BatterySampleEntry>) =
                 recordDelivered(db, server, UploadQueueTable.BATTERY, items.size)
         }
-        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error -> recordFailure(server, error) })
+        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error ->
+            recordFailure(server, error)
+            onFailure(error)
+        })
     }
 
     private fun recordFailure(server: UploadServerEntity, error: Exception) {

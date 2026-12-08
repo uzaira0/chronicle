@@ -18,7 +18,7 @@ public enum class CombinedUploadOutcome {
     FAILURE,
 }
 
-/** Runs both upload streams and maps their failures to a worker outcome. */
+/** Runs both upload streams and maps failures requiring backoff to a worker outcome. */
 public fun runCombinedUploadCore(
     runAttemptCount: Int,
     runUsageUpload: () -> Int,
@@ -36,7 +36,7 @@ public fun runCombinedUploadCore(
     val sensorOk = sensorFailures == 0
     Log.i(
         TAG,
-        "Combined upload complete: usageFailures=$usageFailures, sensorFailures=$sensorFailures",
+        "Combined upload complete: usageFailuresRequiringBackoff=$usageFailures, sensorFailuresRequiringBackoff=$sensorFailures",
     )
     return when {
         usageOk && sensorOk -> CombinedUploadOutcome.SUCCESS
