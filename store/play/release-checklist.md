@@ -58,10 +58,9 @@ a study enabling one is refused at enrollment.
   supplied AAB/source tree/RC/policy/mapping/registry/upload signer still match, and then records the
   installed signer, installation mode, and normalized installed-split payload manifest in the
   delivery receipt.
-- [x] Root PR #177 merged the fixed-authority sealing workflow at
-  `e707983723688b1fe5dd5052a09f442db1de53f2`. Its Android build job is the sole sealed-AAB
-  producer, and a separate least-privilege job attests the exact AAB and initial receipt. The full
-  required pull-request matrix passed, including the 9m59s selfhost HTTP smoke job.
+- [x] Root PR #177 introduced Actions sealing at `e707983723688b1fe5dd5052a09f442db1de53f2`.
+  `b2dc7638` retired that workflow when the platform moved to local CI. The receipt and attestation
+  steps above describe verification of the previously sealed artifacts.
 - [x] `scripts/test-verify-play-submission.sh` proves an approved synthetic decision set passes and
   that pending approval, source-copy drift, false upload-diagnostic claims, and module-list drift
   fail closed.
@@ -140,12 +139,19 @@ a study enabling one is refused at enrollment.
   `scripts/play-upload.requirements.txt`, installed into a dedicated virtualenv
   (`uv pip sync --require-hashes`); it refuses before reading credentials when an installed version
   differs from the lock.
+- [x] With the approved `CHRONICLE_RC_ID`, local `:app:bundleOpenRelease` records the platform,
+  Android, API and models commits and the Android tree in the base manifest before signing. The build checks that the
+  platform and Gradle source checkouts are clean, their commits are reachable on the respective
+  `origin` repositories, and the Android, API and models checkouts match the platform gitlinks.
+- [x] Before opening a Play edit, the uploader verifies the bundle and its upload certificate,
+  checks the embedded pins against the Git objects and gitlinks, and replays the Open usage fixture
+  from that source with the newest published server's strict JSON decoder. Keep the client and
+  server platform revisions and their module pins available in the local Git repositories.
 - [ ] Each version bump sets a `release_candidate_id` that names the new version code
   (`-v<versionCode>-`); `scripts/play-upload.py check` refuses one that does not.
 - [x] `upload_certificate_sha256` records the dedicated production upload certificate and
   `play_app_signing_certificate_sha256` records Play's separate app-signing certificate
-  fingerprint. The upload-key recovery credentials are stored outside the repository and the
-  GitHub release workflow is configured with the same upload certificate.
+  fingerprint. The upload-key recovery credentials are stored outside the repository.
 - [x] The owner selected `uzairalam998@gmail.com` as the initial store/support contact, and
   `support_identity_status=approved` records that decision. This does not approve the separate
   privacy, retention, or legal-copy gates.

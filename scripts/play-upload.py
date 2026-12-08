@@ -11,6 +11,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -52,6 +53,13 @@ FOREGROUND_SERVICE_TYPES = {
 RELEASE_METADATA = {
     "com.bcm.chronicle.RELEASE_CANDIDATE_ID": "release_candidate_id",
     "com.bcm.chronicle.APPROVED_MODULE_REGISTRY_SHA256": "approved_module_registry_sha256",
+}
+SOURCE_METADATA = {
+    "com.bcm.chronicle.PLATFORM_COMMIT": "platform_commit",
+    "com.bcm.chronicle.ANDROID_COMMIT": "android_commit",
+    "com.bcm.chronicle.ANDROID_TREE": "android_tree",
+    "com.bcm.chronicle.API_COMMIT": "api_commit",
+    "com.bcm.chronicle.MODELS_COMMIT": "models_commit",
 }
 REGISTRY_ASSET = "base/assets/approved-module-registry.json"
 # The upload command's Google client libraries, hash-pinned with their whole closure.
@@ -153,9 +161,9 @@ def parse_manifest(badging: str, permissions: str, xmltree: str) -> dict:
         declared_permissions.add(name[1] + (f"@maxSdk={maximum[1]}" if maximum else ""))
     services = set()
     metadata = {}
+    metadata_keys = RELEASE_METADATA | SOURCE_METADATA
     for element, attributes in xml_elements(xmltree):
-        if element == "meta-data" and attributes.get("name") in RELEASE_METADATA:
-            key = RELEASE_METADATA[attributes["name"]]
+        if element == "meta-data" and (key := metadata_keys.get(attributes.get("name"))):
             if key in metadata:
                 raise ValueError(f"duplicate release metadata: {key}")
             metadata[key] = attributes.get("value")
@@ -194,6 +202,8 @@ def bundle_manifest(aab: Path) -> dict:
         base = "base/manifest/AndroidManifest.xml"
         if base not in manifests:
             raise ValueError("AAB has no base manifest")
+        if len(manifests) != len(set(manifests)):
+            raise ValueError("AAB contains duplicate manifests")
         result = None
         for name in [base, *[name for name in manifests if name != base]]:
             apk = Path(temp) / "manifest.apk"
@@ -210,6 +220,8 @@ def bundle_manifest(aab: Path) -> dict:
             if result is None:
                 result = manifest
             else:
+                if any(key in manifest["metadata"] for key in SOURCE_METADATA.values()):
+                    raise ValueError(f"{name}: bundle source metadata must be in the base manifest")
                 for key in ("package_name", "version_code", "version_name"):
                     if manifest[key] != result[key]:
                         raise ValueError(f"{name}: {key} differs from the base manifest")
@@ -312,7 +324,7 @@ def refuse(errors: list[str]) -> None:
         raise SystemExit(1)
 
 
-def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str]:
+def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str, dict[str, str]]:
     properties_path = root / "store/play/privacy.properties"
     snapshot = properties_path.read_bytes()
     with tempfile.NamedTemporaryFile(prefix="play-properties-") as stream:
@@ -354,7 +366,7 @@ def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str]:
         errors.append("AAB changed during verification")
     refuse(errors)
     print(f"AAB sha256: {digest}")
-    return properties, digest
+    return properties, digest, manifest["metadata"]
 
 
 def record_uploaded_version(path: Path, version: int) -> None:
@@ -380,8 +392,29 @@ def record_uploaded_version(path: Path, version: int) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def check_usage_upload_contract(metadata: dict[str, str]) -> None:
+    test = ROOT.parent / "tests/security/android-usage-wire-contract.py"
+    if not test.is_file():
+        raise ValueError("Play upload requires the platform checkout for the published-server usage contract test")
+    pins = {}
+    for key in SOURCE_METADATA.values():
+        value = metadata.get(key)
+        match = re.fullmatch(r"sha1:([0-9a-f]{40})", value) if isinstance(value, str) else None
+        if match is None:
+            raise ValueError(f"Signed Play base manifest lacks a full Git SHA for {key}")
+        pins[key] = match[1]
+    subprocess.run([
+        sys.executable, "-B", str(test), "--client-revision", pins["platform_commit"],
+        "--android-revision", pins["android_commit"], "--android-tree", pins["android_tree"],
+        "--api-revision", pins["api_commit"], "--models-revision", pins["models_commit"],
+    ], check=True)
+
+
 def upload(service_account_json: Path, aab: Path) -> None:
-    properties, digest = check(aab)
+    properties, digest, metadata = check(aab)
+    check_usage_upload_contract(metadata)
+    if SUBMISSION["sha256"](aab) != digest:
+        raise ValueError("AAB changed during the usage contract check")
     # Only upload needs Google's client libraries and credentials, and only the locked ones.
     require_locked_client_libraries()
     from google.oauth2 import service_account

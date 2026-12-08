@@ -4,6 +4,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -38,6 +39,15 @@ REGISTRY_PATH, _ = GATE["SUBMISSION"]["registry_contract"](
 REGISTRY = GATE["ROOT"] / REGISTRY_PATH
 REGISTRY_HASH = GATE["SUBMISSION"]["sha256"](REGISTRY)
 CANDIDATE = "synthetic-candidate-v70-approved"
+PLATFORM_COMMIT = "a" * 40
+ANDROID_COMMIT = "b" * 40
+ANDROID_TREE = "c" * 40
+API_COMMIT = "e" * 40
+MODELS_COMMIT = "f" * 40
+AAB_DIGEST = "d" * 64
+SOURCE_METADATA = {"platform_commit": f"sha1:{PLATFORM_COMMIT}",
+                   "android_commit": f"sha1:{ANDROID_COMMIT}", "android_tree": f"sha1:{ANDROID_TREE}",
+                   "api_commit": f"sha1:{API_COMMIT}", "models_commit": f"sha1:{MODELS_COMMIT}"}
 XMLTREE += "".join(
     f'    E: meta-data\n      A: android:name="{name}"\n      A: android:value="{value}"\n'
     for name, key in GATE["RELEASE_METADATA"].items()
@@ -300,7 +310,7 @@ class PlayUploadTests(unittest.TestCase):
             with mock.patch.dict(GLOBALS, bundle_manifest=mock.Mock(return_value=self.manifest()),
                                  signer_certificates=mock.Mock(return_value={SIGNER})), \
                  mock.patch.dict(GATE["SUBMISSION"], verify=sealed), contextlib.redirect_stdout(output):
-                _, digest = GATE["check"](aab, root)
+                _, digest, _ = GATE["check"](aab, root)
             sealed.assert_called_once_with(root)
             self.assertIn(f"AAB sha256: {digest}", output.getvalue())
 
@@ -345,7 +355,7 @@ class PlayUploadTests(unittest.TestCase):
                                  signer_certificates=mock.Mock(return_value={SIGNER})), \
                  mock.patch.dict(GATE["SUBMISSION"], read_properties=read_snapshot, verify=mock.Mock()), \
                  contextlib.redirect_stdout(io.StringIO()):
-                properties, _ = GATE["check"](aab, root)
+                properties, _, _ = GATE["check"](aab, root)
             self.assertEqual("70", properties["version_code"])
 
     def test_check_requires_the_sbom_bound_to_the_exact_bundle(self):
@@ -377,11 +387,68 @@ class PlayUploadTests(unittest.TestCase):
                 manifest = GATE["bundle_manifest"](aab)
             self.assertIn(f"extra permissions: {extra}", GATE["compare_contract"](manifest, {SIGNER}, self.properties))
 
+    def test_base_manifest_carries_bundle_source_metadata(self):
+        source_xml = XMLTREE + "".join(
+            f'    E: meta-data\n      A: android:name="com.bcm.chronicle.{key.upper()}"\n'
+            f'      A: android:value="{value}"\n'
+            for key, value in SOURCE_METADATA.items()
+        )
+        metadata = GATE["parse_manifest"](BADGING, PERMISSIONS, source_xml)["metadata"]
+        self.assertEqual(SOURCE_METADATA, {key: metadata.get(key) for key in SOURCE_METADATA})
+
+    def test_duplicate_base_manifests_are_rejected(self):
+        with self.fixture() as (root, _):
+            aab = root / "duplicate.aab"
+            with zipfile.ZipFile(aab, "w") as bundle:
+                bundle.writestr("base/manifest/AndroidManifest.xml", b"first manifest")
+                with self.assertWarns(UserWarning):
+                    bundle.writestr("base/manifest/AndroidManifest.xml", b"second manifest")
+            with mock.patch.dict(GLOBALS, sdk_tool=mock.Mock(return_value="aapt2")), \
+                 self.assertRaisesRegex(ValueError, "duplicate manifests"):
+                GATE["bundle_manifest"](aab)
+
     def test_upload_refuses_before_importing_google_or_reading_credentials(self):
         with mock.patch.dict(GLOBALS, check=mock.Mock(side_effect=SystemExit(1))), \
              mock.patch.dict(sys.modules, {"google": None, "googleapiclient": None}), \
              self.assertRaises(SystemExit):
             GATE["upload"](Path("unused-service-account.json"), Path("bad.aab"))
+
+    def test_upload_refuses_when_the_published_server_cannot_read_usage(self):
+        usage_contract = mock.Mock(side_effect=ValueError("Published server rejected the usage fixture"))
+        with mock.patch.dict(GLOBALS, check=mock.Mock(return_value=(self.properties, AAB_DIGEST, SOURCE_METADATA)),
+                             check_usage_upload_contract=usage_contract), \
+             mock.patch.dict(sys.modules, {"google": None, "googleapiclient": None}), \
+             self.assertRaisesRegex(ValueError, "Published server rejected"):
+            GATE["upload"](Path("unused-service-account.json"), Path("checked.aab"))
+        usage_contract.assert_called_once_with(SOURCE_METADATA)
+
+    def test_usage_replay_requires_source_commits(self):
+        with mock.patch.object(subprocess, "run") as replay:
+            for key in SOURCE_METADATA:
+                for bad_value in (None, "sha1:main", "UNSEALED", "sha1:" + "0" * 39):
+                    with self.subTest(key=key, value=bad_value), self.assertRaisesRegex(ValueError, key):
+                        GATE["check_usage_upload_contract"]({**SOURCE_METADATA, key: bad_value})
+            replay.assert_not_called()
+
+    def test_usage_replay_uses_the_signed_manifest_pins(self):
+        with mock.patch.object(subprocess, "run") as replay:
+            GATE["check_usage_upload_contract"](SOURCE_METADATA)
+        replay.assert_called_once_with([
+            sys.executable, "-B", str(GATE["ROOT"].parent / "tests/security/android-usage-wire-contract.py"),
+            "--client-revision", PLATFORM_COMMIT, "--android-revision", ANDROID_COMMIT, "--android-tree", ANDROID_TREE,
+            "--api-revision", API_COMMIT, "--models-revision", MODELS_COMMIT,
+        ], check=True)
+
+    def test_upload_refuses_bundle_replaced_during_usage_replay(self):
+        with self.fixture() as (root, _):
+            aab = root / "checked.aab"
+            aab.write_bytes(b"original AAB")
+            digest = GATE["SUBMISSION"]["sha256"](aab)
+            with mock.patch.dict(GLOBALS, check=mock.Mock(return_value=(self.properties, digest, SOURCE_METADATA)),
+                                 check_usage_upload_contract=lambda _: aab.write_bytes(b"other AAB"),
+                                 require_locked_client_libraries=mock.Mock(side_effect=AssertionError("reached Google client"))), \
+                 self.assertRaisesRegex(ValueError, "AAB changed"):
+                GATE["upload"](Path("unused-service-account.json"), aab)
 
     def test_upload_checks_server_digest_version_and_completed_receipt_before_recording(self):
         for outcome in ("digest_mismatch", "version_mismatch", "incomplete", "wrong_receipt_version", "completed"):
@@ -410,9 +477,10 @@ class PlayUploadTests(unittest.TestCase):
                            "googleapiclient": types.ModuleType("googleapiclient"),
                            "googleapiclient.discovery": discovery, "googleapiclient.http": http}
                 with mock.patch.dict(sys.modules, modules), mock.patch.dict(
-                    GLOBALS, ROOT=root, check=mock.Mock(return_value=(self.properties, "verified-digest")),
-                    installed_version=LOCKED.get,
-                ), contextlib.redirect_stdout(io.StringIO()):
+                    GLOBALS, ROOT=root, check=mock.Mock(return_value=(self.properties, "verified-digest", SOURCE_METADATA)),
+                    installed_version=LOCKED.get, check_usage_upload_contract=mock.Mock(),
+                ), mock.patch.dict(GATE["SUBMISSION"], sha256=mock.Mock(return_value="verified-digest")), \
+                     contextlib.redirect_stdout(io.StringIO()):
                     if outcome == "completed":
                         GATE["upload"](Path("unused-service-account.json"), root / "checked.aab")
                     else:
@@ -441,8 +509,9 @@ class PlayUploadTests(unittest.TestCase):
             ("missing", missing, "google-api-python-client: not installed, locked 2.201.0"),
         ):
             with self.subTest(label), mock.patch.dict(sys.modules, modules), mock.patch.dict(
-                GLOBALS, check=mock.Mock(return_value=(self.properties, "verified-digest")), installed_version=installed.get,
-            ):
+                GLOBALS, check=mock.Mock(return_value=(self.properties, "verified-digest", SOURCE_METADATA)), installed_version=installed.get,
+                check_usage_upload_contract=mock.Mock(),
+            ), mock.patch.dict(GATE["SUBMISSION"], sha256=mock.Mock(return_value="verified-digest")):
                 with self.assertRaises(ValueError) as refused:
                     GATE["upload"](Path("unused-service-account.json"), Path("checked.aab"))
                 self.assertIn(message, str(refused.exception))
@@ -541,6 +610,116 @@ class PlayUploadTests(unittest.TestCase):
                 GATE["check"](bundle, root)
             self.assertEqual(1, failure.exception.code)
             self.assertIn(f"extra permissions: {extra}", output.getvalue())
+
+
+class LocalBundleSourceTests(unittest.TestCase):
+    def git(self, repo, *args):
+        return subprocess.check_output(["git", "-C", repo, *args], text=True, timeout=20).strip()
+
+    @contextlib.contextmanager
+    def checkouts(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            platform = work / "platform"
+            modules = ("chronicle", "chronicle-api", "chronicle-models")
+            for path in (platform, *(platform / module for module in modules)):
+                path.mkdir()
+                self.git(path, "init", "-q", "--initial-branch=main")
+                self.git(path, "config", "user.email", "fixture@example.org")
+                self.git(path, "config", "user.name", "Fixture")
+                self.git(path, "config", "commit.gpgSign", "false")
+                name = "chronicle-platform" if path == platform else path.name
+                bare = work / f"{name}.git"
+                self.git(work, "init", "-q", "--bare", "--initial-branch=main", bare)
+                url = f"https://github.com/uzaira0/{name}.git"
+                self.git(path, "remote", "add", "origin", url)
+                self.git(path, "config", f"url.{bare.as_uri()}.insteadOf", url)
+                self.git(path, "commit", "-qm", "Initial", "--allow-empty")
+            for module in modules:
+                self.git(platform, "update-index", "--add", "--cacheinfo",
+                         f"160000,{self.git(platform / module, 'rev-parse', 'HEAD')},{module}")
+            self.git(platform, "commit", "-qm", "Pin modules")
+            for path in (platform, *(platform / module for module in modules)):
+                self.git(path, "push", "-q", "origin", "main")
+            yield platform
+
+    def source(self, platform, models=None, api_models=None):
+        verifier = SCRIPT.with_name("play-bundle-source.py")
+        return subprocess.run([sys.executable, "-B", verifier, platform / "chronicle", platform / "chronicle-api",
+                               models or platform / "chronicle-models"], text=True, capture_output=True, timeout=30,
+                              check=False, env={**os.environ, "CHRONICLE_MODELS_DIR": str(api_models or ""),
+                                                "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def test_direct_build_rejects_a_dirty_platform_or_module(self):
+        with self.checkouts() as platform:
+            for path in (platform, platform / "chronicle", platform / "chronicle-api", platform / "chronicle-models"):
+                with self.subTest(path=path.name):
+                    changed = path / "extra.txt"
+                    changed.write_text("untracked source")
+                    try:
+                        result = self.source(platform)
+                        self.assertNotEqual(0, result.returncode)
+                        self.assertIn(f"{path.name} checkout is dirty", result.stderr)
+                    finally:
+                        changed.unlink()
+
+    def test_direct_build_rejects_a_different_gradle_source_checkout(self):
+        with self.checkouts() as platform:
+            other = platform.parent / "different-models"
+            self.git(platform, "clone", "-q", platform / "chronicle-models", other)
+            self.git(other, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org",
+                     "-c", "commit.gpgSign=false", "commit", "-qm", "Different", "--allow-empty")
+            result = self.source(platform, models=other)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("chronicle-models Gradle checkout differs from the platform gitlink", result.stderr)
+            result = self.source(platform, api_models=other)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("chronicle-api models checkout differs from the platform gitlink", result.stderr)
+
+    def test_direct_build_rejects_unpushed_source(self):
+        with self.checkouts() as platform:
+            models = platform / "chronicle-models"
+            self.git(models, "commit", "-qm", "Unpushed", "--allow-empty")
+            self.git(platform, "add", "chronicle-models")
+            self.git(platform, "commit", "-qm", "Pin unpushed models")
+            self.git(platform, "push", "-q", "origin", "main")
+            result = self.source(platform)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("chronicle-models commit is not reachable on origin", result.stderr)
+
+    def test_direct_build_accepts_clean_reachable_sources(self):
+        with self.checkouts() as platform:
+            result = self.source(platform)
+            self.assertEqual(0, result.returncode, result.stderr)
+            android = platform / "chronicle"
+            self.assertEqual({"platform_commit": self.git(platform, "rev-parse", "HEAD"),
+                              "android_commit": self.git(android, "rev-parse", "HEAD"),
+                              "android_tree": self.git(android, "rev-parse", "HEAD^{tree}"),
+                              "api_commit": self.git(platform / "chronicle-api", "rev-parse", "HEAD"),
+                              "models_commit": self.git(platform / "chronicle-models", "rev-parse", "HEAD")}, json.loads(result.stdout))
+
+    def test_upload_refuses_when_embedded_pins_disagree_with_replay_before_credentials(self):
+        replay_path = GATE["ROOT"].parent / "tests/security/android-usage-wire-contract.py"
+        client_source = runpy.run_path(str(replay_path))["client_source"]
+        run_command = subprocess.run
+        with self.checkouts() as platform:
+            clean_pins = {key: "sha1:" + value for key, value in json.loads(self.source(platform).stdout).items()}
+
+            def replay(command, **kwargs):
+                if str(replay_path) not in command:
+                    return run_command(command, **kwargs)
+                revisions = [command[command.index(option) + 1] for option in
+                             ("--client-revision", "--android-revision", "--android-tree", "--api-revision", "--models-revision")]
+                client_source(platform, *revisions)
+
+            for key, name in (("android_commit", "Android"), ("api_commit", "chronicle-api"), ("models_commit", "chronicle-models")):
+                pins = {**clean_pins, key: SOURCE_METADATA[key]}
+                with self.subTest(key=key), mock.patch.dict(
+                    GLOBALS, check=mock.Mock(return_value=({}, AAB_DIGEST, pins)),
+                    require_locked_client_libraries=mock.Mock(side_effect=AssertionError("reached Google client")),
+                ), mock.patch.object(subprocess, "run", side_effect=replay), \
+                     self.assertRaisesRegex(ValueError, f"{name} source commit .*differs from platform gitlink"):
+                    GATE["upload"](Path("unused-service-account.json"), Path("same-version.aab"))
 
 
 if __name__ == "__main__":

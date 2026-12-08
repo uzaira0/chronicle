@@ -6,5 +6,11 @@
          on API 29+; the platform sensor needs no Google Play services. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
 
-    <application android:networkSecurityConfig="@xml/open_network_security_config" />
+    <application android:networkSecurityConfig="@xml/open_network_security_config">
+        <meta-data android:name="com.bcm.chronicle.PLATFORM_COMMIT" android:value="${platformCommit}" />
+        <meta-data android:name="com.bcm.chronicle.ANDROID_COMMIT" android:value="${androidCommit}" />
+        <meta-data android:name="com.bcm.chronicle.ANDROID_TREE" android:value="${androidTree}" />
+        <meta-data android:name="com.bcm.chronicle.API_COMMIT" android:value="${apiCommit}" />
+        <meta-data android:name="com.bcm.chronicle.MODELS_COMMIT" android:value="${modelsCommit}" />
+    </application>
 </manifest>

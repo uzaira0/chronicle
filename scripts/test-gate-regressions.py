@@ -27,9 +27,22 @@ class GateRegressions(unittest.TestCase):
         cls.pmd_version = result.stdout
 
     def run_ci(self, fixture, *jobs, root=ROOT, keep_going='0'):
+        if jobs and root == ROOT:
+            # The real dispatcher writes coverage receipts before invoking each producer.
+            with tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                scripts = workspace / 'scripts'
+                scripts.mkdir()
+                coverage_source = scripts / 'diff-coverage.py'
+                coverage_source.write_text('#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --coverage-source ] || exit 2\n'
+                                           'printf "fixture-revision-%s\\n" "$2"\n')
+                coverage_source.chmod(0o755)
+                return self.run_ci(fixture, *jobs, root=workspace, keep_going=keep_going)
         shell = ('source "$GATE_SCRIPT"\nROOT_DIR="$FIXTURE_ROOT"; WEB_DIR="$ROOT_DIR/chronicle-web"\n'
                  'require_jdk21() { :; }; require_cmd() { :; }; ensure_ast_grep() { :; }\n'
                  'job_detekt() { printf "detekt:fixture\\n"; }\n'
+                 + ('[[ "$ROOT_DIR" != "${GATE_SCRIPT%/scripts/local-ci.sh}" ]] ||'
+                    ' { echo "fixture must use a disposable report root" >&2; exit 91; }\n' if jobs else '')
                  + fixture + '\n' + ('local_ci_main "$@"' if jobs else ''))
         return subprocess.run(
             ['bash', '-s', '--', *jobs], input=shell, capture_output=True, text=True,
@@ -42,15 +55,22 @@ class GateRegressions(unittest.TestCase):
     def test_keep_going_preserves_early_job_failure(self):
         fixture = '''gradle() {
   printf 'gradle:%s\n' "$*"
-  [[ "$1" != :chronicle-server:test ]] || return "$FAILED_JOB_STATUS"
+  for task in "$@"; do
+    [[ "$task" != :chronicle-server:test ]] || return "$FAILED_JOB_STATUS"
+  done
 }
 job_web() { echo later-job; }
 '''
         for keep_going in ('0', '1'):
             with self.subTest(keep_going=keep_going):
                 result = self.run_ci(fixture, 'jvm-smoke', 'web', keep_going=keep_going)
-                self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertNotIn('gradle::chronicle-server:jacocoTestReport', result.stdout)
+                self.assertEqual(1 if keep_going == '1' else FAILED_JOB_STATUS,
+                                 result.returncode, result.stdout + result.stderr)
+                calls = [line.removeprefix('gradle:').split() for line in result.stdout.splitlines()
+                         if line.startswith('gradle:')]
+                self.assertEqual(1, len(calls), result.stdout)
+                self.assertIn(':chronicle-server:test', calls[0])
+                self.assertNotIn(':chronicle-server:pitest', calls[0])
                 self.assertEqual(keep_going == '1', 'later-job' in result.stdout)
                 if keep_going == '1':
                     self.assertIn(f'job failed: jvm-smoke status={FAILED_JOB_STATUS}', result.stderr)

@@ -88,6 +88,9 @@ def releaseCandidateId = providers.gradleProperty('chronicleRcId')
 if (!(releaseCandidateId ==~ /[A-Za-z0-9][A-Za-z0-9._-]{0,127}/)) {
     throw new GradleException('CHRONICLE_RC_ID/chronicleRcId must be 1-128 safe identifier characters')
 }
+def playBundleRequested = gradle.startParameter.taskNames.any { taskName ->
+    taskName.tokenize(':').last() in ['bundleOpenRelease', 'bundle']
+}
 
 def normalizedSigningPath = { Object value ->
     value == null ? '' : value.toString().trim().replace('\\', '/').toLowerCase(Locale.ROOT)
@@ -133,8 +136,8 @@ android {
         applicationId "com.bcm.chronicle"
         minSdk = 26
         targetSdk = 36
-        versionCode 95
-        versionName "2026.12.2-internal.open.1"
+        versionCode 99
+        versionName "2026.12.5-internal.open.3"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
@@ -190,7 +193,11 @@ android {
             buildConfigField "String", "DISTRIBUTION_CHANNEL", '"OPEN"'
             buildConfigField "String", "DISTRIBUTION_APPROVED_MODULE_IDS", quoteBuildConfigString(approvedModuleRegistries.OPEN.ids)
             buildConfigField "String", "APPROVED_MODULE_REGISTRY_SHA256", quoteBuildConfigString(approvedModuleRegistries.OPEN.sha256)
-            manifestPlaceholders += [approvedModuleRegistrySha256: approvedModuleRegistries.OPEN.sha256]
+            manifestPlaceholders += [
+                approvedModuleRegistrySha256: approvedModuleRegistries.OPEN.sha256,
+                platformCommit: 'UNSEALED', androidCommit: 'UNSEALED', androidTree: 'UNSEALED',
+                apiCommit: 'UNSEALED', modelsCommit: 'UNSEALED',
+            ]
             buildConfigField "boolean", "HAS_GOOGLE_SERVICES", "true"
             buildConfigField "boolean", "HAS_HEALTH_CONNECT", "false"
             buildConfigField "boolean", "ALLOW_RESTRICTED_RESEARCH_PERMISSIONS", "true"
@@ -353,6 +360,20 @@ android {
 
 androidComponents {
     onVariants(selector().all()) { variant ->
+        if (variant.name == 'openRelease' && playBundleRequested && releaseCandidateId != 'UNSEALED') {
+            def sourceFile = rootProject.file('scripts/play-bundle-source.py')
+            def api = gradle.includedBuild('chronicle-api').projectDir
+            def models = gradle.includedBuild('chronicle-models').projectDir
+            def result = providers.exec {
+                commandLine 'python3', '-B', sourceFile, rootProject.projectDir, api, models
+            }.standardOutput.asText.get()
+            def pins = new groovy.json.JsonSlurper().parseText(result)
+            variant.manifestPlaceholders.put('platformCommit', "sha1:${pins.platform_commit}".toString())
+            variant.manifestPlaceholders.put('androidCommit', "sha1:${pins.android_commit}".toString())
+            variant.manifestPlaceholders.put('androidTree', "sha1:${pins.android_tree}".toString())
+            variant.manifestPlaceholders.put('apiCommit', "sha1:${pins.api_commit}".toString())
+            variant.manifestPlaceholders.put('modelsCommit', "sha1:${pins.models_commit}".toString())
+        }
         variant.hostTests.values().each { hostTest ->
             hostTest.configureTestTask { task ->
                 def manifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST.INSTANCE)
