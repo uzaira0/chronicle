@@ -69,14 +69,14 @@ class CollectionSettingsSyncBackgroundStartTest {
             val store = CollectionLoopStore.of(app)
             val fetched = manifest.collectionSettings.copy(settingsVersion = manifest.collectionSettings.settingsVersion + 1)
             val coordinator = CollectionLoopCoordinator(context)
-            assertTrue(coordinator.anySensorCollects())
+            assertTrue(coordinator.collectorRuntime.anySensorCollects())
             assertEquals(SettingsApplicationOutcome.APPLIED,
                 coordinator.applyFetchedSettings(server, ResearchErasureFence(app).settingsGeneration(), fetched))
             assertEquals(2, starts)
             val state = requireNotNull(store.loadAll()[sensorModule])
             assertEquals(fetched.settingsVersion, state.appliedVersion)
             assertTrue(state.collectsWhenEnrolled)
-            assertTrue(coordinator.anySensorCollects())
+            assertTrue(coordinator.collectorRuntime.anySensorCollects())
         } finally {
             val drained = CompletableFuture<Unit>()
             ResearchPersistenceGate.executeAsync { drained.complete(Unit) }

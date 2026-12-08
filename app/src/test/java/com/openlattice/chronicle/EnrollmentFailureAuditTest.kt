@@ -340,6 +340,31 @@ class EnrollmentFailureAuditTest {
         } finally { controller.pause().stop().destroy(); db.close() }
     }
 
+    @Test fun secondDeviceRefusalShowsTheStudyTeamMessage() {
+        installEmptyStores()
+        val preview = EnrollmentTestStores.enrollmentPreview()
+        val settings = preview.manifest.collectionSettings
+        onPersistenceWorker { reserveEnrollment(context, EnrollmentSubmission(preview = preview,
+            partition = validateEnrollmentModulePartition(
+                settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
+            serverUrl = preview.manifest.serverOrigin, enrollmentAccessCode = accessCode)) }
+        installApi { method ->
+            check(method == "enroll")
+            throw ChronicleCallException("POST", "url", """{"code":"PARTICIPANT_DEVICE_ALREADY_ENROLLED"}""", 409)
+        }
+        val controller = Robolectric.buildActivity(Enrollment::class.java, Intent(context, Enrollment::class.java)).setup()
+        try {
+            val status = controller.get().findViewById<TextView>(R.id.statusMessage)
+            await { status.text.toString() == "This participant ID already has an enrolled device. Contact your study team." }
+            assertEquals(null, db.uploadServerDao().getRecoverablePendingEnrollment())
+            val spanish = android.content.res.Configuration(context.resources.configuration).apply {
+                setLocale(java.util.Locale.forLanguageTag("es"))
+            }
+            assertEquals("Este ID de participante ya tiene un dispositivo registrado. Comuníquese con el equipo del estudio.",
+                context.createConfigurationContext(spanish).getString(R.string.enrollment_participant_device_exists))
+        } finally { controller.pause().stop().destroy(); db.close() }
+    }
+
     @Test fun sameEnrollmentAppearingBeforePreviewReturnsToChronicle() {
         installEmptyStores()
         val preview = EnrollmentTestStores.enrollmentPreview()

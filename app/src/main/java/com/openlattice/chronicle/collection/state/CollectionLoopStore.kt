@@ -56,15 +56,19 @@ class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
     fun haltedByDeclinedRequired(): Boolean = CollectionModuleState.collectionHalted(loadAll().values)
 
     companion object {
+        private const val UNAVAILABLE = "UNAVAILABLE"
+
         fun CollectionModuleStateEntity.toStateOrNull(): CollectionModuleState? {
             val id = AndroidCollectionSource.fromIdOrNull(moduleId) ?: return null
+            val unavailable = decision == UNAVAILABLE
             return CollectionModuleState(
                 moduleId = id,
-                serverEnabled = serverEnabled,
+                serverEnabled = serverEnabled && !unavailable,
                 decision = decision.toParticipantDecision(),
                 decidedAtEpochMillis = decidedAtEpochMillis,
                 requiredApplied = requiredApplied,
                 appliedVersion = appliedVersion,
+                unavailable = unavailable,
             )
         }
 
@@ -72,7 +76,7 @@ class CollectionLoopStore(private val dao: CollectionModuleStateDao) {
             CollectionModuleStateEntity(
                 moduleId = moduleId.id,
                 serverEnabled = serverEnabled,
-                decision = decision.name,
+                decision = if (unavailable) UNAVAILABLE else decision.name,
                 decidedAtEpochMillis = decidedAtEpochMillis,
                 requiredApplied = requiredApplied,
                 appliedVersion = appliedVersion,

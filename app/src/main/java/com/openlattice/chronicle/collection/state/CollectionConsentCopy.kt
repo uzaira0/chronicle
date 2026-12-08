@@ -134,6 +134,32 @@ object CollectionConsentCopy {
 
     fun label(context: Context, moduleId: AndroidCollectionSource): String = template(context, moduleId).label
 
+    internal fun unavailableLabel(context: Context, moduleId: AndroidCollectionSource): String {
+        val label = when (moduleId) {
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION -> R.string.consent_interaction_events_label
+            AndroidCollectionSource.ACTIVITY_RECOGNITION -> R.string.consent_activity_recognition_label
+            AndroidCollectionSource.AUDIO_ACTIVITY -> R.string.consent_audio_activity_label
+            AndroidCollectionSource.AUDIO_CONTENT -> R.string.consent_audio_content_label
+            AndroidCollectionSource.HEALTH_CONNECT -> R.string.consent_health_connect_label
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY -> R.string.consent_notification_activity_label
+            AndroidCollectionSource.SLEEP_SEGMENTS -> R.string.consent_sleep_label
+            AndroidCollectionSource.SENSOR_ACCELEROMETER -> R.string.consent_sensor_accelerometer_label
+            AndroidCollectionSource.SENSOR_GRAVITY -> R.string.consent_sensor_gravity_label
+            AndroidCollectionSource.SENSOR_GYROSCOPE -> R.string.consent_sensor_gyroscope_label
+            AndroidCollectionSource.SENSOR_LIGHT -> R.string.consent_sensor_light_label
+            AndroidCollectionSource.SENSOR_LINEAR_ACCELERATION -> R.string.consent_sensor_linear_acceleration_label
+            AndroidCollectionSource.SENSOR_MAGNETOMETER -> R.string.consent_sensor_magnetometer_label
+            AndroidCollectionSource.SENSOR_PROXIMITY -> R.string.consent_sensor_proximity_label
+            AndroidCollectionSource.SENSOR_ROTATION_VECTOR -> R.string.consent_sensor_rotation_vector_label
+            AndroidCollectionSource.SENSOR_SCREEN_ORIENTATION -> R.string.consent_sensor_screen_orientation_label
+            AndroidCollectionSource.SENSOR_SIGNIFICANT_MOTION -> R.string.consent_sensor_significant_motion_label
+            AndroidCollectionSource.SENSOR_STEP_COUNTER -> R.string.consent_sensor_step_counter_label
+            AndroidCollectionSource.SENSOR_TILT_DETECTOR -> R.string.consent_sensor_tilt_detector_label
+            else -> return label(context, moduleId)
+        }
+        return context.getString(label)
+    }
+
     /** False when [template] would show the id-derived English fallback for [moduleId]. */
     internal fun hasCuratedNames(moduleId: AndroidCollectionSource): Boolean = resourcesFor(moduleId) != null || moduleId in OPERATIONAL_NAMES
 

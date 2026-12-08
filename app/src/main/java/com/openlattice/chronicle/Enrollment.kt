@@ -25,7 +25,7 @@ import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionOrientationActivity
 import com.openlattice.chronicle.collection.state.ConsentPlan
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
-import com.openlattice.chronicle.collection.state.UnsupportedStudyModulesException
+import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.constants.TelemetryEvents
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.getDevice
@@ -286,8 +286,8 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
                     EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED ->
                         render(EnrollmentScreen.Recovery(RecoveryKind.PENDING))
                     EnrollmentRecoveryResult.TERMINAL_FAILURE,
-                    EnrollmentRecoveryResult.CANCELLED,
-                    EnrollmentRecoveryResult.STUDY_CHANGED,
+                    EnrollmentRecoveryResult.CANCELLED, EnrollmentRecoveryResult.STUDY_CHANGED,
+                    EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED,
                     EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
                     EnrollmentRecoveryResult.SERVER_REFUSED -> {
                         wizard.clear()
@@ -305,7 +305,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         when (val link = parseEnrollmentLink(invitation.link.toString(), invitation.accessCode)) {
             is EnrollmentLink.Invalid -> {
                 wizard.pendingInvitation = null
-                endInvitation(link.message)
+                endInvitation(EnrollmentScreen.Editing(link.message))
             }
             is EnrollmentLink.Prefill -> {
                 // Before any request: the preview fetch already needs the invited root.
@@ -370,10 +370,11 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     }
 
     /** Before reservation, cancelling the consent wizard ends the invitation's trust too. */
-    private fun endInvitation(@StringRes message: Int) {
+    private fun endInvitation(state: EnrollmentScreen) {
         val trustGeneration = wizard.invitationTrustGeneration
         wizard.clear()
-        render(EnrollmentScreen.Editing(message))
+        if (state is EnrollmentScreen.Blocked) wizard.submissionState.value = state
+        render(state)
         executor.execute {
             try {
                 if (trustGeneration != null) InvitedServerCa.clear(applicationContext, trustGeneration)
@@ -396,6 +397,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
             is EnrollmentReview.Existing -> showEnrollmentResult(existingEnrollmentMessage(
                 review.owner, invitation.serverUrl, invitation.studyId, invitation.participantId))
             is EnrollmentReview.Failed -> render(EnrollmentScreen.Editing(review.message))
+            is EnrollmentReview.Blocked -> endInvitation(EnrollmentScreen.Blocked(review.notice))
             is EnrollmentReview.Ready -> {
                 wizard.step = WizardStep.Reviewed(invitation, review.preview)
                 render(EnrollmentScreen.Reviewing(loading = false))
@@ -408,13 +410,17 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         wizard.linkRefused = false
         val reviewed = wizard.step as? WizardStep.Reviewed
         if (resultCode != RESULT_OK || reviewed == null) {
-            endInvitation(R.string.enrollment_cancelled_nothing_collected)
+            endInvitation(EnrollmentScreen.Editing(R.string.enrollment_cancelled_nothing_collected))
             return
         }
-        val (plan, unsupportedModules) = resolveConsentPlan(applicationContext, reviewed.preview.manifest.collectionSettings)
+        val manifest = reviewed.preview.manifest
+        enrollmentBlock(applicationContext, reviewed.preview)?.let {
+            endInvitation(EnrollmentScreen.Blocked(it))
+            return
+        }
+        val plan = resolveConsentPlan(applicationContext, manifest.collectionSettings)
         if (plan == null) {
-            endInvitation(if (unsupportedModules) R.string.enrollment_study_modules_unsupported
-                else R.string.enrollment_consent_plan_failed)
+            endInvitation(EnrollmentScreen.Editing(R.string.enrollment_consent_plan_failed))
             return
         }
         if (plan.isEmpty) {
@@ -432,21 +438,26 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     private fun onOrientationResult(resultCode: Int, data: Intent?) {
         wizard.linkRefused = false
         if (resultCode != RESULT_OK || wizard.step !is WizardStep.Reviewed) {
-            endInvitation(R.string.enrollment_cancelled_nothing_collected)
+            endInvitation(EnrollmentScreen.Editing(R.string.enrollment_cancelled_nothing_collected))
             return
         }
         completePendingEnrollment(CollectionOrientationActivity.acceptedFrom(data), CollectionOrientationActivity.declinedFrom(data))
     }
 
     private fun completePendingEnrollment(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>) {
+        val reviewed = wizard.step as? WizardStep.Reviewed
+        reviewed?.preview?.let { enrollmentBlock(applicationContext, it) }?.let {
+            endInvitation(EnrollmentScreen.Blocked(it))
+            return
+        }
         val submission = try {
-            (wizard.step as? WizardStep.Reviewed)?.submission(applicationContext, accepted, declined)
+            reviewed?.submission(applicationContext, accepted, declined)
         } catch (error: IllegalArgumentException) {
-            endInvitation(R.string.enrollment_modules_mismatch)
+            endInvitation(EnrollmentScreen.Editing(R.string.enrollment_modules_mismatch))
             return
         }
         if (submission == null) {
-            endInvitation(R.string.enrollment_state_expired)
+            endInvitation(EnrollmentScreen.Editing(R.string.enrollment_state_expired))
             return
         }
         doEnrollment(submission)
@@ -491,6 +502,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED -> EnrollmentScreen.Recovery(RecoveryKind.PENDING)
         EnrollmentRecoveryResult.TERMINAL_FAILURE,
         EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
+        EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED,
         EnrollmentRecoveryResult.SERVER_REFUSED -> {
             LocalTelemetry.logEvent(TelemetryEvents.ENROLLMENT_FAILURE, null)
             EnrollmentScreen.Failure(recoveryEndMessage(recovery) ?: R.string.enrollment_attempt_rejected)
@@ -509,6 +521,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
 internal fun recoveryEndMessage(recovery: EnrollmentRecoveryResult): Int? = when (recovery) {
     EnrollmentRecoveryResult.CANCELLED -> R.string.enrollment_attempt_cancelled
     EnrollmentRecoveryResult.STUDY_CHANGED -> R.string.enrollment_study_changed
+    EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED -> R.string.enrollment_participant_device_exists
     EnrollmentRecoveryResult.SERVER_INCOMPATIBLE -> R.string.enrollment_server_incompatible
     EnrollmentRecoveryResult.SERVER_REFUSED -> R.string.enrollment_server_rejected
     else -> null
@@ -560,6 +573,7 @@ internal sealed interface EnrollmentReview {
     data class StorageFailed(val error: LocalStoreRecoveryRequiredException) : EnrollmentReview
     data class Existing(val owner: UploadServerEntity) : EnrollmentReview
     data class Failed(val message: Int) : EnrollmentReview
+    data class Blocked(val notice: String) : EnrollmentReview
     data class Ready(val preview: EnrollmentPreviewResponse) : EnrollmentReview
 }
 
@@ -585,13 +599,14 @@ private fun fetchEnrollmentPreview(context: Context, invitation: EnrollmentInvit
     val outcome = requestEnrollmentPreview(invitation)
     val preview = (outcome as? EnrollmentPreviewOutcome.Verified)?.preview
     val fetched = preview?.takeIf { it.matchesInvitation(invitation) }?.manifest?.collectionSettings
-    val consent = fetched?.let { resolveConsentPlan(context, it) }
-    if (preview != null && fetched != null && consent?.plan != null) return@with EnrollmentReview.Ready(preview)
+    if (preview != null && fetched != null) {
+        enrollmentBlock(context, preview)?.let { return@with EnrollmentReview.Blocked(it) }
+        if (resolveConsentPlan(context, fetched) != null) return@with EnrollmentReview.Ready(preview)
+    }
     EnrollmentReview.Failed(when {
-        consent?.unsupportedModules == true -> R.string.enrollment_study_modules_unsupported
         outcome is EnrollmentPreviewOutcome.Failed -> outcome.message
         outcome is EnrollmentPreviewOutcome.Verified && fetched == null -> R.string.enrollment_response_unexpected
-        fetched != null && consent?.plan == null -> R.string.enrollment_consent_plan_failed
+        fetched != null -> R.string.enrollment_consent_plan_failed
         else -> R.string.enrollment_invitation_unverified
     })
 }
@@ -610,15 +625,27 @@ private fun requestEnrollmentPreview(invitation: EnrollmentInvitation): Enrollme
     }
 }
 
-private data class ConsentPlanResolution(val plan: ConsentPlan?, val unsupportedModules: Boolean)
+private fun enrollmentBlock(context: Context, preview: EnrollmentPreviewResponse): String? {
+    val manifest = preview.manifest
+    val unavailable = CollectionLoopCoordinator(context).availability.requiredUnavailableSources(manifest.collectionSettings)
+    if (unavailable.isEmpty()) return null
+    return buildString {
+        appendLine(context.getString(R.string.required_sources_unavailable))
+        unavailable.forEach { appendLine(CollectionConsentCopy.unavailableLabel(context, it)) }
+        appendLine()
+        append(context.getString(R.string.required_sources_enrollment_blocked))
+        manifest.participantPolicy.researchContact.takeIf(String::isNotBlank)?.let {
+            appendLine()
+            append(context.getString(R.string.disclosure_research_contact, it))
+        }
+    }
+}
 
-/** Builds the consent plan; a study enabling modules this build does not ship is reported separately. */
-private fun resolveConsentPlan(context: Context, fetched: AndroidCollectionSettings): ConsentPlanResolution = enrollmentAttempt {
-    ConsentPlanResolution(CollectionLoopCoordinator(context).consentPlanFor(fetched), false)
+private fun resolveConsentPlan(context: Context, fetched: AndroidCollectionSettings): ConsentPlan? = enrollmentAttempt {
+    CollectionLoopCoordinator(context).consentPlanFor(fetched)
 }.getOrElse { error ->
-    val unsupported = error is UnsupportedStudyModulesException
     Log.w(Enrollment::class.java.simpleName, "Failed to resolve consent plan (${error.javaClass.simpleName})")
-    ConsentPlanResolution(null, unsupported)
+    null
 }
 
 private fun existingEnrollmentMessage(existing: UploadServerEntity, serverUrl: String?, studyId: UUID?, participantId: String?): Int {

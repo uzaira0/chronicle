@@ -8,17 +8,14 @@ import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 import com.openlattice.chronicle.collection.settings.androidSettings
 import com.openlattice.chronicle.collection.settings.sourceSetting
 import com.openlattice.chronicle.collection.state.enrollmentModulePartition
-import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
  * Which sources this artifact collects comes from the generated flavour registry (approved-module-registry.json, made
- * from the ontology's `flavours`), and what it may report unavailable from the ontology's `deviceDependent`. Runs under
- * every flavour's unit test task.
+ * from the ontology's `flavours`). Runs under every flavour's unit test task.
  */
 class FlavourSourceContractTest {
     private val channel = DistributionChannel.current()
@@ -34,7 +31,6 @@ class FlavourSourceContractTest {
         assertEquals(BuildConfig.FLAVOR, channel.flavour.name)
     }
 
-    /** Reserved sources are refused for every flavour by requireSupportedCollectionPolicies, apart from this registry. */
     @Test
     fun thisBuildCollectsExactlyTheActiveSourcesTheOntologyListsForItsFlavour() {
         AndroidCollectionSource.activeSources.forEach { source ->
@@ -44,13 +40,6 @@ class FlavourSourceContractTest {
                 DistributionModulePolicy.supports(channel, source),
             )
         }
-    }
-
-    /** The enrollment partition finds unavailable sources by sensor availability, which covers every device-dependent one. */
-    @Test
-    fun everyDeviceDependentSourceIsASensorSource() {
-        val deviceDependent = AndroidCollectionSource.entries.filterTo(linkedSetOf()) { it.active && it.deviceDependent }
-        assertTrue("device-dependent sources $deviceDependent", SENSOR_SOURCES.containsAll(deviceDependent))
     }
 
     @Test
@@ -67,13 +56,14 @@ class FlavourSourceContractTest {
     }
 
     @Test
-    fun aSourceThisBuildCollectsOnEveryPhoneIsNeverUnavailable() {
+    fun theEnrollmentProbeKeepsACollectableSourceAvailable() {
         val usage = AndroidCollectionSource.USAGE_EVENTS
         assumeTrue(DistributionModulePolicy.supports(channel, usage) && !usage.deviceDependent)
         val fetched = onlyEnabled(usage)
 
-        assertThrows(IllegalArgumentException::class.java) {
-            validateEnrollmentModulePartition(fetched, accepted = emptySet(), declined = emptySet(), unavailable = setOf(usage))
-        }
+        val partition = enrollmentModulePartition(fetched, availableSensorModules = emptySet(),
+            accepted = emptySet(), declined = setOf(usage))
+        assertEquals(setOf(usage), partition.declined)
+        assertTrue(partition.unavailable.isEmpty())
     }
 }

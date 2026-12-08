@@ -3,6 +3,15 @@
     <string name="dashboard_action_failed">Chronicle no pudo completar esa acción. Inténtelo nuevamente. Si el problema continúa, contacte al equipo del estudio.</string>
     <string name="recovery_reason_state_corrupt">No se pudo leer el estado guardado de la aplicación.</string>
     <string name="dashboard_loading">Cargando…</string>
+    <string name="dashboard_reading_local_data">Leyendo los datos locales…</string>
+    <string name="dashboard_study_unavailable">No se pudieron leer los datos del estudio en este momento.</string>
+    <string name="dashboard_uploads_unavailable">No se pudo leer la cola de envíos en este momento.</string>
+    <string name="dashboard_upload_summary_unavailable">No se pudo leer el resumen de envíos en este momento.</string>
+    <string name="dashboard_upload_history_unavailable">No se pudo leer el historial de envíos en este momento.</string>
+    <string name="dashboard_held_uploads_unavailable">No se pudo consultar qué envíos están en espera en este momento.</string>
+    <string name="dashboard_server_unavailable">No se pudo consultar el estado del servidor en este momento.</string>
+    <string name="dashboard_sensors_unavailable">No se pudo leer la configuración de los sensores en este momento.</string>
+    <string name="dashboard_settings_unavailable">No se pudo leer la configuración del dispositivo en este momento.</string>
     <string name="disclosure_withdrawal_policy">Al retirarse, la recopilación se detiene de inmediato. El equipo del estudio conserva o elimina los datos ya recopilados según la política de retiro de este estudio.</string>
     <string name="disclosure_withdrawal_keeps">Al retirarse, la recopilación se detiene; este estudio conserva los datos recopilados antes del retiro.</string>
     <string name="app_name">Chronicle</string>
@@ -33,12 +42,13 @@
     <string name="enrollment_already_enrolled">Este dispositivo ya está registrado en este estudio. Vuelva a Chronicle.</string>
     <string name="enrollment_invitation_unverified">No fue posible verificar esta invitación al estudio. Solicite un nuevo enlace al equipo del estudio e inténtelo nuevamente.</string>
     <string name="enrollment_cancelled_nothing_collected">Registro cancelado. No se recopiló ningún dato y su dispositivo no está registrado en el estudio.</string>
-    <string name="enrollment_study_modules_unsupported">Este estudio recopila datos que esta versión de Chronicle no admite. Pida al equipo del estudio que revise la configuración de recopilación de datos del estudio.</string>
     <string name="enrollment_consent_plan_failed">No fue posible preparar las opciones de datos del estudio. Inténtelo nuevamente.</string>
     <string name="enrollment_state_expired">El estado del registro expiró. Abra nuevamente la invitación.</string>
     <string name="enrollment_modules_mismatch">Las opciones de datos del estudio ya no coinciden con este dispositivo. Vuelva a abrir la invitación y revíselas nuevamente.</string>
     <string name="enrollment_conflict_pending">Este dispositivo ya tiene un registro o un intento pendiente. Finalícelo o cancélelo antes de utilizar otra invitación.</string>
     <string name="enrollment_study_changed">El estudio cambió mientras se registraba. Abra nuevamente el enlace de registro para revisarlo.</string>
+    <!-- needs-review -->
+    <string name="enrollment_participant_device_exists">Este ID de participante ya tiene un dispositivo registrado. Comuníquese con el equipo del estudio.</string>
     <string name="enrollment_attempt_rejected">Este intento de registro fue rechazado o expiró. Solicite una nueva invitación al equipo del estudio.</string>
     <string name="manual_usage_settings_permission">Si decide continuar, abra la configuración de Acceso de uso y habilite Chronicle. Puede volver sin habilitarlo; los datos de investigación afectados permanecerán desactivados.</string>
     <string name="notification_permissions_required">Su estudio requiere que las notificaciones estén habilitadas para completar el registro.</string>
@@ -192,6 +202,8 @@
     <string name="notif_required_title">Ahora se requiere un tipo de dato</string>
     <string name="notif_required_text">Este estudio ahora requiere un tipo de dato. Abra la aplicación y vaya a Datos compartidos para aceptarlo; hasta que lo haga, no se recopilará, y rechazarlo pondrá en pausa toda la recopilación de datos.</string>
     <string name="notif_action_needed">Acción necesaria</string>
+    <!-- needs-review -->
+    <string name="notif_battery_restricted">En Batería, seleccione «Sin restricciones».</string>
     <string name="notif_option_added">Se agregó una opción de recopilación de datos. Abra la aplicación para revisarla en Datos compartidos.</string>
     <string name="notif_changed_both">Algunos tipos de datos cambiaron: uno ahora es obligatorio (ya no puede desactivarse) y otro ahora es opcional. Ambos continúan recopilándose; revise estos tipos de datos en Datos compartidos.</string>
     <string name="notif_changed_required">Un tipo de dato que recopila el estudio ahora es obligatorio y ya no puede desactivarse desde la aplicación. Continúa recopilándose; consulte Datos compartidos.</string>
@@ -256,11 +268,11 @@
     <string name="ds_status_declined_paused">Rechazado — toda la recopilación está en pausa (acepte arriba para reanudarla).</string>
     <string name="ds_status_required_accept">Obligatorio — acepte arriba para comenzar a compartir.</string>
     <string name="ds_status_on">Activado — recopilando</string>
+    <string name="ds_status_allowed">Permitido</string>
     <string name="ds_status_paused_required">En pausa: se rechazó una opción de datos obligatoria. Abra Datos compartidos y acéptela para reanudar la recopilación.</string>
     <string name="ds_status_paused_storage">En pausa: queda poco espacio de almacenamiento en el dispositivo</string>
     <string name="ds_status_off_declined">Desactivado — usted lo desactivó</string>
     <string name="ds_status_off">Desactivado — actívelo para permitirlo</string>
-    <string name="ds_no_sensor_collection">No se ha configurado la recopilación mediante sensores compatibles en este dispositivo.</string>
     <string name="ds_hc_reads_only">Este estudio solo leerá los siguientes tipos de registros autorizados de Health Connect:</string>
     <string name="ds_hc_will_not_read">No leerá:</string>
     <string name="disclosure_responsible_institution">Institución responsable: %1$s</string>
@@ -281,6 +293,7 @@
     <string name="ds_status_off_share">Desactivado — actívelo para compartir</string>
     <string name="ds_sensor_toggle_cd">Activar o desactivar la recopilación del sensor %1$s</string>
     <string name="ds_sensor_study_setting">Configuración del estudio: %1$s Hz · %2$s s activo / %3$s s inactivo</string>
+    <string name="ds_sensor_recorded_on_change">Se registra cuando cambia</string>
     <string name="settings_control_needs_enrollment">Este control no está disponible sin un registro activo del dispositivo en un estudio.</string>
     <string name="settings_control_storage_paused">Queda poco espacio de almacenamiento en el dispositivo. Libere espacio y vuelva a intentarlo.</string>
     <string name="settings_identification_unavailable">La identificación de usuario no está disponible con la configuración actual de datos compartidos de este estudio. Revise Datos compartidos.</string>
@@ -288,7 +301,7 @@
     <string name="user_identification_unavailable">La identificación de usuario está desactivada o no está disponible para este estudio. Revise Datos compartidos.</string>
     <string name="settings_identification_off_save_failed">La identificación se desactivó, pero no se pudo guardar la actualización final del usuario del dispositivo.</string>
     <string name="settings_notification_access_needs_module">El acceso a notificaciones solo está disponible mientras el módulo correspondiente del estudio esté aceptado y activo.</string>
-    <string name="settings_server_row">%1$s - %2$s\n%3$s\nEnvíos: %4$s</string>
+    <string name="settings_server_row">%1$s - %2$s\n%3$s</string>
     <string name="settings_pause_uploads">Pausar envíos</string>
     <string name="settings_enable_uploads">Habilitar envíos</string>
     <string name="summary_no_enrollment">Este dispositivo no está registrado en ningún estudio activo.</string>
@@ -401,8 +414,8 @@
     <string name="cap_gms_fire_os">%1$s requiere los Servicios de Google Play y no está disponible en Fire OS</string>
     <string name="cap_gms_required">%1$s requiere los Servicios de Google Play</string>
     <string name="cap_usage_access">El Acceso de uso debe estar habilitado en Configuración</string>
-    <string name="cap_identify_off">Desactivado — active Identificar usuario del dispositivo en Configuración</string>
-    <string name="cap_identify_paused">En pausa — las notificaciones están desactivadas. Abra Identificar usuario del dispositivo en Configuración para permitirlas</string>
+    <string name="cap_identify_off">En espera de que active Identificar usuario del dispositivo en Configuración</string>
+    <string name="cap_identify_paused">En espera de las notificaciones. Abra Identificar usuario del dispositivo en Configuración para permitirlas</string>
     <string name="cap_device_permission">Se requiere permiso del dispositivo</string>
     <string name="cap_notification_access">Debe habilitar el acceso a notificaciones en Configuración</string>
     <string name="cap_accessibility">Debe habilitar el acceso de accesibilidad de Chronicle</string>
@@ -414,6 +427,7 @@
     <string name="disclosure_function_questionnaire">Recordatorios de encuestas: Chronicle puede programar recordatorios del estudio y abrir su encuesta pública mediante HTTPS. Las respuestas a la encuesta se gestionan en la página del estudio.</string>
     <string name="collection_status_waiting">Esperando la configuración de recopilación del estudio</string>
     <string name="collection_status_counts">Activos %1$d, pendientes de revisión %2$d, deshabilitados %3$d</string>
+    <string name="collection_build_unavailable_count">No disponibles en este dispositivo: %1$d</string>
     <string name="collection_status_unavailable">Estado de recopilación no disponible</string>
     <string name="server_health_all_disabled">Todos los servidores de envío están deshabilitados</string>
     <string name="server_health_status">Servidor del estudio %1$s</string>
@@ -429,7 +443,7 @@
     <string name="upload_stats_daily_research">%1$s: correctos %2$d de uso, %3$d de sensores, %4$d de batería; fallos %5$d/%6$d/%7$d</string>
     <string name="upload_stats_daily">%1$s: correctos %2$d de uso, %3$d de batería; fallos %4$d/%5$d</string>
     <string name="ds_module_toggle_cd">Control de recopilación de datos de %1$s</string>
-    <string name="upload_diagnostics_unavailable">Los diagnósticos de envío no están disponibles. Se volverá a intentar cuando se recupere el almacenamiento.</string>
+    <string name="upload_diagnostics_unavailable">No se pudo leer el diagnóstico de envíos en este momento.</string>
     <string name="work_scheduling_unavailable">No fue posible programar los envíos. Reinicie Chronicle después de que se recupere el almacenamiento.</string>
     <string name="overview_participant_withdrawal_pending">Participante
 %1$s
@@ -459,4 +473,26 @@ Su solicitud de retiro está pendiente. La recopilación de datos se detuvo.</st
     <string name="settings_survey_notifications">Configuración de notificaciones de encuestas</string>
     <string name="survey_notifications_granted">Las notificaciones de encuestas están permitidas.</string>
     <string name="survey_notifications_denied">Las notificaciones de encuestas están bloqueadas. Abra la configuración de notificaciones para permitir los recordatorios del estudio.</string>
+    <string name="consent_activity_recognition_label">Actividad física</string>
+    <string name="consent_audio_activity_label">Estado del audio</string>
+    <string name="consent_audio_content_label">Metadatos de audio</string>
+    <string name="consent_health_connect_label">Health Connect</string>
+    <string name="consent_interaction_events_label">Eventos de interacción</string>
+    <string name="consent_notification_activity_label">Actividad de notificaciones</string>
+    <string name="consent_sensor_accelerometer_label">Acelerómetro</string>
+    <string name="consent_sensor_gravity_label">Sensor de gravedad</string>
+    <string name="consent_sensor_gyroscope_label">Giroscopio</string>
+    <string name="consent_sensor_light_label">Sensor de luz</string>
+    <string name="consent_sensor_linear_acceleration_label">Aceleración lineal</string>
+    <string name="consent_sensor_magnetometer_label">Magnetómetro</string>
+    <string name="consent_sensor_proximity_label">Sensor de proximidad</string>
+    <string name="consent_sensor_rotation_vector_label">Vector de rotación</string>
+    <string name="consent_sensor_screen_orientation_label">Orientación de pantalla</string>
+    <string name="consent_sensor_significant_motion_label">Movimiento significativo</string>
+    <string name="consent_sensor_step_counter_label">Contador de pasos</string>
+    <string name="consent_sensor_tilt_detector_label">Detector de inclinación</string>
+    <string name="consent_sleep_label">Sueño</string>
+    <string name="ds_status_device_unavailable">No disponible en este dispositivo</string>
+    <string name="required_sources_unavailable">Estas fuentes obligatorias no están disponibles en este dispositivo</string>
+    <string name="required_sources_enrollment_blocked">Confirme con el equipo de investigación que por ahora no puede inscribirse.</string>
 </resources>

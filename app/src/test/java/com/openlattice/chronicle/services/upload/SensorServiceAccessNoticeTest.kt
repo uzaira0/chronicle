@@ -68,7 +68,7 @@ class SensorServiceAccessNoticeTest {
             AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = true)))
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
         ResearchPersistenceGate.initialize(app)
-        assertTrue("fixture collects the accepted accelerometer", CollectionLoopCoordinator(app).anySensorCollects())
+        assertTrue("fixture collects the accepted accelerometer", CollectionLoopCoordinator(app).collectorRuntime.anySensorCollects())
         clearAccessLossEpisodes(app)
     }
 

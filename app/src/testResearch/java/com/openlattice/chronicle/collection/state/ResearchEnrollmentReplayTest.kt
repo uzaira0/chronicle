@@ -235,7 +235,7 @@ class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
         assertEquals(1, sensorDiagnostics().size)
 
         notificationManager.cancelAll()
-        onPersistenceWorker { CollectionLoopCoordinator(observedContext).updateSensorService() }
+        onPersistenceWorker { CollectionLoopCoordinator(observedContext).collectorRuntime.updateSensorService() }
         stopOnPersistenceWorker {}
         assertTrue("a repeated refusal must not notify again", notifications.allNotifications.isEmpty())
         assertEquals(1, sensorDiagnostics().size)

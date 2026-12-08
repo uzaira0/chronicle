@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.studyApi
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
 import com.openlattice.chronicle.serialization.ChronicleCallException
@@ -23,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -142,6 +144,31 @@ class EnrollmentPendingInvitationTest {
         screen.newIntent(link(second, secondCode))
         settle()
         assertPrefilled(screen.get(), second, secondCode)
+    }
+
+    @Test fun aRequiredSourceThisBuildCannotCollectBlocksEnrollmentAndNamesTheStudyContact() {
+        assumeTrue(BuildConfig.DISTRIBUTION_CHANNEL == "OPEN")
+        val source = AndroidCollectionSource.ACCESSIBILITY_INTERACTION
+        val base = EnrollmentTestStores.enrollmentPreview(setOf(source, AndroidCollectionSource.UPLOAD_DIAGNOSTICS))
+        val settings = base.manifest.collectionSettings
+        val preview = base.copy(manifest = base.manifest.copy(collectionSettings = settings.copy(
+            sources = settings.sources + (source to settings.sources.getValue(source).copy(required = true)),
+        )))
+        EnrollmentTestStores.api = studyApi { method, _ ->
+            assertEquals("getEnrollmentPreview", method)
+            preview
+        }
+        val activity = launch(link(first, firstCode)).get()
+        settle()
+        activity.findViewById<View>(R.id.button).performClick()
+        settle()
+        val notice = status(activity)
+        assertTrue(notice.contains("Interaction Events"))
+        assertTrue(notice.contains("not available on this device"))
+        assertTrue(notice.contains("cannot enroll at this time"))
+        assertTrue(notice.contains(preview.manifest.participantPolicy.researchContact))
+        assertEquals(null, shadowOf(activity).peekNextStartedActivityForResult())
+        assertTrue(db.uploadServerDao().getAll().isEmpty())
     }
 
     @Test fun aRecoveryRetryAfterANewerLinkHandlesTheNewerLink() {

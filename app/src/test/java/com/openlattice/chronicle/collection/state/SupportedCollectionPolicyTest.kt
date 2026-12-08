@@ -10,7 +10,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 import com.openlattice.chronicle.collection.settings.effectiveSources
 import com.openlattice.chronicle.collection.settings.androidSettings
 
@@ -48,7 +47,7 @@ class SupportedCollectionPolicyTest {
     }
 
     @Test
-    fun unsupportedEnabledModuleIsReportedAsAStudySetupProblem() {
+    fun buildAvailabilityDoesNotInvalidateARevision() {
         val unsupported = AndroidCollectionSource.entries.firstOrNull {
             it.active && !DistributionModulePolicy.supports(
                 DistributionChannel.current(), it,
@@ -60,7 +59,7 @@ class SupportedCollectionPolicyTest {
                 minimalPlaySetting(enabled = mapOf(unsupported!! to AndroidSourceSetting(enabled = true))),
             )
         }
-        assertTrue(result.exceptionOrNull() is UnsupportedStudyModulesException)
+        result.getOrThrow()
     }
 
     @Test
@@ -79,7 +78,7 @@ class SupportedCollectionPolicyTest {
     }
 
     @Test
-    fun amazonReleaseRejectsEveryModuleOutsideUsageBasicTelemetryAndUnlockIdentification() {
+    fun amazonReleaseReportsEnabledSourcesOutsideItsRegistryUnavailable() {
         assumeTrue(DistributionChannel.current() == DistributionChannel.AMAZON)
         val supported = setOf(
             AndroidCollectionSource.USAGE_EVENTS,
@@ -89,23 +88,13 @@ class SupportedCollectionPolicyTest {
             AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
             AndroidCollectionSource.BATTERY,
             AndroidCollectionSource.CONNECTIVITY,
-            AndroidCollectionSource.APP_NETWORK_USAGE,
             AndroidCollectionSource.DEVICE_SETTINGS,
         )
-        val forbidden = AndroidCollectionSource.entries.filter { it.active && it !in supported }
-
-        forbidden.forEach { moduleId ->
-            val result = runCatching {
-                requireSupportedCollectionPolicies(
-                    minimalPlaySetting(
-                        enabled = mapOf(moduleId to AndroidSourceSetting(enabled = true)),
-                    ),
-                )
-            }
-            assertTrue(
-                "Play accepted unsupported module ${moduleId.id}",
-                result.exceptionOrNull() is IllegalArgumentException,
-            )
+        assertEquals(supported, AndroidCollectionSource.activeSources.filter(DistributionModulePolicy::supports).toSet())
+        (AndroidCollectionSource.activeSources - supported).forEach { source ->
+            val settings = minimalPlaySetting(mapOf(source to AndroidSourceSetting(enabled = true)))
+            requireSupportedCollectionPolicies(settings)
+            assertEquals(mapOf(source to false), unavailableCollectionSources(settings, DistributionModulePolicy::supports))
         }
     }
 
@@ -141,15 +130,4 @@ class SupportedCollectionPolicyTest {
         assertEquals("android_battery uses unsupported collection-cadence jitter", result.exceptionOrNull()?.message)
     }
 
-    /** A recovered pending enrollment lists usage as "not on this device": only device-dependent sources can be. */
-    @Test
-    fun onlyDeviceDependentSourcesCanBeUnavailableInAnEnrollment() {
-        val settings = minimalPlaySetting(enabled = mapOf(AndroidCollectionSource.USAGE_EVENTS to AndroidSourceSetting(enabled = true)))
-        val result = runCatching {
-            validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources() - AndroidCollectionSource.USAGE_EVENTS,
-                emptySet(), setOf(AndroidCollectionSource.USAGE_EVENTS))
-        }
-        assertEquals("Only a device-dependent source may be unavailable on the ${DistributionChannel.current().flavour.name} build",
-            result.exceptionOrNull()?.message)
-    }
 }

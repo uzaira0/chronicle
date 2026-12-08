@@ -136,16 +136,25 @@ public object CollectionStateMachine {
      * INACTIVE (fresh install / first enrollment).
      *
      * @param settingVersion the `settingsVersion` of the Android collection settings being applied.
+     * @param unavailable the requested sources this device cannot collect, keyed to their required flags.
      */
     @JvmStatic
     public fun reconcile(
         previous: Map<AndroidCollectionSource, CollectionModuleState>,
         resolved: Map<AndroidCollectionSource, ResolvedModuleSetting>,
         settingVersion: Int,
-    ): List<ModuleTransition> = resolved
-        .filterKeys { it in ACK_GATED_MODULES }
-        .map { (moduleId, resolvedSetting) ->
+        unavailable: Map<AndroidCollectionSource, Boolean> = emptyMap(),
+    ): List<ModuleTransition> = (resolved.keys.filter { it in ACK_GATED_MODULES } + unavailable.keys +
+        previous.values.filter { it.unavailable }.map { it.moduleId }).distinct()
+        .map { moduleId ->
             val prior = previous[moduleId] ?: CollectionModuleState.initial(moduleId)
+            val resolvedSetting = resolved[moduleId]
+            if (moduleId in unavailable || resolvedSetting == null) {
+                val disabled = disableTransition(moduleId, prior, settingVersion)
+                return@map disabled.copy(newState = disabled.newState.copy(
+                    unavailable = moduleId in unavailable, requiredApplied = unavailable[moduleId] == true,
+                ))
+            }
             val declineStands = prior.decision == ParticipantDecision.DECLINED &&
                 requiredDeclineStands(prior.serverEnabled, resolvedSetting.setting)
             // C3: a decision survives every edit of an enabled module; only a disable then re-enable (the server's
@@ -272,71 +281,70 @@ public object CollectionStateMachine {
         }
         return DecisionResult(newStates, activated, deactivated)
     }
-
-    // ----- pure state transforms -----
-
-    /** Settle to INACTIVE: cleared decision, required reset (a disabled module is not required). */
-    private fun CollectionModuleState.toInactive(version: Int): CollectionModuleState =
-        copy(
-            serverEnabled = false,
-            decision = ParticipantDecision.UNDECIDED,
-            decidedAtEpochMillis = null,
-            requiredApplied = false,
-            appliedVersion = version,
-        )
-
-    /** Server-enabled but undecided (a fresh decision is required). */
-    private fun CollectionModuleState.toAwaiting(
-        version: Int,
-        required: Boolean
-    ): CollectionModuleState =
-        copy(
-            serverEnabled = true,
-            decision = ParticipantDecision.UNDECIDED,
-            decidedAtEpochMillis = null,
-            requiredApplied = required,
-            appliedVersion = version,
-        )
-
-    /** Server-enabled and accepted; preserves the original decision timestamp. */
-    private fun CollectionModuleState.toAccepted(
-        version: Int,
-        required: Boolean
-    ): CollectionModuleState =
-        copy(
-            serverEnabled = true,
-            decision = ParticipantDecision.ACCEPTED,
-            requiredApplied = required,
-            appliedVersion = version,
-        )
-
-    /** Server-enabled and declined (optional only); preserves the decision timestamp. */
-    private fun CollectionModuleState.toDeclined(version: Int): CollectionModuleState =
-        copy(
-            serverEnabled = true,
-            decision = ParticipantDecision.DECLINED,
-            requiredApplied = false,
-            appliedVersion = version,
-        )
-
-    /**
-     * Server-enabled, REQUIRED, and declined (the global-halt state); preserves the decision
-     * timestamp. Distinct from [toDeclined] in keeping `requiredApplied = true`, so reconcile
-     * does not silently lift the halt on the next settings poll.
-     */
-    private fun CollectionModuleState.toRequiredDeclined(
-        version: Int
-    ): CollectionModuleState =
-        copy(
-            serverEnabled = true,
-            decision = ParticipantDecision.DECLINED,
-            requiredApplied = true,
-            appliedVersion = version,
-        )
-
-    private fun transition(
-        moduleId: AndroidCollectionSource,
-        type: ModuleTransitionType,
-        newState: CollectionModuleState,
-    ): ModuleTransition = ModuleTransition(moduleId, type, newState)
 }
+
+/** Settle to INACTIVE: cleared decision, required reset (a disabled module is not required). */
+private fun CollectionModuleState.toInactive(version: Int): CollectionModuleState =
+    copy(
+        serverEnabled = false,
+        decision = ParticipantDecision.UNDECIDED,
+        decidedAtEpochMillis = null,
+        requiredApplied = false,
+        appliedVersion = version,
+        unavailable = false,
+    )
+
+/** Server-enabled but undecided (a fresh decision is required). */
+private fun CollectionModuleState.toAwaiting(
+    version: Int,
+    required: Boolean
+): CollectionModuleState =
+    copy(
+        serverEnabled = true,
+        decision = ParticipantDecision.UNDECIDED,
+        decidedAtEpochMillis = null,
+        requiredApplied = required,
+        appliedVersion = version,
+    )
+
+/** Server-enabled and accepted; preserves the original decision timestamp. */
+private fun CollectionModuleState.toAccepted(
+    version: Int,
+    required: Boolean
+): CollectionModuleState =
+    copy(
+        serverEnabled = true,
+        decision = ParticipantDecision.ACCEPTED,
+        requiredApplied = required,
+        appliedVersion = version,
+    )
+
+/** Server-enabled and declined (optional only); preserves the decision timestamp. */
+private fun CollectionModuleState.toDeclined(version: Int): CollectionModuleState =
+    copy(
+        serverEnabled = true,
+        decision = ParticipantDecision.DECLINED,
+        requiredApplied = false,
+        appliedVersion = version,
+    )
+
+/**
+ * Server-enabled, REQUIRED, and declined (the global-halt state); preserves the decision
+ * timestamp. Distinct from [toDeclined] in keeping `requiredApplied = true`, so reconcile
+ * does not silently lift the halt on the next settings poll.
+ */
+private fun CollectionModuleState.toRequiredDeclined(
+    version: Int
+): CollectionModuleState =
+    copy(
+        serverEnabled = true,
+        decision = ParticipantDecision.DECLINED,
+        requiredApplied = true,
+        appliedVersion = version,
+    )
+
+private fun transition(
+    moduleId: AndroidCollectionSource,
+    type: ModuleTransitionType,
+    newState: CollectionModuleState,
+): ModuleTransition = ModuleTransition(moduleId, type, newState)

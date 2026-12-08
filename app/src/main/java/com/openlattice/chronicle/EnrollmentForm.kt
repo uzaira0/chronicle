@@ -19,6 +19,7 @@ internal sealed interface EnrollmentScreen {
     data class Recovery(val kind: RecoveryKind, @param:StringRes override val message: Int = kind.message) : EnrollmentScreen
     data class Result(@param:StringRes override val message: Int) : EnrollmentScreen
     data class Failure(@param:StringRes override val message: Int) : EnrollmentScreen
+    data class Blocked(val notice: String, @param:StringRes override val message: Int? = null) : EnrollmentScreen
 }
 
 internal enum class RecoveryKind(@param:StringRes val message: Int) {
@@ -39,7 +40,7 @@ internal val EnrollmentScreen.isBusy: Boolean
         is EnrollmentScreen.Reviewing -> loading
         is EnrollmentScreen.Submitting -> true
         is EnrollmentScreen.Recovery -> kind == RecoveryKind.CANCELLING
-        is EnrollmentScreen.Editing, is EnrollmentScreen.Result, is EnrollmentScreen.Failure -> false
+        is EnrollmentScreen.Editing, is EnrollmentScreen.Result, is EnrollmentScreen.Failure, is EnrollmentScreen.Blocked -> false
     }
 
 internal fun EnrollmentScreen.withMessage(@StringRes message: Int): EnrollmentScreen = when (this) {
@@ -49,6 +50,7 @@ internal fun EnrollmentScreen.withMessage(@StringRes message: Int): EnrollmentSc
     is EnrollmentScreen.Recovery -> copy(message = message)
     is EnrollmentScreen.Result -> copy(message = message)
     is EnrollmentScreen.Failure -> copy(message = message)
+    is EnrollmentScreen.Blocked -> copy(message = message)
 }
 
 internal class EnrollmentForm(
@@ -82,18 +84,22 @@ internal class EnrollmentForm(
 
     fun render(state: EnrollmentScreen) {
         val result = state is EnrollmentScreen.Result
+        val blocked = state is EnrollmentScreen.Blocked
         val recovery = state as? EnrollmentScreen.Recovery
         listOf(studyIdTextLayout, participantIdTextLayout, studyIdTextView, participantIdTextView).forEach {
-            it.visibility = if (result) View.GONE else View.VISIBLE
+            it.visibility = if (result || blocked) View.GONE else View.VISIBLE
         }
+        activity.findViewById<View>(R.id.serverUrlTextLayout).visibility = if (blocked) View.GONE else View.VISIBLE
+        activity.findViewById<View>(R.id.serverUrlTextView).visibility = if (blocked) View.GONE else View.VISIBLE
         renderButtons(state, result, recovery)
         progressBar.visibility = when {
-            result -> View.GONE
+            result || blocked -> View.GONE
             state.isBusy -> View.VISIBLE
             else -> View.INVISIBLE
         }
-        state.message?.let { statusMessageText.setText(it) }
-        statusMessageText.visibility = if (state.message == null) View.INVISIBLE else View.VISIBLE
+        val message = (state as? EnrollmentScreen.Blocked)?.notice ?: state.message?.let(activity::getString)
+        statusMessageText.text = message.orEmpty()
+        statusMessageText.visibility = if (message == null) View.INVISIBLE else View.VISIBLE
         if (state.isBusy && recovery == null) closeKeyBoard()
     }
 
@@ -101,7 +107,7 @@ internal class EnrollmentForm(
         val canCancel = recovery?.kind?.canCancel == true
         val canRetry = recovery?.kind?.canRetry == true
         submitBtn.visibility = when {
-            result -> View.GONE
+            result || state is EnrollmentScreen.Blocked -> View.GONE
             canRetry -> View.VISIBLE
             recovery != null || state is EnrollmentScreen.Submitting -> View.INVISIBLE
             else -> View.VISIBLE

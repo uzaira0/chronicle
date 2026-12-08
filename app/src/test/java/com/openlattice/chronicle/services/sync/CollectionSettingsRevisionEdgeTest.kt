@@ -5,11 +5,14 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import com.openlattice.chronicle.EnrollmentTestStores
+import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
+import com.openlattice.chronicle.base.OK
+import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.CollectionCadence
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -38,6 +41,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -109,6 +113,42 @@ class CollectionSettingsRevisionEdgeTest {
         assertEquals(emptyList<String>(), calls.toList())
     }
 
+    @Test fun openAppliesSupportedSettingsAndAcknowledgesAllUnavailableSourcesAfterEnrollment() {
+        assumeTrue(BuildConfig.DISTRIBUTION_CHANNEL == "OPEN")
+        val unavailable = setOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, AndroidCollectionSource.HEALTH_CONNECT)
+        val base = nextRevision { _, setting -> setting }
+        val revision = base.copy(sources = base.sources + mapOf(
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION to AndroidSourceSetting(enabled = true, required = true),
+            AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(enabled = true),
+        ))
+        val reports = mutableListOf<AndroidCollectionAcknowledgment>()
+        EnrollmentTestStores.installApi(studyApi { method, args ->
+            when (method) {
+                "getAndroidCollectionSettings" -> revision
+                "reportCollectionAck" -> {
+                    reports += args!!.last() as AndroidCollectionAcknowledgment
+                    OK()
+                }
+                else -> error("Unexpected settings request $method")
+            }
+        }).use {
+            assertEquals(ListenableWorker.Result.success(), settingsRun())
+            assertEquals(ListenableWorker.Result.success(), settingsRun())
+        }
+        assertEquals(revision.settingsVersion, appliedVersion(AndroidCollectionSource.BATTERY))
+        assertTrue(CollectionLoopStore.of(context).collects(AndroidCollectionSource.BATTERY))
+        assertTrue(unavailable.none(CollectionLoopStore.of(context)::collects))
+        val states = onPersistenceWorker { CollectionLoopStore.of(context).loadAll() }
+        assertEquals(unavailable, states.values.filter { it.unavailable }.map { it.moduleId }.toSet())
+        assertTrue(states.values.none { it.requiredButNotAccepted || it.requiredAndDeclined })
+        assertTrue(states.getValue(AndroidCollectionSource.ACCESSIBILITY_INTERACTION).requiredApplied)
+        assertFalse(states.getValue(AndroidCollectionSource.HEALTH_CONNECT).requiredApplied)
+        assertEquals(unavailable, reports.single().unavailableSources)
+        assertEquals(revision.settingsVersion, reports.single().settingsVersion)
+        assertTrue(reports.single().acknowledgedSources.isEmpty())
+        assertTrue(reports.single().declinedSources.isEmpty())
+    }
+
     /** Permanent policy failures are reported without retrying or applying any part of the revision. */
     @Test fun aRevisionThisBuildCannotHonourIsNotApplied() {
         val module = AndroidCollectionSource.BATTERY
@@ -116,12 +156,7 @@ class CollectionSettingsRevisionEdgeTest {
         val jittered = nextRevision { id, setting ->
             if (id == module) setting.copy(collectionCadence = CollectionCadence(intervalSeconds = 900, jitterSeconds = 30)) else setting
         }
-        val unsupported = AndroidCollectionSource.entries.firstOrNull { !DistributionModulePolicy.supports(it) }
-        val revisions = listOf(jittered to "IllegalArgumentException") + listOfNotNull(unsupported?.let { id ->
-            val settings = nextRevision { _, setting -> setting }
-            settings.copy(sources = settings.sources + (id to AndroidSourceSetting(enabled = true))) to
-                "UnsupportedStudyModulesException"
-        })
+        val revisions = listOf(jittered to "upload_failure")
         for ((revision, errorType) in revisions) {
             server { method -> if (method == "getAndroidCollectionSettings") revision else throw IOException("offline") }.use {
                 assertEquals(ListenableWorker.Result.success(), settingsRun())
@@ -206,7 +241,6 @@ class CollectionSettingsRevisionEdgeTest {
         assertTrue(recorded.toString(), recorded.any {
             it.moduleFamily == LocalUploadModuleFamily.APP_RUNTIME.name && it.httpStatus == 400
         })
-        assertFalse(recorded.toString(), recorded.any { it.errorType == "UnsupportedStudyModulesException" })
     }
 
     /** The decision store cannot be read: the run retries and the unreadable record stays for recovery. */
@@ -220,7 +254,5 @@ class CollectionSettingsRevisionEdgeTest {
             assertEquals(ListenableWorker.Result.retry(), settingsRun())
         }
         assertEquals(listOf("{"), onPersistenceWorker { ChronicleDb.getInstance(context).pendingCollectionAckDao().getAll().map { it.record } })
-        assertFalse(onPersistenceWorker { LocalUploadDiagnosticsStore.of(context).pending() }
-            .any { it.errorType == "UnsupportedStudyModulesException" })
     }
 }

@@ -12,7 +12,7 @@ internal sealed interface WizardStep {
     class Invited(val accessCode: String) : WizardStep
     class Reviewed(val invitation: EnrollmentInvitation, val preview: EnrollmentPreviewResponse) : WizardStep {
         fun submission(context: Context, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>): EnrollmentSubmission {
-            val partition = CollectionLoopCoordinator(context).enrollmentModulePartitionFor(
+            val partition = CollectionLoopCoordinator(context).availability.enrollmentModulePartitionFor(
                 fetched = preview.manifest.collectionSettings, accepted = accepted, declined = declined)
             return EnrollmentSubmission(preview = preview, partition = partition,
                 serverUrl = invitation.serverUrl, enrollmentAccessCode = invitation.accessCode)

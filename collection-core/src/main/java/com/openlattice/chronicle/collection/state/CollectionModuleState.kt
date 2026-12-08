@@ -44,6 +44,8 @@ public data class CollectionModuleState(
     val requiredApplied: Boolean,
     /** The `settingsVersion` of the Android collection settings last applied. */
     val appliedVersion: Int,
+    /** The study requests this source, but there is no collector for it in this build. */
+    val unavailable: Boolean = false,
 ) {
     /** Whether the participant has accepted the current enable epoch. */
     public val accepted: Boolean get() = decision == ParticipantDecision.ACCEPTED

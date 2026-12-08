@@ -46,6 +46,7 @@ internal enum class EnrollmentRecoveryResult {
     /** The study changed while the participant reviewed it; the same link opens the changed study. */
     STUDY_CHANGED,
 
+    PARTICIPANT_DEVICE_ALREADY_ENROLLED,
     /** The server cannot serve this app version's request (an API contract mismatch); only the study team can fix it. */
     SERVER_INCOMPATIBLE,
 
@@ -61,10 +62,7 @@ private val CONTRACT_MISMATCH_STATUSES = setOf(
 private const val HTTP_TOO_MANY_REQUESTS = 429
 
 /**
- * The one classification of a failed enrollment request, the preview and the enroll replay alike. Null when a retry may
- * succeed: no reply, a timeout, 408, an uncoded 409, 429 or 5xx. Otherwise the server's final answer: its coded
- * refusals (cancelled, study changed), 401 (the invitation or attempt was rejected or has expired), a contract
- * mismatch between app and server versions, or another refusal only the study team can resolve.
+ * Returns the terminal reason for a preview or enrollment request. Null means the phone can retry.
  */
 internal fun enrollmentRefusal(error: Throwable): EnrollmentRecoveryResult? {
     val status = uploadHttpStatus(error)?.takeIf {
@@ -73,6 +71,8 @@ internal fun enrollmentRefusal(error: Throwable): EnrollmentRecoveryResult? {
     return when (serverErrorCode(error)) {
         EnrollmentAttemptContracts.ENROLLMENT_CANCELLED_CODE -> EnrollmentRecoveryResult.CANCELLED
         EnrollmentAttemptContracts.ENROLLMENT_STUDY_CHANGED_CODE -> EnrollmentRecoveryResult.STUDY_CHANGED
+        EnrollmentAttemptContracts.PARTICIPANT_DEVICE_ALREADY_ENROLLED_CODE ->
+            EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED
         else -> when (status) {
             // Configuration can be temporarily unavailable while the study is edited; keep the exact attempt.
             HttpURLConnection.HTTP_CONFLICT -> null
@@ -228,7 +228,8 @@ private fun replayEnrollmentRequest(
             val ended = enrollmentRefusal(error)
             if (ended != null) {
                 Log.w(TAG, "Enrollment refused (HTTP $status): $ended")
-                val neverBound = firstRequest && ended in REFUSED_BEFORE_BINDING
+                val neverBound = ended == EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED ||
+                    firstRequest && ended in REFUSED_BEFORE_BINDING
                 cleanupPendingEnrollment(context, dao, request, ended, withdraw = !neverBound)
             } else {
                 Log.w(TAG, "Enrollment replay will retry (HTTP $status, ${error.javaClass.simpleName})")

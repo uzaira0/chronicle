@@ -2,6 +2,15 @@
     <string name="dashboard_action_failed">Chronicle could not complete that action. Try again. If this continues, contact your study team.</string>
     <string name="recovery_reason_state_corrupt">Saved app state could not be read.</string>
     <string name="dashboard_loading">Loading…</string>
+    <string name="dashboard_reading_local_data">Reading local data…</string>
+    <string name="dashboard_study_unavailable">Couldn’t read study details right now.</string>
+    <string name="dashboard_uploads_unavailable">Couldn’t read the upload queue right now.</string>
+    <string name="dashboard_upload_summary_unavailable">Couldn’t read the upload summary right now.</string>
+    <string name="dashboard_upload_history_unavailable">Couldn’t read upload history right now.</string>
+    <string name="dashboard_held_uploads_unavailable">Couldn’t read which uploads are on hold right now.</string>
+    <string name="dashboard_server_unavailable">Couldn’t read server status right now.</string>
+    <string name="dashboard_sensors_unavailable">Couldn’t read sensor settings right now.</string>
+    <string name="dashboard_settings_unavailable">Couldn’t read device settings right now.</string>
     <string name="disclosure_withdrawal_policy">Withdrawing stops collection at once. Data already collected is kept or erased by the study team, according to this study\'s withdrawal policy.</string>
     <string name="disclosure_withdrawal_keeps">Withdrawing stops collection; this study keeps data collected before withdrawal.</string>
     <string name="app_name">Chronicle</string>
@@ -34,12 +43,12 @@
     <string name="enrollment_already_enrolled">This device is already enrolled in this study. Return to Chronicle.</string>
     <string name="enrollment_invitation_unverified">Couldn\'t verify this study invitation. Ask the study team for a new link and try again.</string>
     <string name="enrollment_cancelled_nothing_collected">Enrollment cancelled. Nothing was collected and you are not enrolled.</string>
-    <string name="enrollment_study_modules_unsupported">This study collects data that this version of Chronicle does not support. Ask the study team to check the study\'s data collection settings.</string>
     <string name="enrollment_consent_plan_failed">Couldn\'t prepare the study\'s data choices. Try again.</string>
     <string name="enrollment_state_expired">Enrollment state expired. Open the invitation again.</string>
     <string name="enrollment_modules_mismatch">The study\'s data choices no longer match this device. Reopen the invitation and review them again.</string>
     <string name="enrollment_conflict_pending">This device already has an enrollment or a pending attempt. Finish or cancel it before using another invitation.</string>
     <string name="enrollment_study_changed">The study changed while you were enrolling. Open the enrollment link again to review it.</string>
+    <string name="enrollment_participant_device_exists">This participant ID already has an enrolled device. Contact your study team.</string>
     <string name="enrollment_attempt_rejected">This enrollment attempt was rejected or expired. Ask the study team for a new invitation.</string>
     <string name="enrollment_server_incompatible">This study server can\'t accept this version of Chronicle. Contact your study team.</string>
 
@@ -216,6 +225,7 @@
     <string name="notif_required_title">A data type is now required</string>
     <string name="notif_required_text">This study now requires a data type. Open the app and go to Data Sharing to accept it — until you do it isn\'t collected, and declining it pauses all data collection.</string>
     <string name="notif_action_needed">Action needed</string>
+    <string name="notif_battery_restricted">In Battery, select Unrestricted.</string>
     <string name="notif_option_added">A data collection option was added. Open the app to review it in Data Sharing.</string>
     <string name="notif_changed_both">Some data types changed: one is now required (it can no longer be turned off), another is now optional. Both keep collecting — review them in Data Sharing.</string>
     <string name="notif_changed_required">A data type the study collects is now required and can no longer be turned off in the app. It keeps collecting — see Data Sharing.</string>
@@ -282,11 +292,11 @@
     <string name="ds_status_declined_paused">Declined — all collection paused (accept above to resume).</string>
     <string name="ds_status_required_accept">Required — accept above to start sharing.</string>
     <string name="ds_status_on">On — collecting</string>
+    <string name="ds_status_allowed">Allowed</string>
     <string name="ds_status_paused_required">Paused — a required data choice was declined. Open Data Sharing and accept it to resume collection.</string>
     <string name="ds_status_paused_storage">Paused — device storage is low</string>
     <string name="ds_status_off_declined">Off — you turned this off</string>
     <string name="ds_status_off">Off — turn on to allow</string>
-    <string name="ds_no_sensor_collection">No compatible sensor collection is configured on this device.</string>
     <string name="ds_hc_reads_only">This study will read only these approved Health Connect record types:</string>
     <string name="ds_hc_will_not_read">It will not read:</string>
     <string name="disclosure_responsible_institution">Responsible institution: %1$s</string>
@@ -307,6 +317,7 @@
     <string name="ds_status_off_share">Off — turn on to share</string>
     <string name="ds_sensor_toggle_cd">%1$s sensor collection toggle</string>
     <string name="ds_sensor_study_setting">Study setting: %1$s Hz · %2$ss on / %3$ss off</string>
+    <string name="ds_sensor_recorded_on_change">Recorded when it changes</string>
     <!-- Settings, Uploads, capability and notification-access copy (2026-09). -->
     <string name="settings_control_needs_enrollment">This control is unavailable without an active study enrollment.</string>
     <string name="settings_control_storage_paused">Device storage is low. Free some space, then try again.</string>
@@ -315,7 +326,7 @@
     <string name="user_identification_unavailable">User identification is currently off or unavailable for this study. Review Data Sharing.</string>
     <string name="settings_identification_off_save_failed">Identification was turned off, but the final device-user update could not be saved.</string>
     <string name="settings_notification_access_needs_module">Notification access is available only while its study module is accepted and active.</string>
-    <string name="settings_server_row">%1$s - %2$s\n%3$s\nUploads: %4$s</string>
+    <string name="settings_server_row">%1$s - %2$s\n%3$s</string>
     <string name="settings_pause_uploads">Pause uploads</string>
     <string name="settings_enable_uploads">Enable uploads</string>
     <string name="summary_no_enrollment">No active study enrollment is configured on this device.</string>
@@ -428,8 +439,8 @@
     <string name="cap_gms_fire_os">%1$s requires Google Play Services and is unavailable on Fire OS</string>
     <string name="cap_gms_required">%1$s requires Google Play Services</string>
     <string name="cap_usage_access">Usage access must be enabled in Settings</string>
-    <string name="cap_identify_off">Off — turn on Identify device user in Settings</string>
-    <string name="cap_identify_paused">Paused — notifications are off. Open Identify device user in Settings to allow them</string>
+    <string name="cap_identify_off">Waiting for you to turn on Identify device user in Settings</string>
+    <string name="cap_identify_paused">Waiting for notifications. Open Identify device user in Settings to allow them</string>
     <string name="cap_device_permission">Device permission is required</string>
     <string name="cap_notification_access">Notification access must be enabled in Settings</string>
     <string name="cap_accessibility">Chronicle accessibility access must be enabled</string>
@@ -444,6 +455,7 @@
     <!-- Dashboard collection / server-health status lines and the daily upload history line. -->
     <string name="collection_status_waiting">Waiting for study collection settings</string>
     <string name="collection_status_counts">Active %1$d, waiting review %2$d, disabled %3$d</string>
+    <string name="collection_build_unavailable_count">Unavailable on this device: %1$d</string>
     <string name="collection_status_unavailable">Collection status unavailable</string>
     <string name="server_health_all_disabled">All upload servers disabled</string>
     <string name="server_health_status">Study server %1$s</string>
@@ -460,7 +472,7 @@
     <string name="upload_stats_daily_research">%1$s: success %2$d usage, %3$d sensors, %4$d battery; failures %5$d/%6$d/%7$d</string>
     <string name="upload_stats_daily">%1$s: success %2$d usage, %3$d battery; failures %4$d/%5$d</string>
     <string name="ds_module_toggle_cd">%1$s data collection toggle</string>
-    <string name="upload_diagnostics_unavailable">Upload diagnostics are unavailable. They will be retried when storage recovers.</string>
+    <string name="upload_diagnostics_unavailable">Couldn’t read upload diagnostics right now.</string>
     <string name="work_scheduling_unavailable">Uploads could not be scheduled. Restart Chronicle after storage recovers.</string>
     <string name="overview_participant_withdrawal_pending">Participant
 %1$s
@@ -488,4 +500,26 @@ Your withdrawal request is pending. Data collection has stopped.</string>
     <string name="settings_survey_notifications">Survey notification settings</string>
     <string name="survey_notifications_granted">Survey notifications are allowed.</string>
     <string name="survey_notifications_denied">Survey notifications are blocked. Open notification settings to allow your study reminders.</string>
+    <string name="consent_activity_recognition_label">Physical Activity</string>
+    <string name="consent_audio_activity_label">Audio Status</string>
+    <string name="consent_audio_content_label">Audio Metadata</string>
+    <string name="consent_health_connect_label">Health Connect</string>
+    <string name="consent_interaction_events_label">Interaction Events</string>
+    <string name="consent_notification_activity_label">Notification Activity</string>
+    <string name="consent_sensor_accelerometer_label">Accelerometer</string>
+    <string name="consent_sensor_gravity_label">Gravity Sensor</string>
+    <string name="consent_sensor_gyroscope_label">Gyroscope</string>
+    <string name="consent_sensor_light_label">Light Sensor</string>
+    <string name="consent_sensor_linear_acceleration_label">Linear Acceleration</string>
+    <string name="consent_sensor_magnetometer_label">Magnetometer</string>
+    <string name="consent_sensor_proximity_label">Proximity Sensor</string>
+    <string name="consent_sensor_rotation_vector_label">Rotation Vector</string>
+    <string name="consent_sensor_screen_orientation_label">Screen Orientation</string>
+    <string name="consent_sensor_significant_motion_label">Significant Motion</string>
+    <string name="consent_sensor_step_counter_label">Step Counter</string>
+    <string name="consent_sensor_tilt_detector_label">Tilt Detector</string>
+    <string name="consent_sleep_label">Sleep</string>
+    <string name="ds_status_device_unavailable">Not available on this device</string>
+    <string name="required_sources_unavailable">These required sources are not available on this device</string>
+    <string name="required_sources_enrollment_blocked">Confirm with the research team that you cannot enroll at this time.</string>
 </resources>
