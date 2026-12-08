@@ -169,7 +169,8 @@ abstract class ResearchErasureTestFixture {
     protected fun event(at: Long = System.currentTimeMillis()) = ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
         appPackageName = "example.app", interactionType = "Activity Resumed",
         timestamp = Instant.ofEpochMilli(at).atOffset(ZoneOffset.UTC), timezone = "UTC",
-        user = "participant-A", applicationLabel = "Example", activityClass = "MainActivity")
+        user = "participant-A", applicationLabel = "Example", activityClass = "MainActivity",
+        clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false)
 
     protected fun utc(millis: Long): OffsetDateTime = Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC)
 

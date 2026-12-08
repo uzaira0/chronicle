@@ -1,7 +1,5 @@
 package com.openlattice.chronicle.services.usage
 
-import com.openlattice.chronicle.storage.QueueEntry
-
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
@@ -43,6 +41,7 @@ import java.util.concurrent.TimeUnit
 class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateBase(context) {
     private lateinit var usageModule: UsageEventsCollectionModule
     private lateinit var usageEventSink: UsageEventSink
+    private lateinit var checkpoints: DaoUsagePollCheckpointStore
 
     override fun monitorUsage(): Boolean {
         while (true) {
@@ -85,12 +84,13 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         elapsedAtPoll: Long,
         frameAtPoll: UsageClockFrame,
         clockFrame: UsageClockFrameTracker,
+        boot: Int,
     ): ObservationScope? = ResearchPersistenceGate.withReadLease {
         val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
             ?: return@withReadLease null
         usageEventSink = revisionedUsageSink()
-        val checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis,
-            elapsedAtPoll, Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+        checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis,
+            elapsedAtPoll, boot,
             ServerClock.of(context).serverTimeBoundsAt(elapsedAtPoll), frameAtPoll, clockFrame::observe)
         val initialStart = checkpoints.readOrRememberStart {
             maxOf(scope.floorMillis, UsageEventsChronicleSensor(context).previousPollTimestamp())
@@ -110,7 +110,8 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         val frameAtPoll = clockFrame.observe()
         val elapsedAtPoll = SystemClock.elapsedRealtime()
         val currentPollTimestamp = System.currentTimeMillis()
-        val scope = openUsageModule(elapsedAtPoll, frameAtPoll, clockFrame)
+        val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val scope = openUsageModule(elapsedAtPoll, frameAtPoll, clockFrame, boot)
             ?.takeIf { currentPollTimestamp > it.floorMillis } ?: return true
         // Participant labels are an optional field authorized by USER_IDENTIFICATION, not an
         // implicit part of android_usage_events: the sink keeps a label only on events captured while that
@@ -128,10 +129,7 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         // broadcasts have their own persistence path and are not synthesized into each poll.
         val events = outcome.events
         if (events.isEmpty()) Log.i(TAG, "No sensors reported any data since last poll.")
-        // Let the module decide whether an empty poll can advance the checkpoint.
-        val queueEntries = if (events.isEmpty()) emptyList()
-        else buildUsageQueueEntries(events, chronicleDb.nextQueueWriteTimestamp()) { rand.nextLong() }
-        if (!persistUsageQueueAndCheckpoint(queueEntries, outcome) || events.isEmpty()) return true
+        if (!persistUsageQueueAndCheckpoint(scope.key, outcome, frameAtPoll, boot) || events.isEmpty()) return true
 
         return finishUsageCollection(events, w, users, currentPollTimestamp, usageEventSink)
     }
@@ -143,15 +141,41 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
      * testable; here it is wired to the real `ChronicleDb` transaction runner.
      */
     private fun persistUsageQueueAndCheckpoint(
-        queueEntries: List<QueueEntry>,
+        scopeKey: String,
         outcome: UsagePollOutcome,
-    ): Boolean = UsageModulePersistence.persist(
-            entries = queueEntries,
+        frame: UsageClockFrame,
+        boot: Int,
+    ): Boolean {
+        val dao = chronicleDb.lifecycleStateDao()
+        val identity = UsageOccurrenceIdentity(dao, scopeKey)
+        lateinit var poll: UsageIdentityPoll
+        val persisted = UsageModulePersistence.persist(
+            prepareEntries = {
+                val scope = checkNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS))
+                check(scope.key == scopeKey)
+                poll = UsageIdentityPoll(identity.read(), frame, boot, outcome,
+                    checkpoints.corroboratesCursor(outcome.previousPollTimestamp, outcome.currentPollTimestamp))
+                val activityScope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+                val admitted = outcome.events.filterNot { it is ExtractedUsageEvent &&
+                    scope.suspends(it.timestamp.toInstant().toEpochMilli()) }
+                val identified = poll.assign(admitted, activityScope)
+                if (identified.isEmpty()) emptyList()
+                else buildUsageQueueEntries(identified, chronicleDb.nextQueueWriteTimestamp()) { rand.nextLong() }
+            },
             currentPollTimestamp = outcome.currentPollTimestamp,
             sink = usageEventSink,
-            commitCheckpoint = { usageModule.commitCheckpoint(outcome) },
+            commitCheckpoint = {
+                usageModule.commitCheckpoint(outcome)
+                poll.updatedState()?.let(identity::write)
+            },
             transaction = { body -> chronicleDb.runInTransaction(body) },
         )
+        if (!persisted) return false
+        if (poll.uncertainCount != 0) {
+            Log.i(TAG, "Usage identity recovery: uncertain_reread=${poll.uncertainCount}")
+        }
+        return true
+    }
 
     /** Split inside admission's lease: a settings apply may have finished while the provider was reading. */
     private fun revisionedUsageSink(): UsageEventSink {

@@ -67,7 +67,7 @@ class CombinedUploadWorkerTest {
             eventType = fromInteractionType("Activity Resumed"), appPackageName = "cl.banco.app",
             interactionType = "Activity Resumed", timestamp = OffsetDateTime.parse("2026-10-30T09:15:00-03:00"),
             timezone = "America/Santiago", user = "Study participant", applicationLabel = "Banco",
-            clientEventId = UUID.randomUUID(),
+            clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false,
         )))))
         db().batterySampleDao().insertAll(listOf(BatterySampleEntry(id = UUID.randomUUID().toString(),
             timestamp = "2026-10-30T12:15:00.000Z", timezone = "America/Santiago", levelPercent = 64,

@@ -69,6 +69,11 @@ public class DaoUsagePollCheckpointStore(
 
     private fun key(): String = "$USAGE_EVENTS_SENSOR_CHECKPOINT:$scope"
 
+    public fun corroboratesCursor(previous: Long, now: Long): Boolean {
+        val elapsed = elapsedSinceCheckpoint() ?: return false
+        return recordedShift() == 0L && abs(now - elapsed - previous) <= USAGE_CLOCK_STEP_MILLIS
+    }
+
     override fun readPreviousPollTimestamp(): Long? {
         // The floor is on today's wall clock: compare it in the frame the cursor was written in.
         dao.getLastPollTimestamp(key())?.let { return it.coerceAtLeast(acceptanceFloor - (recordedShift() ?: 0)) }

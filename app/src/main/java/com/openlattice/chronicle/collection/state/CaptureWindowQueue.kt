@@ -57,6 +57,17 @@ internal class QueueCaptureWindows(
         }
     }
 
+    /** A complete UsageStats receipt window must be forgotten if any part could be inside a closed window. */
+    fun overlapsUsageWindow(raw: LongRange): Boolean {
+        val ranges = previous.map { frame ->
+            maxOf(raw.first + frame.offset, frame.possibleServerTimes.first)..
+                minOf(raw.last + frame.offset, frame.possibleServerTimes.last)
+        } + listOf((raw.first + currentOffset)..(raw.last + currentOffset))
+        return ranges.filterNot(LongRange::isEmpty).any { possible ->
+            possible.first < hardStop || windows.any { it.first <= possible.last && possible.first <= it.last }
+        }
+    }
+
     /**
      * A capture whose possible times all lie inside one window, or before the hard stop, is erased; one whose possible
      * times overlap a window is held; every other capture uploads as recorded. Without a server measurement in this boot

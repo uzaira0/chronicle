@@ -17,4 +17,10 @@ data class ExtractedUsageEvent @JsonCreator constructor(
     val activityClass: String? = null,
     /** Assigned once when the event is queued; the server stores each ID once, so retries cannot duplicate it. */
     val clientEventId: UUID? = null,
-) : ChronicleSample
+    val usageIdentityVersion: Int? = null,
+    val uncertainReread: Boolean? = null,
+) : ChronicleSample {
+    init {
+        require(usageIdentityVersion == null || clientEventId != null)
+    }
+}

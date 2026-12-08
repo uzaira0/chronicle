@@ -45,8 +45,8 @@ internal interface QueueStream<T : Any, D : Any> {
     /** The server's per-row receipt, or null when a 2xx accepts the whole body. */
     fun post(headers: Map<String, String>, body: CollectedUploadBody<D>): UploadReceipt?
 
-    /** Runs inside the acknowledgment transaction. */
-    fun remove(done: List<T>)
+    /** Runs inside the acknowledgment transaction. Only accepted items can settle queued copies. */
+    fun remove(done: List<T>, accepted: List<T>)
     fun wireId(row: D): UUID = error("${table.name} uploads have no row receipts")
     fun quarantineId(item: T): String = rowId(item)
     fun raw(item: T): ByteArray = serializeMalformedRow(item)
@@ -269,7 +269,7 @@ internal class QueueUpload<T : Any, D : Any>(
                                 ?: UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq)))
                     })
             }
-            stream.remove(outcome.done + outcome.quarantined.map { it.row })
+            stream.remove(outcome.done + outcome.quarantined.map { it.row }, outcome.accepted)
             if (outcome.accepted.isNotEmpty()) stream.delivered(outcome.accepted)
         }
     }

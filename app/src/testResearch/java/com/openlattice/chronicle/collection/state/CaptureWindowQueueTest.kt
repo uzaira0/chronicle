@@ -30,12 +30,17 @@ import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.enrollment.EnrollmentMonitoringWorker
 import com.openlattice.chronicle.services.sensors.sensorCaptureEvidence
+import com.openlattice.chronicle.services.usage.UsageIdentityState
+import com.openlattice.chronicle.services.usage.UsageIdentityWindow
+import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.time.ServerClock
+import com.openlattice.chronicle.time.UsageClockFrameTracker
 import android.os.SystemClock
+import android.provider.Settings
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -92,6 +97,34 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         apply(listOf(CaptureWindow(utc(serverPause))))
         assertEquals(setOf("before"), queuedSensors())
         assertEquals(setOf("before"), queuedUsage())
+    }
+
+    @Test fun aLateClosedPauseForgetsOverlappingAndUndatableReceiptEvidence() {
+        val skew = 20_000L
+        val boot = 7
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, boot)
+        measure(skew)
+        val frame = UsageClockFrameTracker.of(context).observe()
+        val pause = System.currentTimeMillis() - 5 * minute
+        fun receipt(start: Long, end: Long, digest: String, observedBoot: Int = boot) =
+            UsageIdentityWindow(start, end, frame.epoch, frame.shift, observedBoot, digest,
+                emptyList(), emptyList(), false)
+        val windows = listOf(receipt(pause - 2 * minute, pause - minute, "before"),
+            receipt(pause - minute, pause + minute, "overlap"), receipt(pause + 2 * minute, pause + 3 * minute, "after"),
+            receipt(pause - 4 * minute, pause - 3 * minute, "undatable", boot - 1))
+        val generation = fence.generation(AndroidCollectionSource.USAGE_EVENTS)
+        val identity = UsageOccurrenceIdentity.forOwner(db.lifecycleStateDao(), owner, generation)
+        identity.write(UsageIdentityState(pause + 3 * minute, windows))
+
+        apply(listOf(CaptureWindow(utc(pause - skew), utc(pause + minute - skew))))
+
+        val retained = checkNotNull(identity.read())
+        assertEquals(pause + 3 * minute, retained.polledThrough)
+        assertEquals(listOf("before", "after"), retained.windows.map { it.digest })
+        identity.write(retained.copy(windows = listOf(retained.windows.first().copy(includesActivityClass = true),
+            retained.windows.last())))
+        onPersistenceWorker { eraseModuleAuxiliaryState(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS) }
+        assertEquals(retained.copy(windows = listOf(retained.windows.last())), identity.read())
     }
 
     @Test fun aValidQueuedRecordBeforeARealPauseSurvivesAClockCorrection() {
@@ -237,8 +270,8 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
 
     @Test fun twoPassesPreserveBothLegacyEventsAfterTheirQueueIndexesChange() {
         val at = System.currentTimeMillis()
-        val first = usage("first", at).copy(clientEventId = null)
-        val second = usage("second", at + 5 * minute).copy(clientEventId = null)
+        val first = usage("first", at).copy(clientEventId = null, usageIdentityVersion = null, uncertainReread = null)
+        val second = usage("second", at + 5 * minute).copy(clientEventId = null, usageIdentityVersion = null, uncertainReread = null)
         db.queueEntryData().insertEntry(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(first, second))))
         val frame = HistoricalClockFrame(Long.MIN_VALUE..Long.MAX_VALUE, -minute)
         for (stamp in listOf(at, at + 5 * minute)) {
@@ -303,7 +336,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
     @Test fun generatedTimelinesDropExactlyTheRowsCapturedInsideAWindow() {
         val random = Random(20261028)
         repeat(40) { run ->
-            CollectionHardStop.clearQueues(db)
+            CollectionHardStop.clearQueues(db, ResearchErasureFence(context))
             context.getSharedPreferences("server_clock", android.content.Context.MODE_PRIVATE).edit().clear().commit()
             val skew = listOf(1_000L, 60_000L, 3_600_000L)[random.nextInt(3)] * (random.nextInt(5) + 1) *
                 (if (random.nextBoolean()) 1 else -1)

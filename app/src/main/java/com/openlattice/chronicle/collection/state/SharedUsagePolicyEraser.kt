@@ -24,6 +24,7 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
 import com.openlattice.chronicle.storage.QueueEntry
 import java.time.OffsetDateTime
+import java.util.UUID
 
 private val LIFECYCLE_INTERACTIONS = setOf(
     INTERACTION_BATTERY_CHARGING, INTERACTION_BATTERY_DISCHARGING,
@@ -65,12 +66,13 @@ internal fun eraseSharedUsageEvent(moduleId: AndroidCollectionSource, event: Ext
 /** Runs under the caller's exclusive queue mutation and Room transaction. */
 internal fun eraseSharedQueueModule(db: ChronicleDb, moduleId: AndroidCollectionSource) {
     val queue = db.queueEntryData()
+    val countedEvents = hashSetOf<UUID>()
     var cursorTimestamp = Long.MIN_VALUE
     var cursorId = Long.MIN_VALUE
     while (true) {
         val page = queue.getEntriesAfter(cursorTimestamp, cursorId, 500)
         if (page.isEmpty()) break
-        page.forEach { entry -> eraseSharedQueueRow(db, moduleId, entry) }
+        page.forEach { entry -> eraseSharedQueueRow(db, moduleId, entry, countedEvents) }
         val last = page.last()
         cursorTimestamp = last.writeTimestamp
         cursorId = last.id
@@ -78,23 +80,32 @@ internal fun eraseSharedQueueModule(db: ChronicleDb, moduleId: AndroidCollection
 }
 
 /** [eraseSharedQueueModule] for one queue row: rewrites or deletes it, or quarantines a row it cannot read. */
-private fun eraseSharedQueueRow(db: ChronicleDb, moduleId: AndroidCollectionSource, entry: QueueEntry) {
+private fun eraseSharedQueueRow(
+    db: ChronicleDb,
+    moduleId: AndroidCollectionSource,
+    entry: QueueEntry,
+    countedEvents: MutableSet<UUID>,
+) {
     val mapped = runCatching { JsonSerializer.deserializeQueueEntry(entry.data) }.getOrNull()
     val events = mapped?.map { it as? ExtractedUsageEvent }
     if (events == null || events.any { it == null }) {
         quarantineAmbiguousSharedRow(db, entry)
         return
     }
-    val erased = mutableListOf<ExtractedUsageEvent>()
+    var changed = false
+    var erased = 0L
     val kept = mutableListOf<ExtractedUsageEvent>()
     events.filterNotNull().forEach { event ->
         val retained = eraseSharedUsageEvent(moduleId, event)
-        if (retained != event) erased += event
+        if (retained != event) {
+            changed = true
+            if (event.clientEventId?.let(countedEvents::add) != false) erased++
+        }
         if (retained != null) kept += retained
     }
-    if (erased.isEmpty()) return
-    recordPolicyErasureCountInTransaction(
-        db, erased.size.toLong(), LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.MODULE_POLICY_ERASED,
+    if (!changed) return
+    if (erased > 0) recordPolicyErasureCountInTransaction(
+        db, erased, LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.MODULE_POLICY_ERASED,
     )
     if (kept.isEmpty()) db.queueEntryData().deleteEntry(entry)
     else db.updateUsageData(entry, JsonSerializer.serializeQueueEntry(ChronicleData(kept)))

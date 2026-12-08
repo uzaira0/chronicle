@@ -9,6 +9,8 @@ import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.usage.buildUsageQueueEntries
+import com.openlattice.chronicle.services.usage.UsageIdentityPoll
+import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
@@ -130,6 +132,30 @@ class UsageHistoryClockStepTest {
         happen("post4"); pass(minute)
         poll()
         assertUploadedOnce("post1", "post2", "post3", "post4")
+    }
+
+    @Test fun modernQueueAndOccurrenceEvidenceCommitTogetherAfterAnInFlightStepAndReboot() {
+        accept()
+        happen("first"); pass(minute); poll()
+        usageStats.report("twin"); usageStats.report("twin"); pass(minute); poll()
+
+        happen("forward"); pass(minute)
+        poll(beforeCommit = { setWall(2 * hour) })
+        happen("backward"); pass(minute)
+        poll(beforeCommit = { setWall(0) })
+        db.close()
+        db = openDatabase()
+        reboot()
+        happen("reboot"); pass(minute); poll()
+
+        assertUploadedOnce("first", "twin", "twin", "forward", "backward", "reboot")
+        val samples = db.queueEntryData().getNextEntries(100).flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
+            .filterIsInstance<ExtractedUsageEvent>()
+        assertEquals(List(6) { 2 }, samples.map { it.usageIdentityVersion })
+        assertEquals(listOf(true, false, false, true, true, true), samples.map { it.uncertainReread })
+        assertEquals(6, samples.map { it.clientEventId }.toSet().size)
+        val saved = checkNotNull(UsageOccurrenceIdentity(db.lifecycleStateDao(), "enrollment:1").read())
+        assertEquals(6, saved.windows.sumOf { it.receipts.size })
     }
 
     /** A step between the first poll after consent and its successor, with the consent shortly before the cursor. */
@@ -286,14 +312,23 @@ class UsageHistoryClockStepTest {
             elapsedAtPoll, boot, null, frameAtPoll, clockFrame::observe)
         val initialStart = checkpoints.readOrRememberStart { floor }
         val module = UsageEventsCollectionModule(usageStats, checkpoints, { initialStart }, wallMillis = ::wall)
+        val catalog = UsageOccurrenceIdentity(db.lifecycleStateDao(), "enrollment:1")
         val outcome = module.pollWindow(TreeMap(), CollectionWindow(floor, now)) ?: return
         beforeCommit()
+        lateinit var identity: UsageIdentityPoll
         UsageModulePersistence.persist(
-            entries = if (outcome.events.isEmpty()) emptyList()
-            else buildUsageQueueEntries(outcome.events, db.nextQueueWriteTimestamp(now)) { 1L },
+            prepareEntries = {
+                identity = UsageIdentityPoll(catalog.read(), frameAtPoll, boot, outcome,
+                    checkpoints.corroboratesCursor(outcome.previousPollTimestamp, outcome.currentPollTimestamp))
+                val events = identity.assign(outcome.events)
+                if (events.isEmpty()) emptyList() else buildUsageQueueEntries(events, db.nextQueueWriteTimestamp(now)) { 1L }
+            },
             currentPollTimestamp = outcome.currentPollTimestamp,
             sink = UsageEventSink(db.queueEntryData()),
-            commitCheckpoint = { module.commitCheckpoint(outcome) },
+            commitCheckpoint = {
+                module.commitCheckpoint(outcome)
+                identity.updatedState()?.let(catalog::write)
+            },
             transaction = { body -> db.runInTransaction(body) },
         )
     }

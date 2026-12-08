@@ -5,7 +5,7 @@ import com.openlattice.chronicle.preferences.CURRENT_USER
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
 import com.openlattice.chronicle.collection.AndroidCollectionSource
-import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
+import com.openlattice.chronicle.collection.DistributionActivityHealth
 import com.openlattice.chronicle.collection.device.AndroidAppNetworkUsageSource
 import com.openlattice.chronicle.collection.device.ExpansionPullSchedule
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
@@ -16,14 +16,29 @@ import com.openlattice.chronicle.collection.sink.SensorSampleWriter
 import com.openlattice.chronicle.services.notifications.eraseSurveyArtifacts
 import com.openlattice.chronicle.services.lifecycle.eraseLifecycleObservations
 import com.openlattice.chronicle.services.upload.clearAccessLossEpisodes
+import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
 import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 
 /** Non-table state is part of the same replayable erasure as the module's Room queue. */
 internal fun eraseModuleAuxiliaryState(context: Context, module: AndroidCollectionSource) {
     when (module) {
         AndroidCollectionSource.USAGE_EVENTS -> {
-            ChronicleDb.getInstance(context).openHelper.writableDatabase.execSQL("DELETE FROM usage_poll_checkpoints")
+            val db = ChronicleDb.getInstance(context)
+            db.runInTransaction {
+                db.openHelper.writableDatabase.execSQL("DELETE FROM usage_poll_checkpoints")
+                db.lifecycleStateDao().clearObservations(UsageOccurrenceIdentity.PREFIX, emptyList())
+            }
             checkLocalStoreWrite(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().remove(LAST_USAGE_QUERY_TIMESTAMP).commit())
+        }
+        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS -> {
+            val db = ChronicleDb.getInstance(context)
+            db.runInTransaction {
+                db.uploadServerDao().getConfiguredServer()?.let { owner ->
+                    UsageOccurrenceIdentity.forOwner(db.lifecycleStateDao(), owner,
+                        ResearchErasureFence(context).generation(AndroidCollectionSource.USAGE_EVENTS))
+                        .eraseWindows { it.includesActivityClass }
+                }
+            }
         }
         AndroidCollectionSource.USER_IDENTIFICATION -> {
             checkLocalStoreWrite(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().remove(CURRENT_USER).commit())
@@ -40,10 +55,10 @@ internal fun eraseModuleAuxiliaryState(context: Context, module: AndroidCollecti
             }
         }
         AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION ->
-            DistributionRestrictedRuntime.eraseActivityRegistration(context, module)
+            DistributionActivityHealth.eraseActivityRegistration(context, module)
         AndroidCollectionSource.QUESTIONNAIRE -> eraseSurveyArtifacts(context)
         AndroidCollectionSource.APP_NETWORK_USAGE -> AndroidAppNetworkUsageSource.clearCheckpoint(context)
-        AndroidCollectionSource.HEALTH_CONNECT -> DistributionRestrictedRuntime.eraseHealthSource(context)
+        AndroidCollectionSource.HEALTH_CONNECT -> DistributionActivityHealth.eraseHealthSource(context)
         else -> Unit
     }
 }
@@ -59,7 +74,7 @@ internal fun eraseResearchSourceState(context: Context) {
             it.name) }
     }
     AndroidAppNetworkUsageSource.clearCheckpoint(context)
-    DistributionRestrictedRuntime.eraseHealthSource(context)
+    DistributionActivityHealth.eraseHealthSource(context)
     listOf(
         "chronicle_device_state",
         "chronicle_lifecycle_recorder",

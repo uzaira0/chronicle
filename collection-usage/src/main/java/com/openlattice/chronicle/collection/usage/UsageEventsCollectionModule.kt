@@ -21,6 +21,7 @@ public data class UsagePollOutcome(
     val currentPollTimestamp: Long,
     val previousPollTimestamp: Long,
     val clockRewound: Boolean = false,
+    val queriedFrom: Long = previousPollTimestamp,
 )
 
 /**
@@ -90,7 +91,8 @@ public class UsageEventsCollectionModule(
             val start = checkpointStore.pollStart(previous, current, window.startEpochMs, future)
             val events = poller.poll(start, current, users) ?: return null
             Log.i(TAG, "usage events poll collected ${events.size} event(s)")
-            UsagePollOutcome(events, currentPollTimestamp = current, previousPollTimestamp = previous, clockRewound = start < previous)
+            UsagePollOutcome(events, currentPollTimestamp = current, previousPollTimestamp = previous,
+                clockRewound = start < previous, queriedFrom = start)
         } catch (e: Exception) {
             Log.e(TAG, "usage events poll failed", e)
             throw e

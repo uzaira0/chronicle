@@ -41,7 +41,7 @@ internal class DedicatedUploadBatch<T : Any, D : Any>(
                 source.plainUpload(UUID.fromString(server.studyId), server, headers, body)
                 return null
             }
-            override fun remove(done: List<T>) = removeFinished(done)
+            override fun remove(done: List<T>, accepted: List<T>) = removeFinished(done)
             override fun delivered(items: List<T>) = recordDelivered(db, server, source.table, items.size)
         })
         return if (onFailure == null) upload.execute(stopped) else upload.execute(stopped, onFailure = onFailure)

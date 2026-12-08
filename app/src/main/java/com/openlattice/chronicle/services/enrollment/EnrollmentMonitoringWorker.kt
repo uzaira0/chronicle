@@ -21,7 +21,6 @@ import com.openlattice.chronicle.security.LeaseBoundWorker
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
-import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.upload.UploadWorker
 import com.openlattice.chronicle.services.upload.completeServerForIdentity
 import com.openlattice.chronicle.services.usage.collectUsage
@@ -142,7 +141,7 @@ private fun pollAndApply(context: Context): StatusPoll {
             collectUsage(context)
         }
         ResearchPersistenceGate.applyParticipationStatus(context, server, generation, participationStatus,
-            response.captureWindows, response.hardStop, ServerRelease.lastSeen(server.url))
+            response.captureWindows, response.hardStop)
     }
     Log.i(TAG, if (applied) "Updated participation status: $participationStatus" else "Status apply skipped; polling again")
     return pollResult(applied)
@@ -166,15 +165,14 @@ internal fun endIfEnrollmentCancelled(context: Context, server: UploadServerEnti
  * Polls the status now: after boot and a manual clock change (the server clock is re-measured), and when the server
  * refuses an upload (the response that carries a withdrawal, a decline or Mark not enrolled to a phone that missed it).
  */
-fun enqueueEnrollmentStatusRefresh(context: Context) {
+fun enqueueEnrollmentStatusRefresh(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) =
     WorkManager.getInstance(context).enqueueUniqueWork(
         ENROLLMENT_REFRESH_WORK_NAME,
-        ExistingWorkPolicy.KEEP,
+        policy,
         OneTimeWorkRequestBuilder<EnrollmentMonitoringWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build(),
     )
-}
 
 fun scheduleEnrollmentMonitoringWork(context: Context) {
     val workRequest: PeriodicWorkRequest =

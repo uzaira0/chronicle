@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.annotation.WorkerThread
 import androidx.work.WorkManager
 import com.openlattice.chronicle.EnrolledWork
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.SecurePreferencesUnavailableException
 import com.openlattice.chronicle.services.notifications.REMINDER_SCHEDULE_LOCK
 import com.openlattice.chronicle.services.notifications.cancelReminderByRequestCode
 import com.openlattice.chronicle.services.upload.SERVER_DISCARDED_CAPTURE
+import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
@@ -55,7 +57,7 @@ internal object CollectionHardStop {
     fun enforce(context: Context) {
         val stopped = try { applies(context) } catch (_: SecurePreferencesUnavailableException) { return }
         if (!stopped) return
-        clearQueues(ChronicleDb.getInstance(context))
+        clearQueues(ChronicleDb.getInstance(context), ResearchErasureFence(context))
         ParticipantWithdrawalManager.enforceCollectionStopped(context)
         synchronized(REMINDER_SCHEDULE_LOCK) {
             EnrollmentSettings(context).getMobileReminderRequestCodes().forEach { cancelReminderByRequestCode(context, it) }
@@ -71,10 +73,12 @@ internal object CollectionHardStop {
         if (wasStopped && !applies(context)) EnrolledWork.reconcile(context)
     }
 
-    internal fun clearQueues(db: ChronicleDb, queues: List<String> = QUEUES) = db.runInTransaction {
+    internal fun clearQueues(db: ChronicleDb, fence: ResearchErasureFence, queues: List<String> = QUEUES) = db.runInTransaction {
         val sql = db.openHelper.writableDatabase
         queues.forEach { sql.execSQL("DELETE FROM `$it`") }
         db.uploadServerDao().getConfiguredServer()?.let { owner ->
+            UsageOccurrenceIdentity.forOwner(db.lifecycleStateDao(), owner, fence.generation(AndroidCollectionSource.USAGE_EVENTS))
+                .eraseWindows()
             db.localDataQuarantineDao().eraseCaptureHolds(owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
                 listOf(SERVER_DISCARDED_CAPTURE, AMBIGUOUS_CAPTURE_CLOCK))
         }

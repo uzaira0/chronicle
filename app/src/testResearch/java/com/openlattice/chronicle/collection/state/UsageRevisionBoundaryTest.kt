@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.os.SystemClock
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
@@ -36,6 +37,7 @@ import com.openlattice.chronicle.storage.queueKey
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
 import com.openlattice.chronicle.storage.nextDecisionSeq
 import java.io.IOException
+import java.time.Duration
 import java.util.NavigableMap
 import java.util.TreeMap
 import java.util.UUID
@@ -48,8 +50,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowUsageStatsManager
 import org.robolectric.shadows.ShadowNotificationManager
+import org.robolectric.shadows.ShadowSystemClock
 import com.openlattice.chronicle.collection.settings.androidSettings
 
 /**
@@ -57,8 +61,19 @@ import com.openlattice.chronicle.collection.settings.androidSettings
  * new revision records the same phone-clock boundary as field projection, so even a delayed poll sends the server
  * the revision that authorizes the optional fields the participant's earlier consent covered.
  */
-@Config(sdk = [28], shadows = [UsageRevisionBoundaryTest.CountingUsage::class,
-    UsageRevisionBoundaryTest.ApplyNotification::class])
+@LooperMode(LooperMode.Mode.PAUSED)
+@Config(
+    sdk = [28],
+    // Use Robolectric's clock for the app's JVM wall-time reads as well as Android elapsed time.
+    instrumentedPackages = [
+        "com.openlattice.chronicle.collection.state",
+        "com.openlattice.chronicle.collection.usage",
+        "com.openlattice.chronicle.sensors",
+        "com.openlattice.chronicle.services.usage",
+        "com.openlattice.chronicle.time",
+    ],
+    shadows = [UsageRevisionBoundaryTest.CountingUsage::class, UsageRevisionBoundaryTest.ApplyNotification::class],
+)
 class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     @Implements(UsageStatsManager::class)
     class CountingUsage : ShadowUsageStatsManager() {
@@ -120,8 +135,15 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         listOf(AndroidCollectionSource.USAGE_EVENTS, activity, user).forEach {
             assertTrue("$it collects at revision 1", ResearchPersistenceGate.collectsNow(context, it))
         }
-        Thread.sleep(5)
+        advanceClock()
         CountingUsage.reads = 0
+    }
+
+    private fun now() = SystemClock.uptimeMillis()
+
+    private fun advanceClock(millis: Long = 1): Long {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(millis))
+        return now()
     }
 
     private fun foreground(at: Long, activityClass: String) =
@@ -152,14 +174,14 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
 
     /** An unread event captured at revision 1, a revision 2 that disables [disabled], then one event after it. */
     private fun captureAcrossRevisionThatDisables(disabled: AndroidCollectionSource) {
-        val labelledAt = System.currentTimeMillis()
+        val labelledAt = now()
         db.userQueueEntryData().insertEntries(listOf(UserQueueEntry(labelledAt, "labelled-user")))
-        foreground(labelledAt + 1, "BeforeActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "BeforeActivity")
+        advanceClock()
         apply(settings(2, disabled to off))
-        Thread.sleep(5)
-        foreground(System.currentTimeMillis(), "AfterActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "AfterActivity")
+        // A late poll must not mistake time passing for a change to the UsageStats clock frame.
+        advanceClock(3_000)
         assertTrue(onPersistenceWorker { collectUsage(context) })
     }
 
@@ -176,7 +198,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun anApplyWhileHaltedReadsNoUsage() {
-        foreground(System.currentTimeMillis(), "HaltedActivity")
+        foreground(now(), "HaltedActivity")
         // The participant declined a module the study requires: the hard stop holds every collector.
         stopOnPersistenceWorker {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(activity.id, true,
@@ -196,8 +218,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun reapplyingTheSameRevisionReadsUsageOnce() {
-        foreground(System.currentTimeMillis(), "BeforeActivity")
-        Thread.sleep(5)
+        foreground(now(), "BeforeActivity")
+        advanceClock()
         apply(settings(2, activity to off))
         apply(settings(2, activity to off))
         assertEquals(1, CountingUsage.reads)
@@ -206,10 +228,10 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
 
     /** A poll already reading when the revision applies leaves its window to the apply's read: no event queues twice. */
     @Test fun aPollRacingTheApplyQueuesEachEventOnce() {
-        val labelledAt = System.currentTimeMillis()
+        val labelledAt = now()
         db.userQueueEntryData().insertEntries(listOf(UserQueueEntry(labelledAt, "labelled-user")))
-        foreground(labelledAt + 1, "BeforeActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "BeforeActivity")
+        advanceClock()
         var raced = false
         var tailInserted = false
         CountingUsage.onRead = { _, end ->
@@ -219,7 +241,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
             } else if (!tailInserted) {
                 tailInserted = true
                 foreground(end, "TailActivity")
-                Thread.sleep(5)
+                advanceClock()
             }
         }
         try {
@@ -232,16 +254,15 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun unreadFieldsKeepTheirRevisionWhenUsageAccessIsOffDuringApply() {
-        val labelledAt = System.currentTimeMillis()
+        val labelledAt = now()
         db.userQueueEntryData().insertEntries(listOf(UserQueueEntry(labelledAt, "labelled-user")))
-        foreground(labelledAt + 1, "BeforeActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "BeforeActivity")
+        advanceClock()
         usageAccess(AppOpsManager.MODE_IGNORED)
         apply(settings(2, activity to off, user to off))
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
-        Thread.sleep(5)
-        foreground(System.currentTimeMillis(), "AfterActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "AfterActivity")
+        advanceClock()
         usageAccess(AppOpsManager.MODE_ALLOWED)
         assertTrue(onPersistenceWorker { collectUsage(context) })
         assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"), Triple("2", null, "")),
@@ -249,8 +270,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun aProviderFailureBeforeApplyDoesNotLoseTheUnreadRevisionOnRetry() {
-        foreground(System.currentTimeMillis(), "BeforeActivity")
-        Thread.sleep(5)
+        foreground(now(), "BeforeActivity")
+        advanceClock()
         CountingUsage.onRead = { _, _ -> throw IOException("usage provider unavailable") }
         try {
             assertThrows(IOException::class.java) { onPersistenceWorker { collectUsage(context) } }
@@ -262,18 +283,16 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
 
     @Test fun oneDeferredPollSplitsEventsAcrossEveryAppliedRevision() {
         usageAccess(AppOpsManager.MODE_IGNORED)
-        val labelledAt = System.currentTimeMillis()
+        val labelledAt = now()
         db.userQueueEntryData().insertEntries(listOf(UserQueueEntry(labelledAt, "labelled-user")))
-        foreground(labelledAt + 1, "BeforeActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "BeforeActivity")
+        advanceClock()
         apply(settings(2, activity to off))
-        Thread.sleep(5)
-        foreground(System.currentTimeMillis(), "MiddleActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "MiddleActivity")
+        advanceClock()
         apply(settings(3, activity to off, user to off))
-        Thread.sleep(5)
-        foreground(System.currentTimeMillis(), "AfterActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "AfterActivity")
+        advanceClock()
         usageAccess(AppOpsManager.MODE_ALLOWED)
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val rows = db.queueEntryData().getNextEntries(10)
@@ -287,12 +306,12 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     /** A deferred batch over the queue's payload bound splits on insert: every split row keeps its capture revision. */
     @Test fun anOversizedDeferredBatchKeepsItsRevisionOnEverySplitRow() {
         usageAccess(AppOpsManager.MODE_IGNORED)
-        val start = System.currentTimeMillis()
+        val start = now()
         val longClass = "Activity" + "x".repeat(1_500)
         repeat(800) { foreground(start + it, "$longClass$it") }
-        Thread.sleep(805)
+        advanceClock(800)
         apply(settings(2, user to off))
-        Thread.sleep(5)
+        advanceClock()
         usageAccess(AppOpsManager.MODE_ALLOWED)
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val rows = db.queueEntryData().getNextEntries(100)
@@ -303,19 +322,19 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun anEventAtTheExclusivePollEndKeepsTheRevisionInForceWhenCaptured() {
-        foreground(System.currentTimeMillis(), "BeforeActivity")
-        Thread.sleep(5)
+        foreground(now(), "BeforeActivity")
+        advanceClock()
         var inserted = false
         CountingUsage.onRead = { _, end ->
             if (!inserted) {
                 inserted = true
                 foreground(end, "AtPollEndActivity")
-                Thread.sleep(5)
+                advanceClock()
             }
         }
         try { apply(settings(2, activity to off)) } finally { CountingUsage.onRead = null }
         assertTrue(inserted)
-        Thread.sleep(5)
+        advanceClock()
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val uploaded = uploadedEvents()
         assertEquals(Triple("1", "BeforeActivity", ""), uploaded.first())
@@ -330,9 +349,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
                 assertEquals(2, db.collectionModuleStateDao().get(activity.id)!!.appliedVersion)
                 assertEquals(1, ResearchPersistenceGate.currentSettingsVersion())
                 inserted = true
-                Thread.sleep(5)
-                foreground(System.currentTimeMillis(), "DuringApplyActivity")
-                Thread.sleep(5)
+                foreground(advanceClock(), "DuringApplyActivity")
+                advanceClock()
             }
         }
         try { apply(settings(2, activity to off)) } finally { ApplyNotification.onNotify = null }
@@ -346,19 +364,19 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
             fence.accepted(setOf(AndroidCollectionSource.USAGE_EVENTS, activity, user))
             assertEquals(1L, db.nextDecisionSeq())
         }
-        foreground(System.currentTimeMillis(), "BeforeActivity")
-        Thread.sleep(5)
+        foreground(now(), "BeforeActivity")
+        advanceClock()
         usageAccess(AppOpsManager.MODE_IGNORED)
         apply(settings(2, activity to off))
+        advanceClock()
         apply(settings(3))
         withStudyApi { method -> check(method == "reportCollectionAck"); OK() }.use {
             assertTrue(onPersistenceWorker {
                 coordinator.applyDecisions(setOf(activity), emptySet(), ConsentTrigger.SETTINGS_CHANGE)
             })
         }
-        Thread.sleep(5)
-        foreground(System.currentTimeMillis(), "AfterActivity")
-        Thread.sleep(5)
+        foreground(advanceClock(), "AfterActivity")
+        advanceClock()
         usageAccess(AppOpsManager.MODE_ALLOWED)
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val evidence = mutableMapOf<String?, String?>()
@@ -372,8 +390,9 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     }
 
     @Test fun aLongerLosingPollRollsBackAndLeavesItsTailForRetry() {
-        val start = System.currentTimeMillis()
+        val start = now()
         val events = listOf(event(start + 100), event(start + 700))
+        advanceClock(900)
         val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!
         val checkpoints = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
         checkpoints.readOrRememberStart { start }
@@ -384,8 +403,9 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
             })
         }, checkpoints, { start })
         fun poll(end: Long) = module.pollWindow(TreeMap(), CollectionWindow(0, end))!!
+        var nextRowId = 0L
         fun persist(outcome: UsagePollOutcome) = UsageModulePersistence.persist(
-            buildUsageQueueEntries(outcome.events, db.nextQueueWriteTimestamp()) { System.nanoTime() },
+            buildUsageQueueEntries(outcome.events, db.nextQueueWriteTimestamp()) { nextRowId++ },
             outcome.currentPollTimestamp, ResearchPersistenceGate.usageSink(context),
             { module.commitCheckpoint(outcome) }, { db.runInTransaction(it) })
         val short = poll(start + 500)

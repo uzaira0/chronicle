@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.upload
 
 import com.openlattice.chronicle.collection.state.CollectionHardStop
+import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.DECISION_SEQ_KEY
 import android.content.Context
@@ -115,13 +116,14 @@ abstract class UsageUploadFixture {
     /** The server's answer to a defect in a row; any other 400 is about the request. */
     protected val rowRejectedBody = """{"code":"${UploadLimits.UPLOAD_ROW_REJECTED_CODE}","message":"refused"}"""
 
-    /** Row [id] holds one distinct event: an event's ID derives from its content, so equal events are one event. */
+    /** Row [id] holds one distinct current-format event. */
     protected fun validEntry(id: Long, activityClass: String? = null) = QueueEntry(1_000L + id, id, JsonSerializer.serializeQueueEntry(listOf(
         ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
             appPackageName = "a.b.c", interactionType = "Activity Resumed",
             timestamp = OffsetDateTime.parse("2026-09-24T10:00:00Z").plusNanos((id - 1) * 1_000_000L), timezone = "UTC",
             user = "u", applicationLabel = "abc",
-            activityClass = activityClass,
+            activityClass = activityClass, clientEventId = UUID(0, id),
+            usageIdentityVersion = 2, uncertainReread = false,
         ),
     )))
 
@@ -145,7 +147,7 @@ abstract class UsageUploadFixture {
 
     protected fun lifecycleEvent(usage: ExtractedUsageEvent) = usage.copy(
         appPackageName = ANDROID_SYSTEM_PACKAGE,
-        interactionType = INTERACTION_BATTERY_CHARGING, user = "")
+        interactionType = INTERACTION_BATTERY_CHARGING, user = "", clientEventId = UUID.randomUUID())
 
     protected fun assertRejectedRowIsIsolated(status: Int, refuse: (Int) -> Nothing = { httpError(it, rowRejectedBody) }) {
         db.queueEntryData().insertEntries(listOf(validEntry(1), validEntry(2)))
@@ -169,6 +171,50 @@ abstract class UsageUploadFixture {
 }
 
 class UploadExecutorRegressionTest : UsageUploadFixture() {
+    @Test fun currentReceiptSurvivesFailureAndRetryAlongsideAnUnsupportedQueueItem() {
+        applyUsagePolicy(1)
+        val current = JsonSerializer.deserializeQueueEntry(validEntry(1).data).single() as ExtractedUsageEvent
+        val unsupported = current.copy(clientEventId = null, usageIdentityVersion = null, uncertainReread = null)
+        db.queueEntryData().insertEntries(buildUsageQueueEntries(listOf(unsupported, current), 1_001L) { 1L })
+
+        assertEquals(1, executor { throw IOException("lost receipt") }.run())
+        assertEquals(listOf(unsupported, current), queued())
+        assertEquals(0, executor().run())
+        assertEquals(listOf(current.clientEventId, current.clientEventId), posts.flatten().map { it.clientEventId })
+        assertEquals(listOf(false, false), posts.flatten().map { it.uncertainReread })
+        assertEquals(listOf(unsupported), queued())
+    }
+
+    @Test fun decliningIdentificationCountsEachWaitingEventOnceAndUploadsItWithoutItsLabel() {
+        applyUsagePolicy(1)
+        val queue = db.queueEntryData()
+        fun event(id: Long) = JsonSerializer.deserializeQueueEntry(validEntry(id).data).single() as ExtractedUsageEvent
+        fun enqueuePoll(at: Long, event: ExtractedUsageEvent) =
+            queue.insertEntries(buildUsageQueueEntries(listOf(event), at) { at })
+
+        val first = event(1)
+        enqueuePoll(1_001, first)
+        enqueuePoll(1_002, first) // A second poll replayed the same UsageStats history.
+        assertEquals(0, executor().run())
+        assertEquals(listOf(1), usagePosts)
+
+        val waiting = event(2)
+        enqueuePoll(1_003, waiting)
+        enqueuePoll(1_004, waiting)
+        val expectedId = queued().first { it.timestamp == waiting.timestamp }.clientEventId
+        assertEquals(1, queued().filter { it.timestamp == waiting.timestamp && it.user.isNotEmpty() }
+            .distinctBy { it.clientEventId }.size)
+        db.runInTransaction { eraseSharedQueueModule(db, AndroidCollectionSource.USER_IDENTIFICATION) }
+
+        assertEquals(1, count("SELECT sum(count) FROM upload_diagnostics WHERE issueCode = 'MODULE_POLICY_ERASED'"))
+        assertEquals(0, executor().run())
+        assertEquals(0, executor().run())
+        val sentAfterDecline = posts.drop(1).flatten().single()
+        assertEquals(expectedId, sentAfterDecline.clientEventId)
+        assertEquals("", sentAfterDecline.user)
+        assertEquals(0, queue.getSize())
+    }
+
     @Test fun anUpgradeDrainsOtherRowsWithoutPostingAnEarlierRestoredDiscard() {
         applyUsagePolicy(7)
         db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "12", 0))
@@ -276,7 +322,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         db.queueEntryData().insertEntry(validEntry(1))
         assertEquals(0, executor { rows -> UploadReceipt(emptySet(), ids(rows), 0) }.run())
         val held = db.localDataQuarantineDao().forSource("dataQueue").single()
-        CollectionHardStop.clearQueues(db)
+        CollectionHardStop.clearQueues(db, ResearchErasureFence(context))
         assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
         assertEquals(emptyList<UploadQueueEvidence>(), db.uploadQueueEvidenceDao().get("QUARANTINE", listOf(held.id)))
         assertEquals(0, queued().size)
@@ -304,7 +350,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val before = JsonSerializer.deserializeQueueEntry(validEntry(1).data).filterIsInstance<ExtractedUsageEvent>().single()
         val queue = db.queueEntryData()
         queue.insertEntry(QueueEntry(1_001L, 1L, JsonSerializer.serializeQueueEntry(listOf(before,
-            before.copy(timestamp = cutoff.plusSeconds(1))))))
+            before.copy(timestamp = cutoff.plusSeconds(1), clientEventId = UUID.randomUUID())))))
         for (id in 2L..11L) queue.insertEntry(validEntry(id))
         val stored = mutableListOf<ChronicleUsageEvent>()
         var discarded = 0
@@ -406,11 +452,12 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
     /** K6: malformed first and middle items are quarantined with a visible refusal; every valid sibling uploads. */
     private fun malformedItemDoesNotHideValidSiblings(validFirst: Boolean) {
         val valid = validEntry(1).data.toString(Charsets.UTF_8).removeSurrounding("[", "]")
+        val second = validEntry(2).data.toString(Charsets.UTF_8).removeSurrounding("[", "]")
         val malformed = valid.replace(Regex("\"timestamp\":\"[^\"]+\""),
             "\"timestamp\":\"invalid-timestamp\"")
         check(malformed != valid)
         db.queueEntryData().insertEntry(QueueEntry(3_000L, 9L,
-            (if (validFirst) "[$valid,$malformed,$valid]" else "[$malformed,$valid]").toByteArray(Charsets.UTF_8)))
+            (if (validFirst) "[$valid,$malformed,$second]" else "[$malformed,$valid]").toByteArray(Charsets.UTF_8)))
 
         assertEquals(0, executor().run())
 
@@ -454,7 +501,8 @@ class UploadQueueContractTest : UsageUploadFixture() {
                 val id = UUID.randomUUID().also { generated[it] = at }
                 ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"), appPackageName = "app.$n",
                     interactionType = "Activity Resumed", timestamp = at.atZone(zone).toOffsetDateTime(),
-                    timezone = zone.id, user = "", applicationLabel = "App $n", clientEventId = id)
+                    timezone = zone.id, user = "", applicationLabel = "App $n", clientEventId = id,
+                    usageIdentityVersion = 2, uncertainReread = false)
             }
             db.queueEntryData().insertEntries(buildUsageQueueEntries(
                 events, start.toEpochMilli() + poll) { nextRow++ })

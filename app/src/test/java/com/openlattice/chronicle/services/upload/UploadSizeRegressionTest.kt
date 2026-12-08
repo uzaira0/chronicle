@@ -108,7 +108,7 @@ class UploadSizeRegressionTest : UsageUploadFixture() {
     @Test fun oversizedSampleQuarantineExcludesItsQueueSiblings() {
         val ordinary = JsonSerializer.deserializeQueueEntry(validEntry(1).data)
             .filterIsInstance<ExtractedUsageEvent>().single()
-        val oversized = ordinary.copy(applicationLabel = "server-oversized")
+        val oversized = ordinary.copy(applicationLabel = "server-oversized", clientEventId = UUID.randomUUID())
         db.queueEntryData().insertEntry(QueueEntry(1001, 1,
             JsonSerializer.serializeQueueEntry(listOf(oversized, ordinary))))
 

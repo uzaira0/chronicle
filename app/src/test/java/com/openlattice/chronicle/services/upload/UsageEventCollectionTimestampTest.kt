@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import org.junit.Assert.assertEquals
@@ -21,6 +22,9 @@ class UsageEventCollectionTimestampTest {
             user = "participant",
             applicationLabel = "Example",
             activityClass = "com.example.MainActivity",
+            clientEventId = UUID.randomUUID(),
+            usageIdentityVersion = ANDROID_USAGE_IDENTITY_VERSION,
+            uncertainReread = true,
         )
 
         val uploaded = mapUsageSamplesForUpload(
@@ -32,9 +36,13 @@ class UsageEventCollectionTimestampTest {
         assertEquals(eventTime, uploaded.timestamp)
         // One clock: no phone queue-write time travels beside the event time.
         assertEquals(setOf("studyId", "participantId", "appPackageName", "interactionType", "eventType", "timestamp",
-            "timezone", "user", "applicationLabel", "activityClass", "clientEventId"),
+            "timezone", "user", "applicationLabel", "activityClass", "clientEventId", "usageIdentityVersion",
+            "uncertainReread"),
             ChronicleUsageEvent::class.java.declaredFields.map { it.name }.filterNot { it.startsWith("$") }.toSet())
         assertEquals(extracted.eventType, uploaded.eventType)
         assertEquals(extracted.activityClass, uploaded.activityClass)
+        assertEquals(extracted.clientEventId, uploaded.clientEventId)
+        assertEquals(extracted.usageIdentityVersion, uploaded.usageIdentityVersion)
+        assertEquals(extracted.uncertainReread, uploaded.uncertainReread)
     }
 }

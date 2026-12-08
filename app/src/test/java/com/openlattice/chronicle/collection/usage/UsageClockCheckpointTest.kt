@@ -10,6 +10,8 @@ import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.mapUsageSamplesForUpload
+import com.openlattice.chronicle.services.usage.UsageIdentityPoll
+import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
 import com.openlattice.chronicle.services.usage.buildUsageQueueEntries
 import com.openlattice.chronicle.storage.UsagePollCheckpointEntity
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -201,11 +203,7 @@ class UsageClockCheckpointTest {
         assertEquals(now, checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
     }
 
-    /**
-     * U1: a reboot whose wall the server has not yet confirmed keeps collecting (the upload decides what to hold), and the
-     * replay from the consent floor gives each re-read event the id it was queued with, so the server stores it once.
-     */
-    @Test fun anUnconfirmedWallAfterRebootKeepsCollectingAndItsReplayReusesEachEventId() {
+    @Test fun anUnconfirmedWallAfterRebootKeepsCollectingAndCanMatchAReplayInTheNewBoot() {
         event = event.copy(timestamp = Instant.ofEpochMilli(floor + minute).atOffset(ZoneOffset.UTC))
         visible = true
         poll(cursor, minute, bounds = (cursor - 5)..(cursor + 5))
@@ -215,19 +213,15 @@ class UsageClockCheckpointTest {
         poll(wrongWall, 2 * minute, boot + 1)
 
         assertEquals(2, reads)
-        assertEquals(listOf(first.clientEventId, first.clientEventId), queued().map { it.clientEventId })
+        val recovered = queued().last()
+        assertTrue(recovered.clientEventId != first.clientEventId)
+        assertEquals(true, recovered.uncertainReread)
         assertEquals("keep the previous boot's recovery evidence until a fresh measurement", cursor,
             checkpoints(2 * minute, boot + 1).readPreviousPollTimestamp())
-    }
-
-    @Test fun aReplayKeepsItsIdentityWhenReadTimeLabelsChange() {
-        event = event.copy(timestamp = Instant.ofEpochMilli(floor + minute).atOffset(ZoneOffset.UTC))
-        visible = true
-        poll(cursor, minute, bounds = (cursor - 5)..(cursor + 5))
-        val first = queued().single()
         event = event.copy(user = "another device user", applicationLabel = "Renamed app", timezone = "America/Santiago")
-        poll(cursor - day, 2 * minute, boot + 1)
-        assertEquals(listOf(first.clientEventId, first.clientEventId), queued().map { it.clientEventId })
+        poll(wrongWall, 2 * minute, boot + 1)
+        assertEquals(listOf(first.clientEventId, recovered.clientEventId, recovered.clientEventId),
+            queued().map { it.clientEventId })
     }
 
     @Test fun aConfirmedRebootRecoversStillQueryableHistoryBeforeAKnownFastCursor() {
@@ -352,11 +346,17 @@ class UsageClockCheckpointTest {
         val initialStart = checkpoint.readOrRememberStart { floor }
         val module = UsageEventsCollectionModule(provider, checkpoint, { initialStart }, wallMillis = { liveWall })
         val outcome = module.pollWindow(TreeMap(), CollectionWindow(floor, now)) ?: return
+        val identity = UsageOccurrenceIdentity(db.lifecycleStateDao(), "enrollment:1")
+        val poll = UsageIdentityPoll(identity.read(), UsageClockFrame(1, 0), bootCount, outcome,
+            checkpoint.corroboratesCursor(outcome.previousPollTimestamp, now))
         assertTrue(UsageModulePersistence.persist(
-            entries = buildUsageQueueEntries(outcome.events, now) { 1L },
+            entries = buildUsageQueueEntries(poll.assign(outcome.events), now) { 1L },
             currentPollTimestamp = now,
             sink = UsageEventSink(db.queueEntryData()),
-            commitCheckpoint = { module.commitCheckpoint(outcome) },
+            commitCheckpoint = {
+                module.commitCheckpoint(outcome)
+                poll.updatedState()?.let(identity::write)
+            },
             transaction = { body -> db.runInTransaction(body) },
         ))
     }

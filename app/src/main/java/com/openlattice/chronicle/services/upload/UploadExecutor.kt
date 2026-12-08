@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.services.upload
 
 import android.content.Context
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.api.ChronicleStudyApi
@@ -49,6 +50,7 @@ class UploadExecutor(
         private val studyId = UUID.fromString(server.studyId)
         private val queue = db.queueEntryData()
         private var cursor: QueueEntry? = null
+        private var copies = emptyMap<UsageItem, List<UsageItem>>()
         var latest: OffsetDateTime? = null
             private set
 
@@ -60,9 +62,9 @@ class UploadExecutor(
                     .associate { it.rowId to (it.settingsVersion to it.decisionSeq) }
                 val revision = rows.takeWhile { captures[it.queueKey] == captures[rows.first().queueKey] }
                 cursor = revision.last()
-                // A replayed event repeats its queued ID, and one body names an ID once: a repeat waits for the next run.
-                revision.flatMap(::items).distinctBy { (it.sample as? ExtractedUsageEvent)?.clientEventId ?: it }
-                    .takeIf { it.isNotEmpty() }?.let { return it }
+                val groups = revision.flatMap(::items).groupBy { (it.sample as? ExtractedUsageEvent)?.clientEventId ?: it }
+                copies = groups.values.filter { it.size > 1 }.associate { it.first() to it.drop(1) }
+                if (groups.isNotEmpty()) return groups.values.map { it.first() }
             }
         }
 
@@ -71,18 +73,17 @@ class UploadExecutor(
                 keepReadableItems(row, server)
                 return reread(row)
             }
-            // Rows queued before client event IDs existed get theirs once, persisted before the first send.
-            if (samples.any { it is ExtractedUsageEvent && it.clientEventId == null }) {
-                db.updateUsageData(row, JsonSerializer.serializeQueueEntry(withClientEventIds(samples)))
-                return reread(row)
-            }
             return samples.withIndex().filterNot { (_, sample) -> held(sample) }.map { UsageItem(row, it.index, it.value) }
         }
 
         private fun reread(row: QueueEntry) = queue.getByKeys(listOf(row.queueKey)).singleOrNull()?.let(::items).orEmpty()
 
-        private fun held(sample: ChronicleSample) =
-            DistributionUploadPolicy.sharedHeld.isNotEmpty() && (sample !is ExtractedUsageEvent || DistributionUploadPolicy.holds(sample))
+        private fun held(sample: ChronicleSample): Boolean {
+            if (sample !is ExtractedUsageEvent) return true
+            val hasCurrentIdentity = sample.usageIdentityVersion == ANDROID_USAGE_IDENTITY_VERSION
+            val hasOccurrenceEvidence = sample.clientEventId != null && sample.uncertainReread != null
+            return !hasCurrentIdentity || !hasOccurrenceEvidence || DistributionUploadPolicy.holds(sample)
+        }
 
         override fun rowId(item: UsageItem) = item.row.queueKey
         override fun toWire(item: UsageItem) =
@@ -90,8 +91,10 @@ class UploadExecutor(
         override fun post(headers: Map<String, String>, body: CollectedUploadBody<ChronicleSample>) =
             api.uploadAndroidUsageEventData(studyId, server.participantId, headers, body)
 
-        override fun remove(done: List<UsageItem>) {
-            done.groupBy { it.row }.forEach { (row, finished) ->
+        override fun remove(done: List<UsageItem>, accepted: List<UsageItem>) {
+            // A successful receipt settles replay copies; a hold on one copy says nothing about the others' evidence.
+            val settled = done + accepted.flatMap { copies[it].orEmpty() }
+            settled.groupBy { it.row }.forEach { (row, finished) ->
                 val indexes = finished.mapTo(hashSetOf()) { it.index }
                 val remaining = JsonSerializer.deserializeQueueEntry(row.data).filterIndexed { index, _ -> index !in indexes }
                 if (remaining.isEmpty()) queue.deleteEntry(row)

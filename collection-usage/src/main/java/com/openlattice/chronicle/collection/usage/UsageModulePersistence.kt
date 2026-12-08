@@ -42,10 +42,18 @@ public object UsageModulePersistence {
         sink: UsageEventSink,
         commitCheckpoint: (Long) -> Unit,
         transaction: (() -> Unit) -> Unit,
+    ): Boolean = persist({ entries }, currentPollTimestamp, sink, commitCheckpoint, transaction)
+
+    public fun persist(
+        prepareEntries: () -> List<QueueEntry>,
+        currentPollTimestamp: Long,
+        sink: UsageEventSink,
+        commitCheckpoint: (Long) -> Unit,
+        transaction: (() -> Unit) -> Unit,
     ): Boolean {
         val admitted = sink.withAdmission {
             transaction {
-                val result = sink.writeAdmitted(entries)
+                val result = sink.writeAdmitted(prepareEntries())
                 if (result is ModuleResult.Failed) {
                     Log.e(TAG, "usage queue write failed; rolling back — checkpoint will not advance", result.error)
                     // Surface the failure so the transaction rolls back; never swallow it.

@@ -132,7 +132,7 @@ class MissedHardStopTest : ResearchErasureTestFixture() {
         stopOnPersistenceWorker {
             assertThrows(java.io.IOException::class.java) {
                 fence.recordCaptureWindows(listOf(window), stop) {
-                    CollectionHardStop.clearQueues(db, CollectionHardStop.UNTIMED_QUEUES)
+                    CollectionHardStop.clearQueues(db, fence, CollectionHardStop.UNTIMED_QUEUES)
                     throw java.io.IOException("process stopped after clear, before generation commit")
                 }
             }
