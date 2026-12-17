@@ -4,6 +4,7 @@ import com.openlattice.chronicle.storage.nextDecisionSeq
 import com.openlattice.chronicle.collection.upload.CombinedUploadOutcome
 import com.openlattice.chronicle.collection.upload.runCombinedUploadCore
 import com.openlattice.chronicle.collection.state.CollectionHardStop
+import com.openlattice.chronicle.collection.state.QueueCaptureWindows
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.DECISION_SEQ_KEY
@@ -571,7 +572,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
                 assertEquals(0, releasePage(sql, true))
             }
             fun page(epoch: String) = db.replayPage(server, UploadQueueTable.USAGE,
-                com.openlattice.chronicle.collection.state.QueueCaptureWindows(listOf(1100L..1200L),
+                QueueCaptureWindows(listOf(1100L..1200L),
                     Long.MIN_VALUE, 0, emptyList(), captureClockEpoch = epoch), 10)
             assertEquals(evidence, page("original").single().evidence)
             assertEquals(0, page("reboot").size)

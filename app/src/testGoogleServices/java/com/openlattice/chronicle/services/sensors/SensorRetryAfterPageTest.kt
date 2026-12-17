@@ -9,6 +9,7 @@ import com.openlattice.chronicle.data.MobileParticipationStatus
 import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.services.upload.applySensorCutoff
 import com.openlattice.chronicle.services.upload.sensorCutoffCount
+import com.openlattice.chronicle.services.upload.hasOriginalHeldAuthorization
 import com.openlattice.chronicle.services.upload.holdUnknownDecision
 import java.time.OffsetDateTime
 import java.nio.ByteBuffer
@@ -451,7 +452,7 @@ class SensorRetryAfterPageTest {
             assertEquals(2 * attempt, held.size)
             held.forEach {
                 assertEquals("SERVER_DISCARDED_CAPTURE:UNPROVEN_NOT_CONSENTED", it.reason)
-                org.junit.Assert.assertTrue(com.openlattice.chronicle.services.upload.hasOriginalHeldAuthorization(db, it.id))
+                org.junit.Assert.assertTrue(hasOriginalHeldAuthorization(db, it.id))
             }
             assertEquals(null, db.pendingReleases(server))
             assertEquals(0, db.uploadServerDao().getById(server.id)!!.sensorUploadSuccessCount)
