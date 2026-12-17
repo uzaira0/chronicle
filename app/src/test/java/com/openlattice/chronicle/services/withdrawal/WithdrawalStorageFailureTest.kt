@@ -13,6 +13,7 @@ import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.study.EnrollmentWithdrawalResponse
 import java.util.UUID
 import org.junit.After
@@ -86,6 +87,7 @@ class WithdrawalStorageFailureTest {
     }
 
     @Test fun acknowledgedWithdrawalWhoseFinalStateCannotCommitRetriesAndThenCompletes() {
+        ChronicleDb.getInstance(context).queueEntryData().insertEntry(QueueEntry(1, 1, ByteArray(1)))
         assertTrue(ParticipantWithdrawalManager.begin(context))
         val requestIds = mutableListOf<String>()
         EnrollmentTestStores.api = studyApi { method, args ->
@@ -102,6 +104,7 @@ class WithdrawalStorageFailureTest {
         EnrollmentTestStores.prefs = healthy
         assertEquals(ListenableWorker.Result.success(), ParticipantWithdrawalWorker(context, auditWorkerParameters()).doWork())
         assertEquals(WithdrawalState.COMPLETE, WithdrawalStateStore(context).state())
+        assertEquals(1L, WithdrawalStateStore(context).terminalDeletedCount())
         assertEquals("the server acknowledged once and is not asked again", 1, requestIds.size)
         assertNull(ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer())
     }

@@ -50,5 +50,5 @@ class UploadWorkerDelegate(
 }
 
 /** Reserve for existing data and the diagnostics journal. Collection pauses below this level. */
-internal const val LOW_STORAGE_BYTES: Long = 200L * 1024 * 1024
+internal const val LOW_STORAGE_BYTES: Long = 500L * 1024 * 1024
 internal const val LOCAL_STORAGE_RESERVE_BYTES: Long = LOW_STORAGE_BYTES

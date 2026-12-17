@@ -59,7 +59,7 @@ class TestChronicleDataSerialization {
     @Test
     fun sourceDevicePreservesDiscriminatorAndRoundTrips() {
         val device: SourceDevice = AndroidDevice(
-            "device", "model", "codename", "brand", "6.0.1", "23", "product", "random-device-id",
+            "device", "model", "codename", "brand", "6.0.1", "23", "product",
             mapOf("channel" to "research"),
         )
 

@@ -78,13 +78,14 @@ interface LocalDataQuarantineDao {
         FROM local_data_quarantine q LEFT JOIN upload_queue_evidence e
           ON e.payloadType = 'QUARANTINE' AND e.rowId = q.id
         WHERE q.studyId = :study AND q.participantId = :participant AND q.randomDeviceId = :device
-          AND substr(q.sourceId, 1, length(:prefix)) = :prefix AND q.reason IN (:reasons)
+          AND substr(q.sourceId, 1, length(:prefix)) = :prefix AND (q.reason IN (:reasons)
+            OR ('SERVER_DISCARDED_CAPTURE' IN (:reasons) AND q.reason GLOB 'SERVER_DISCARDED_CAPTURE:*'))
         GROUP BY q.reason, hasOriginalAuthorization
     """)
     fun captureHoldCounts(study: String, participant: String, device: String, prefix: String,
                           reasons: List<String>): List<LocalCaptureHoldCount>
 
-    @Query("SELECT id FROM local_data_quarantine WHERE reason=:reason AND id IN (:ids) " +
+    @Query("SELECT id FROM local_data_quarantine WHERE (reason=:reason OR instr(reason,:reason || ':')=1) AND id IN (:ids) " +
         "AND studyId=:study AND participantId=:participant AND randomDeviceId=:device")
     fun matchingIds(ids: List<String>, reason: String, study: String, participant: String, device: String): List<String>
 
@@ -106,7 +107,8 @@ interface LocalDataQuarantineDao {
     fun byId(id: String): LocalDataQuarantineEntity?
 
     @Query("DELETE FROM local_data_quarantine WHERE studyId=:study AND participantId=:participant " +
-        "AND randomDeviceId=:device AND reason IN (:reasons)")
+        "AND randomDeviceId=:device AND (reason IN (:reasons) " +
+        "OR ('SERVER_DISCARDED_CAPTURE' IN (:reasons) AND reason GLOB 'SERVER_DISCARDED_CAPTURE:*'))")
     fun eraseCaptureHolds(study: String, participant: String, device: String, reasons: List<String>): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)

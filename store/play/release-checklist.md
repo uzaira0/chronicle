@@ -145,8 +145,8 @@ a study enabling one is refused at enrollment.
   `origin` repositories, and the Android, API and models checkouts match the platform gitlinks.
 - [x] Before opening a Play edit, the uploader verifies the bundle and its upload certificate,
   checks the embedded pins against the Git objects and gitlinks, and replays the Open usage fixture
-  from that source with the newest published server's strict JSON decoder. Keep the client and
-  server platform revisions and their module pins available in the local Git repositories.
+  from that source with the strict JSON decoder of the server pinned by the same signed platform
+  commit. Keep the platform revision and its module pins available in the local Git repositories.
 - [ ] Each version bump sets a `release_candidate_id` that names the new version code
   (`-v<versionCode>-`); `scripts/play-upload.py check` refuses one that does not.
 - [x] `upload_certificate_sha256` records the dedicated production upload certificate and

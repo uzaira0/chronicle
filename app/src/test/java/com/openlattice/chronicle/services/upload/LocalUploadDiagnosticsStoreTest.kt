@@ -34,6 +34,19 @@ import retrofit2.http.GET
 @RunWith(RobolectricTestRunner::class)
 class LocalUploadDiagnosticsStoreTest {
     @Test
+    fun unknownDecisionRequiresTheExactProblemTypeAndMatchingStatus() {
+        val type = "tag:chronicle.internal,2026:DECISION_UNKNOWN"
+        val problem = """{"status":400,"type":"$type"}"""
+        assertTrue(isDecisionUnknown(400, problem))
+        assertFalse(isDecisionUnknown(503, problem))
+        for (body in listOf(null, "<html>", """{"type":"$type"}""", problem.replace("400", "503"),
+            problem.replace("type", "code"), problem.replace("chronicle.internal", "other.internal"),
+            problem.replace(type, "DECISION_UNKNOWN"), problem.replace(type, "about:blank"))) {
+            assertFalse(body, isDecisionUnknown(400, body))
+        }
+    }
+
+    @Test
     fun errorTypesFitTheServerContract() {
         val labels = UploadFailureIssue.entries.map { it.errorType }
         val identifier = Regex("[a-z][a-z0-9_]*")

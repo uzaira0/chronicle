@@ -20,6 +20,8 @@ import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
+import com.openlattice.chronicle.data.PurgeCutoff
+import com.openlattice.chronicle.services.upload.applySensorCutoff
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.EnrollmentSettings
@@ -342,12 +344,12 @@ internal sealed interface ResearchObservationGuards {
         UsageEventSink(
             ChronicleDb.getInstance(context).queueEntryData(), persistenceGuard = usage,
             prepareEntries = { entries ->
-                val scope = observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
                 val activityScope = observationScope(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
                 val userScope = observationScope(context, AndroidCollectionSource.USER_IDENTIFICATION)
+                val scope = usageScopeForWrite(context)
                 entries.mapNotNull { entry ->
                     val samples = JsonSerializer.deserializeQueueEntry(entry.data).filterNot { sample ->
-                        sample is ExtractedUsageEvent && scope?.suspends(sample.timestamp.toInstant().toEpochMilli()) != false
+                        sample is ExtractedUsageEvent && scope.suspends(sample.timestamp.toInstant().toEpochMilli())
                     }.map { sample ->
                         if (sample is ExtractedUsageEvent) {
                             val time = sample.timestamp.toInstant().toEpochMilli()
@@ -363,6 +365,11 @@ internal sealed interface ResearchObservationGuards {
             },
         )
     }
+
+    /** Recovery can close admission during a write lease. A missing scope must abort the usage checkpoint. */
+    fun usageScopeForWrite(context: Context): ObservationScope =
+        observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+            ?: throw IOException("Usage capture scope closed during persistence")
 
     /** A DE registration already accepted these RAM entries; HOLD does not revoke its epoch. */
     fun guardForRetainedRegistration(context: Context, module: AndroidCollectionSource, stamp: String?,
@@ -564,7 +571,8 @@ internal sealed interface ResearchParticipationTransitions {
      * nothing was applied.
      */
     fun applyParticipationStatus(context: Context, expected: UploadServerEntity, responseGeneration: Long,
-                                 status: ParticipationStatus, windows: List<CaptureWindow>, hardStop: HardStop? = null): Boolean {
+                                 status: ParticipationStatus, windows: List<CaptureWindow>, hardStop: HardStop? = null,
+                                 purgeCutoff: PurgeCutoff? = null): Boolean {
         var applied = false
         var wasHardStopped = false
         // Flush samples accepted before a stop while their enrollment is still active.
@@ -577,7 +585,18 @@ internal sealed interface ResearchParticipationTransitions {
             val settings = EnrollmentSettings(context)
             val previous = settings.getParticipationStatus()
             val changed = previous != status
-            applyPublishedWindows(context, fence, windows, hardStop)
+            // The durable mark gates uploads even if the process dies before counting and clearing.
+            // Also finish any prior stop before accepting a same-enrollment resume.
+            if (status == ParticipationStatus.NOT_ENROLLED) settings.setParticipationStatus(status)
+            if (wasHardStopped || status == ParticipationStatus.NOT_ENROLLED) CollectionHardStop.clearResumable(context)
+            applyPublishedWindows(context, fence, windows, hardStop, expected.takeIf {
+                status == ParticipationStatus.ENROLLED || status == ParticipationStatus.PAUSED ||
+                    status == ParticipationStatus.COLLECTION_COMPLETED
+            })
+            if (status == ParticipationStatus.ENROLLED || status == ParticipationStatus.PAUSED ||
+                status == ParticipationStatus.COLLECTION_COMPLETED) {
+                ChronicleDb.getInstance(context).applySensorCutoff(expected, purgeCutoff, ServerClock.of(context))
+            }
             // The poll just measured the server's clock: an acceptance timed only on this phone gets its server time.
             fence.resolveConsentBoundaries()
             // A server release this enrollment has not seen gets one more look at the rows the last one refused.
@@ -585,7 +604,7 @@ internal sealed interface ResearchParticipationTransitions {
                 ServerRelease.resendRefusedRows(context, ChronicleDb.getInstance(context), fence.queuedCaptureWindows(),
                     expected, release)
             }
-            settings.setParticipationStatus(status)
+            if (status != ParticipationStatus.NOT_ENROLLED) settings.setParticipationStatus(status)
             if (status != ParticipationStatus.ENROLLED) {
                 synchronized(REMINDER_SCHEDULE_LOCK) {
                     settings.getMobileReminderRequestCodes().forEach {
@@ -612,12 +631,14 @@ internal sealed interface ResearchParticipationTransitions {
 
     /** Stores the windows alone, before the last usage poll of an enrollment that is stopping. */
     fun applyCaptureWindows(context: Context, expected: UploadServerEntity, responseGeneration: Long,
-                                     windows: List<CaptureWindow>, hardStop: HardStop?): Boolean {
+                                     windows: List<CaptureWindow>, hardStop: HardStop?,
+                                     purgeCutoff: PurgeCutoff? = null): Boolean {
         var applied = false
         ResearchPersistenceGate.stop {
             val fence = ResearchErasureFence(context)
             if (!ResearchPersistenceGate.isSameEnrolledOwner(context, expected) || fence.settingsGeneration() != responseGeneration) return@stop
-            applyPublishedWindows(context, fence, windows, hardStop)
+            applyPublishedWindows(context, fence, windows, hardStop, expected)
+            ChronicleDb.getInstance(context).applySensorCutoff(expected, purgeCutoff, ServerClock.of(context))
             applied = true
         }
         return applied
@@ -786,14 +807,28 @@ private class ObservationToken(
  * their queues the clock holds no window overlaps any more.
  */
 private fun applyPublishedWindows(context: Context, fence: ResearchErasureFence, windows: List<CaptureWindow>,
-                                  hardStop: HardStop?) {
+                                  hardStop: HardStop?, resumedOwner: UploadServerEntity?) {
     val db = ChronicleDb.getInstance(context)
     fence.recordCaptureWindows(windows, hardStop) { CollectionHardStop.clearQueues(db, fence, CollectionHardStop.UNTIMED_QUEUES) }
     val published = fence.queuedCaptureWindows()
-    if (!published.empty) db.runInTransaction {
-        dropQueuedCapturesInside(db, published)
+    val boundary = hardStop?.takeIf { it.generation > 0 }?.at?.toInstant()
+    val closed = windows.singleOrNull { it.start.toInstant() == boundary && it.end != null }
+    fun prune(stop: ResumedStopCounts?) {
+        dropQueuedCapturesInside(db, published, stop)
         eraseOverlappingUsageReceipts(context, db, fence, published)
     }
+    if (resumedOwner != null && closed != null) {
+        val interval = closed.start.toInstant().toEpochMilli() until checkNotNull(closed.end).toInstant().toEpochMilli()
+        CollectionHardStop.countStopDeletions(db, resumedOwner) { counting ->
+            val stop = if (counting) ResumedStopCounts(interval) else null
+            // Resolve duplicates while the copies from an interrupted drain are still in Room.
+            if (stop != null) CollectionHardStop.measure {
+                stop.buffered(context, db, resumedOwner, published)
+            }
+            prune(stop)
+            stop?.counts.orEmpty()
+        }
+    } else if (!published.empty) db.runInTransaction { prune(null) }
     releaseClockHolds(db, published)
 }
 

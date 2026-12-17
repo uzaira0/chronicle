@@ -219,13 +219,6 @@ class CollectionAckRetryQueue(
             dao.upsert(LifecycleStateEntity(enrollmentAckDeliveryKey(server), receipt.key, System.currentTimeMillis()))
         }
 
-        /**
-         * B7: the lowest decision sequence the server has not received. A row captured at or after it waits, so the
-         * server judges it with the decision that covers it.
-         */
-        internal fun pendingDecisionFloor(db: ChronicleDb): Long? =
-            CollectionAckRetryQueue(RoomCollectionAckRetryPersistence(db)).load().mapNotNull { it.decisionSeq }.minOrNull()
-
         fun of(context: Context): CollectionAckRetryQueue =
             CollectionAckRetryQueue(RoomCollectionAckRetryPersistence(ChronicleDb.getInstance(context)))
     }

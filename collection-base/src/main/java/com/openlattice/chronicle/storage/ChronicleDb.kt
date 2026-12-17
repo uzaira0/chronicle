@@ -40,6 +40,8 @@ private const val ENCRYPTED_DB_NAME = "chronicle_encrypted"
         LifecycleStateEntity::class,
         UploadQueueEvidence::class,
         PendingCollectionAckEntity::class,
+        CaptureOrder::class, BackupPayload::class, BackupCopy::class, BackupStatus::class,
+        ReleaseSpan::class, ReleaseCount::class, CapturePolicy::class,
     ],
     version = ChronicleDb.VERSION
 )
@@ -64,11 +66,11 @@ abstract class ChronicleDb : RoomDatabase() {
 
     companion object {
         /** The reset release is version 1; a pre-reset database is refused and kept for recovery. */
-        const val VERSION = 8
+        const val VERSION = 10
         /** Every upgrade from version 1, in order; the builder and the migration test both read this list. */
         val ALL_MIGRATIONS: List<Migration> = listOf(DECISION_SEQ_MIGRATION, STORED_INSTANT_MIGRATION,
             BATTERY_PROVENANCE_MIGRATION, QUEUED_TIME_MIGRATION, SENSOR_CAPTURE_TIME_MIGRATION, QUEUE_CAPTURE_TIME_MIGRATION,
-            SOURCE_ID_MIGRATION)
+            SOURCE_ID_MIGRATION, BACKUP_MIGRATION, REPLAY_MIGRATION)
 
         @Volatile
         private var INSTANCE: ChronicleDb? = null
@@ -151,7 +153,10 @@ private class SchemaRefusalFactory(private val delegate: SupportSQLiteOpenHelper
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
         val room = configuration.callback
         val callback = object : SupportSQLiteOpenHelper.Callback(room.version) {
-            override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
+            override fun onConfigure(db: SupportSQLiteDatabase) {
+                room.onConfigure(db)
+                if (db.version == 0) db.execSQL("PRAGMA auto_vacuum=INCREMENTAL")
+            }
             override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
             override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
                 refused { room.onUpgrade(db, oldVersion, newVersion) }

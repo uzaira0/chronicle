@@ -1,5 +1,9 @@
 package com.openlattice.chronicle.services.sensors
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.storage.nextDecisionSeq
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -20,6 +24,7 @@ import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.lang.reflect.Proxy
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -41,8 +46,11 @@ class LowRateSensorFlushTest {
         db = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java).allowMainThreadQueries()
             .addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
         EnrollmentTestStores.db = db
+        db.nextDecisionSeq()
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(QUEUE_CAPTURE_VERSION_KEY, "1", 0))
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost",
             studyId = "11111111-1111-1111-1111-111111111111", participantId = "p1", sourceRandomDeviceId = "d1"))
+        db.recordDecisionDelivery(checkNotNull(db.uploadServerDao().getConfiguredServer()), 1, 1)
     }
 
     @After fun tearDown() {
@@ -58,6 +66,31 @@ class LowRateSensorFlushTest {
         assertEquals(1, runtime.bufferedCount)
         val posts = upload(runtime)
         assertEquals(listOf(1), posts.map { it.size })
+    }
+
+    @Test fun aLightOnlyQueuePreservesSamplesAcrossForwardAndBackwardClockSteps() {
+        val light = AndroidSensorType.light
+        val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
+        val runtime = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(sensors = setOf(light)),
+            SensorSampleSink(db.sensorSampleDao()), scheduler)
+        val captureZone = ZoneId.systemDefault()
+        val start = OffsetDateTime.parse("2026-12-06T02:00:00Z")
+        val captures = listOf(start, start.plusHours(2), start.minusHours(2))
+        runtime.start()
+        scheduler.runNextExecution()
+        captures.forEach {
+            runtime.recordSample(light, floatArrayOf(18f), 3, it)
+            scheduler.runNextExecution()
+        }
+
+        assertEquals(captures.size, db.sensorSampleDao().count())
+        val posted = upload(runtime).flatten()
+        assertEquals(captures.map { it.toInstant() }.sorted(), posted.map { it.timestamp.toInstant() }.sorted())
+        assertEquals(captures.map { OffsetDateTime.ofInstant(it.toInstant(), captureZone) }.sorted(),
+            posted.map { it.timestamp }.sorted())
+        assertEquals(List(captures.size) { captureZone.id }, posted.map { it.timezone })
+        assertEquals(captures.size, posted.map { it.id }.distinct().size)
+        assertEquals(0, db.sensorSampleDao().count())
     }
 
     @Test fun tabletRatesFitInTheRuntimeBufferBetweenSuccessfulUploads() {

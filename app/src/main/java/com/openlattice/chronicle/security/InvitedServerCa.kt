@@ -234,11 +234,11 @@ internal fun parseInvitedCa(parameter: String): X509Certificate? {
     return runCatching { certificate.verify(certificate.publicKey); certificate }.getOrNull()
 }
 
-/** IP literals in loopback, private and link-local ranges, `localhost` and mDNS `.local` names. */
+/** IP literals in loopback, private and link-local ranges and `localhost`. */
 internal fun isLanHost(host: String): Boolean {
     val name = host.lowercase(Locale.ROOT)
     return when {
-        name == "localhost" || name.endsWith(".local") -> true
+        name == "localhost" -> true
         name.startsWith("[") -> isLanIpv6(name.removePrefix("[").removeSuffix("]"))
         else -> isLanIpv4(name)
     }

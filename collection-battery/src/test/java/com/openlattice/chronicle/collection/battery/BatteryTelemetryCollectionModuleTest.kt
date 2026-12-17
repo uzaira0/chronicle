@@ -46,6 +46,7 @@ class BatteryTelemetryCollectionModuleTest {
 
         override fun count(): Int = inserted.size
         override fun getByIds(ids: List<String>): List<BatterySampleEntry> = inserted.filter { it.id in ids }
+        override fun getOldestForUpload(limit: Int) = getOldest(limit)
         override fun getOldest(limit: Int): List<BatterySampleEntry> = inserted.take(limit)
         override fun deleteByIds(ids: List<String>) {}
         override fun deleteAll() { inserted.clear() }

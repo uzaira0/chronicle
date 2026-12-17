@@ -19,10 +19,11 @@ import okio.DeflaterSink
 import okio.ForwardingSink
 import okio.buffer
 
-/** Exact JSON bytes of one collected upload; Retrofit sends them without a converter. */
-class CollectedUploadBody<T> private constructor(private val bytes: ByteString) : RequestBody() {
+/** Exact bytes of one collected upload; Retrofit sends them without a converter. */
+class CollectedUploadBody<T> private constructor(private val bytes: ByteString, private val protobuf: Boolean = false) : RequestBody() {
     internal fun json(): String = bytes.utf8()
-    override fun contentType() = "application/json; charset=utf-8".toMediaType()
+    override fun contentType() = if (protobuf) "application/x-protobuf".toMediaType()
+        else "application/json; charset=utf-8".toMediaType()
     override fun contentLength(): Long = bytes.size.toLong()
     override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
 
@@ -37,6 +38,11 @@ class CollectedUploadBody<T> private constructor(private val bytes: ByteString) 
          * JSON escaping can grow a 1 MiB queue row past this batch budget.
          */
         const val ROW_BATCH_BUDGET_BYTES = 2L * 1024 * 1024
+
+        internal fun <T> protobuf(bytes: ByteArray): CollectedUploadBody<T> {
+            require(bytes.size <= ROW_BATCH_BUDGET_BYTES)
+            return CollectedUploadBody(Buffer().write(bytes).readByteString(), protobuf = true)
+        }
 
         /** A JSON array of [rows], or null when it would exceed the batch budget (the request budget for one row). */
         fun <T> encode(rows: List<T>, elementType: Type): CollectedUploadBody<T>? =
@@ -58,7 +64,7 @@ class CollectedUploadBody<T> private constructor(private val bytes: ByteString) 
                 }
             }.buffer()
             return try {
-                ChronicleJson.adapter<Any>(type).toJson(JsonWriter.of(sink), value)
+                ChronicleJson.wire.adapter<Any>(type).serializeNulls().toJson(JsonWriter.of(sink), value)
                 sink.flush()
                 CollectedUploadBody(output.readByteString())
             } catch (_: BodyBudgetExceeded) {
@@ -70,12 +76,7 @@ class CollectedUploadBody<T> private constructor(private val bytes: ByteString) 
 
 private class BodyBudgetExceeded : IOException()
 
-/**
- * Sends every collected upload deflated (`Content-Encoding: deflate`, the zlib format of RFC 9110). The server's mobile
- * filter inflates it, bounded by the request budget, before authentication or any handler reads the body, so the JSON a
- * handler sees is [CollectedUploadBody]'s exact bytes. Enrolled uploads authenticate with the device key; no signature
- * covers their body.
- */
+/** Use zlib only for collected uploads where it saves more than 64 bytes. */
 internal object DeflateCollectedUploads : Interceptor {
     const val CONTENT_ENCODING = "Content-Encoding"
     const val DEFLATE = "deflate"
@@ -84,11 +85,15 @@ internal object DeflateCollectedUploads : Interceptor {
         val request = chain.request()
         val body = request.body as? CollectedUploadBody<*> ?: return chain.proceed(request)
         if (request.header(CONTENT_ENCODING) != null) return chain.proceed(request)
+        val compressed = deflate(body) ?: return chain.proceed(request)
         return chain.proceed(request.newBuilder().header(CONTENT_ENCODING, DEFLATE)
-            .method(request.method, deflate(body).toRequestBody(body.contentType())).build())
+            .method(request.method, compressed.toRequestBody(body.contentType())).build())
     }
 
-    /** The bytes that travel for [body]. */
-    fun deflate(body: CollectedUploadBody<*>): ByteString =
-        Buffer().also { output -> DeflaterSink(output, Deflater()).buffer().use { body.writeTo(it) } }.readByteString()
+    fun deflate(body: CollectedUploadBody<*>): ByteString? {
+        if (body.contentLength() < 1024) return null
+        val output = Buffer()
+        DeflaterSink(output, Deflater()).buffer().use { body.writeTo(it) }
+        return if (output.size + 64 < body.contentLength()) output.readByteString() else null
+    }
 }

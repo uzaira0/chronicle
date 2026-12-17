@@ -26,7 +26,6 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.util.NavigableMap
 import java.util.TreeMap
-import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 class UsageClockCheckpointTest {
@@ -154,7 +153,7 @@ class UsageClockCheckpointTest {
 
         db.close()
         db = openDatabase()
-        val wire = mapUsageSamplesForUpload(queued(), UUID(0, 1), "synthetic")
+        val wire = mapUsageSamplesForUpload(queued())
             .filterIsInstance<ChronicleUsageEvent>()
         assertEquals(ids, wire.map { it.clientEventId })
         assertEquals(listOf(event.timestamp, event.timestamp), wire.map { it.timestamp })

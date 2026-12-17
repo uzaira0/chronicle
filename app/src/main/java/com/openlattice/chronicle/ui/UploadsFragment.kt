@@ -17,6 +17,7 @@ import com.openlattice.chronicle.collection.state.AMBIGUOUS_CAPTURE_CLOCK
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.activeModulePermissionStatus
 import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
+import com.openlattice.chronicle.services.upload.CUTOFF_UNRESOLVED
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
@@ -68,9 +69,14 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
         val app = requireContext().applicationContext
         val copy = app.copyResolver()
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-            refreshDashboardCard({ PendingUploadCounter.snapshot(ChronicleDb.getInstance(app)) }) { pending ->
-                view.findViewById<TextView>(R.id.uploadsRemaining).text = pending?.let {
-                    getString(R.string.uploads_remaining, it.total)
+            refreshDashboardCard({
+                val db = ChronicleDb.getInstance(app)
+                PendingUploadCounter.snapshot(db) to PendingUploadCounter.deletedAtStop(app, db)
+            }) { snapshot ->
+                val pending = snapshot?.first
+                view.findViewById<TextView>(R.id.uploadsRemaining).text = snapshot?.let { (counts, deleted) ->
+                    val remaining = getString(R.string.uploads_remaining, counts.total)
+                    if (deleted == 0L) remaining else remaining + "\n" + getString(R.string.uploads_deleted_at_stop, deleted)
                 } ?: getString(R.string.dashboard_uploads_unavailable)
                 view.findViewById<TextView>(R.id.uploadsBreakdown).text = pending?.let {
                     renderPendingUploads(it, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, BuildConfig.HAS_APP_NETWORK_USAGE, copy)
@@ -127,12 +133,7 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
             held = when {
                 counts == null -> getString(R.string.dashboard_held_uploads_unavailable)
                 counts.isEmpty() -> ""
-                else -> getString(
-                    R.string.uploads_held_captures,
-                    counts[AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING.name] ?: 0,
-                    counts[AMBIGUOUS_CAPTURE_CLOCK] ?: 0,
-                    counts[AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE.name] ?: 0,
-                )
+                else -> renderHeldCaptures(app, counts)
             }
             bindHistory()
         }
@@ -327,6 +328,7 @@ private fun LocalUploadIssueLabel?.labelResource(): Int = when (this) {
         LocalOperationalIssue.DIRECT_BOOT_CORRUPT_RECORD -> R.string.uploads_issue_direct_boot_corrupt_record
         LocalOperationalIssue.COLLECTION_PAUSED_STORAGE -> R.string.uploads_issue_collection_paused_storage
         LocalOperationalIssue.COLLECTION_ACCESS_MISSING -> R.string.uploads_issue_collection_access_missing
+        LocalOperationalIssue.USAGE_HISTORY_EXPIRED -> R.string.uploads_issue_usage_history_expired
     }
     is LocalUploadIssueLabel.Failure -> when (issue) {
         UploadFailureIssue.HTTP_SERVER_ERROR -> R.string.uploads_issue_http_server_error
@@ -339,3 +341,11 @@ private fun LocalUploadIssueLabel?.labelResource(): Int = when (this) {
     }
     null -> R.string.uploads_issue_unknown
 }
+
+internal fun renderHeldCaptures(context: Context, counts: Map<String, Int>): String = context.getString(
+    R.string.uploads_held_captures,
+    counts[AndroidCaptureHoldReason.ORIGINAL_AUTHORIZATION_MISSING.name] ?: 0,
+    counts[AMBIGUOUS_CAPTURE_CLOCK] ?: 0,
+    counts[AndroidCaptureHoldReason.SERVER_REFUSED_CAPTURE.name] ?: 0,
+    counts[CUTOFF_UNRESOLVED] ?: 0,
+)

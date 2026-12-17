@@ -17,6 +17,8 @@ import com.openlattice.chronicle.constants.NotificationType
 import com.openlattice.chronicle.security.CallDeadline
 import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.security.ResponseSizeLimitInterceptor
+import com.openlattice.chronicle.services.upload.BackupResponse
+import com.openlattice.chronicle.services.upload.RetryAfter
 import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
 import com.openlattice.chronicle.services.upload.DeflateCollectedUploads
@@ -238,6 +240,8 @@ object Utils {
             .followRedirects(false)
             .followSslRedirects(false)
             .addInterceptor(CallDeadline.interceptor)
+            .addInterceptor(RetryAfter)
+            .addInterceptor(BackupResponse.interceptor)
             // Resolve server messages using the participant's language.
             .addInterceptor { chain ->
                 chain.proceed(
@@ -246,7 +250,7 @@ object Utils {
                         .build()
                 )
             }
-            // Collected uploads go deflated; the server inflates them before reading.
+            // Compress collected uploads when the savings justify it.
             .addInterceptor(DeflateCollectedUploads)
             // The server's release, which decides when rows it refused by name are sent again.
             .addInterceptor { chain ->
@@ -258,6 +262,7 @@ object Utils {
             // Application interceptors see the body after OkHttp's transparent gzip expansion.
             .addInterceptor(ResponseSizeLimitInterceptor())
             .addNetworkInterceptor(ResponseSizeLimitInterceptor())
+            .addNetworkInterceptor(RetryAfter.boundSeconds)
         val transport = if (InvitedServerCa.acceptsOrigin(trustedBaseUrl)) {
             InvitedServerCa.Transport(trustedBaseUrl, httpClientBuilder.build())
         } else {
@@ -266,7 +271,7 @@ object Utils {
         return Retrofit.Builder()
             .baseUrl("$trustedBaseUrl/")
             .callFactory(transport)
-            .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi).withNullSerialization())
+            .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.wire).withNullSerialization())
             .addCallAdapterFactory(ChronicleCallAdapterFactory())
             .build()
     }

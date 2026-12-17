@@ -6,19 +6,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+internal fun legacyDeviceSnapshot(device: AndroidDevice, reservedId: String): String {
+    val json = encodePendingEnrollmentSourceDevice(device.copy(device = reservedId))
+    return json.dropLast(1) + ""","randomDeviceId":"$reservedId"}"""
+}
+
 class EnrollmentReplayProtocolTest {
 
     @Test
-    fun sourceDeviceSnapshotRoundTripsExactlyAndMustMatchTheBoundHeaderId() {
+    fun sourceDeviceSnapshotRoundTripsAndRejectsTheReservedIdInMetadata() {
         val sourceDevice = AndroidDevice(
-            device = SOURCE_RANDOM_DEVICE_ID,
+            device = "hardware-at-first-attempt",
             model = "model-at-first-attempt",
             codename = "codename-at-first-attempt",
             brand = "brand-at-first-attempt",
             osVersion = "14",
             sdkVersion = "34",
             product = "product-at-first-attempt",
-            randomDeviceId = SOURCE_RANDOM_DEVICE_ID,
             additionalInfo = emptyMap(),
             fcmRegistrationToken = "",
         )
@@ -26,12 +30,18 @@ class EnrollmentReplayProtocolTest {
         val pending = pendingRequest(sourceDeviceJson = snapshot)
 
         assertEquals(sourceDevice, decodePendingEnrollmentSourceDevice(pending))
-        assertEquals(
-            null,
-            decodePendingEnrollmentSourceDevice(
-                pendingRequest(sourceDeviceJson = snapshot, sourceRandomDeviceId = "different-device"),
-            ),
-        )
+        assertFalse(snapshot.contains(SOURCE_RANDOM_DEVICE_ID))
+        val oldSnapshot = legacyDeviceSnapshot(sourceDevice, SOURCE_RANDOM_DEVICE_ID)
+        val oldRequest = pendingRequest(oldSnapshot)
+        assertEquals(sourceDevice.copy(device = "unknown"), decodePendingEnrollmentSourceDevice(oldRequest))
+        assertEquals(null, decodePendingEnrollmentSourceDevice(oldRequest.copy(sourceRandomDeviceId = "different-device")))
+        val mismatched = oldSnapshot.replaceFirst(SOURCE_RANDOM_DEVICE_ID, "other")
+        assertEquals(null, decodePendingEnrollmentSourceDevice(pendingRequest(mismatched)))
+        for (contaminated in listOf(sourceDevice.copy(device = SOURCE_RANDOM_DEVICE_ID),
+            sourceDevice.copy(additionalInfo = mapOf("alias" to SOURCE_RANDOM_DEVICE_ID)))) {
+            val request = pendingRequest(sourceDeviceJson = encodePendingEnrollmentSourceDevice(contaminated))
+            assertEquals(null, decodePendingEnrollmentSourceDevice(request))
+        }
     }
 
     @Test
@@ -49,14 +59,13 @@ class EnrollmentReplayProtocolTest {
 
     private fun pendingRequest(
         sourceDeviceJson: String = SOURCE_DEVICE_JSON,
-        sourceRandomDeviceId: String = SOURCE_RANDOM_DEVICE_ID,
     ): PendingEnrollmentReplayRequest = PendingEnrollmentReplayRequest(
         serverId = 7,
         ownerNonce = "reservation-owner",
         serverUrl = "https://study.example",
         studyId = STUDY_ID,
         participantId = PARTICIPANT_ID,
-        sourceRandomDeviceId = sourceRandomDeviceId,
+        sourceRandomDeviceId = SOURCE_RANDOM_DEVICE_ID,
         sourceDeviceJson = sourceDeviceJson,
         manifestDigest = MANIFEST_DIGEST,
         attemptId = ATTEMPT_ID,
@@ -70,7 +79,7 @@ class EnrollmentReplayProtocolTest {
         const val PARTICIPANT_ID = "participant-a"
         const val SOURCE_RANDOM_DEVICE_ID = "22222222-2222-2222-2222-222222222222"
         const val SOURCE_DEVICE_JSON =
-            "{\"@class\":\"com.openlattice.chronicle.sources.AndroidDevice\",\"device\":\"$SOURCE_RANDOM_DEVICE_ID\"}"
+            "{\"@class\":\"com.openlattice.chronicle.sources.AndroidDevice\",\"device\":\"hardware\"}"
         const val MANIFEST_DIGEST =
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         const val ATTEMPT_ID = "33333333-3333-3333-3333-333333333333"

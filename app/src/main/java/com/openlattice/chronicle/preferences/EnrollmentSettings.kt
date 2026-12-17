@@ -96,7 +96,7 @@ class EnrollmentSettings(private val context: Context) {
         return configuredEnrollment(strictStorage)?.enabled == true
     }
 
-    private fun configuredEnrollment(strictStorage: Boolean): UploadServerEntity? {
+    internal fun configuredEnrollment(strictStorage: Boolean): UploadServerEntity? {
         if (!hasEnrollmentIdentity()) return null
         val server = try {
             chronicleDb.uploadServerDao().getConfiguredServer()
@@ -396,15 +396,14 @@ private fun SharedPreferences.Editor.removeEnrollmentIdentity() =
         .remove(IDENTIFY_USER)
         .remove(CURRENT_USER)
 
-fun getDevice(randomDeviceId: String): AndroidDevice {
+fun getDevice(): AndroidDevice {
     return AndroidDevice(
-        randomDeviceId,
+        Build.DEVICE,
         Build.MODEL,
         Build.VERSION.CODENAME,
         Build.BRAND,
         Build.VERSION.RELEASE,
         Build.VERSION.SDK_INT.toString(),
         Build.PRODUCT,
-        randomDeviceId,
     )
 }

@@ -26,6 +26,7 @@ import com.openlattice.chronicle.collection.usage.UsageModulePersistence
 import com.openlattice.chronicle.collection.usage.UsagePollOutcome
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.services.upload.LOCAL_STORAGE_RESERVE_BYTES
 import com.openlattice.chronicle.services.upload.UploadWorkerDelegate
 import com.openlattice.chronicle.services.upload.decodedUploadBody
 import com.openlattice.chronicle.services.usage.collectUsage
@@ -35,7 +36,7 @@ import com.openlattice.chronicle.storage.UserQueueEntry
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.queueKey
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
-import com.openlattice.chronicle.storage.nextDecisionSeq
+import com.openlattice.chronicle.storage.DECISION_SEQ_KEY
 import java.io.IOException
 import java.time.Duration
 import java.util.NavigableMap
@@ -362,7 +363,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
     @Test fun reconsentBeforeAccessReturnsDoesNotRewriteTheOldRevisionsDecisionEvidence() {
         stopOnPersistenceWorker {
             fence.accepted(setOf(AndroidCollectionSource.USAGE_EVENTS, activity, user))
-            assertEquals(1L, db.nextDecisionSeq())
+            assertEquals("1", db.lifecycleStateDao().get(DECISION_SEQ_KEY)?.value)
         }
         foreground(now(), "BeforeActivity")
         advanceClock()
@@ -417,5 +418,42 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         assertTrue(persist(poll(start + 900)))
         assertEquals(listOf(Triple("1", "MainActivity", "participant-A"),
             Triple("1", "MainActivity", "participant-A")), uploadedEvents())
+    }
+
+    @Test fun storageRefusalDuringThePollRetriesAndDeliversTheWholeGapOnce() {
+        assertTrue(onPersistenceWorker { collectUsage(context) })
+        val scope = checkNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS))
+        val checkpoints = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
+        val start = checkpoints.readPreviousPollTimestamp()
+        foreground(advanceClock(), "BeforePause")
+        advanceClock()
+        CountingUsage.onRead = { _, _ -> StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES - 1) }
+        val attempt = try {
+            runCatching { onPersistenceWorker { collectUsage(context) } }
+        } finally {
+            CountingUsage.onRead = null
+        }
+        assertEquals(start, checkpoints.readPreviousPollTimestamp())
+        assertEquals(0, db.queueEntryData().getSize())
+        assertTrue(ResearchPersistenceGate.isStorageFailure(checkNotNull(attempt.exceptionOrNull())))
+
+        fun retryCount() = db.openHelper.readableDatabase.query(
+            "SELECT COUNT(*) FROM lifecycle_state WHERE value='pending_retry'",
+        ).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(1, retryCount())
+        foreground(advanceClock(Duration.ofMinutes(16).toMillis()), "DuringPause")
+        StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES - 1)
+        assertTrue(onPersistenceWorker { collectUsage(context) })
+        assertEquals(start, checkpoints.readPreviousPollTimestamp())
+
+        StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES)
+        advanceClock()
+        assertTrue(onPersistenceWorker { collectUsage(context) })
+        advanceClock()
+        assertTrue(onPersistenceWorker { collectUsage(context) })
+        val sent = upload().flatMap { it.second }.sortedBy { it.timestamp }
+        assertEquals(0, retryCount())
+        assertEquals(listOf("BeforePause", "DuringPause"), sent.map { it.activityClass })
+        assertEquals(2, sent.map { checkNotNull(it.clientEventId) }.toSet().size)
     }
 }

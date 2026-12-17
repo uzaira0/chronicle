@@ -64,7 +64,8 @@ internal object ActivityHealthCollectors : ActivityHealthCollection {
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidSleepEvent::class.java,
-                    getOldest = { delegate.db.sleepSampleDao().getOldest(it) },
+                    getOldest = { delegate.db.sleepSampleDao().getOldestForUpload(it) },
+                    getByIds = { delegate.db.sleepSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidSleepEvent() },
                     table = UploadQueueTable.SLEEP,
@@ -81,7 +82,8 @@ internal object ActivityHealthCollectors : ActivityHealthCollection {
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidActivityRecognitionEvent::class.java,
-                    getOldest = { delegate.db.activityRecognitionSampleDao().getOldest(it) },
+                    getOldest = { delegate.db.activityRecognitionSampleDao().getOldestForUpload(it) },
+                    getByIds = { delegate.db.activityRecognitionSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidActivityRecognitionEvent() },
                     table = UploadQueueTable.ACTIVITY_RECOGNITION,
@@ -98,7 +100,8 @@ internal object ActivityHealthCollectors : ActivityHealthCollection {
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidHealthMetricEvent::class.java,
-                    getOldest = { delegate.db.healthMetricSampleDao().getOldest(it) },
+                    getOldest = { delegate.db.healthMetricSampleDao().getOldestForUpload(it) },
+                    getByIds = { delegate.db.healthMetricSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidHealthMetricEvent() },
                     table = UploadQueueTable.HEALTH_CONNECT,

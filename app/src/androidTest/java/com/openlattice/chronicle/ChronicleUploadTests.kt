@@ -1,12 +1,10 @@
 package com.openlattice.chronicle
 
-import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
-import com.openlattice.chronicle.serialization.JsonSerializer
-import com.openlattice.chronicle.sources.AndroidDevice
+import com.openlattice.chronicle.preferences.getDevice
 import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -14,6 +12,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -26,6 +25,7 @@ import java.util.*
 @RunWith(AndroidJUnit4::class)
 class ChronicleUploadTests {
     companion object ChronicleDbHolder {
+        private const val DEVICE_ID = "test-device-00000000-0000-0000-0000-000000000000"
         lateinit var chronicleStudyApi: ChronicleStudyApi
 
         @BeforeClass
@@ -40,7 +40,8 @@ class ChronicleUploadTests {
                     )
                     val requestJson = Buffer().also { request.body?.writeTo(it) }.readUtf8()
                     assertTrue(requestJson.contains("\"@class\":\"com.openlattice.chronicle.sources.AndroidDevice\""))
-                    assertTrue(requestJson.contains("test-device-00000000-0000-0000-0000-000000000000"))
+                    assertEquals(DEVICE_ID, request.header("X-Chronicle-Random-Device-Id"))
+                    assertFalse(requestJson.contains(DEVICE_ID))
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
@@ -67,18 +68,10 @@ class ChronicleUploadTests {
 
     @Test
     fun testChronicleEnrollRequestUsesBcmPath() {
-        // Use a fixed test UUID instead of Android ID to avoid leaking hardware identifiers
-        val randomDeviceId = "test-device-00000000-0000-0000-0000-000000000000"
-
-        val device = AndroidDevice(randomDeviceId, Build.MODEL, Build.VERSION.CODENAME, Build.BRAND, Build.DISPLAY, Build.VERSION.SDK_INT.toString(),
-            Build.PRODUCT, randomDeviceId, mapOf())
         val studyId = UUID.fromString("28d661b8-a45a-41b6-aec4-ed9988fa28dc")
         val participantId = "participant1"
 
-        val deviceJson = JsonSerializer.toJson<com.openlattice.chronicle.sources.SourceDevice>(device)
-
-        val response = chronicleStudyApi.enroll(studyId, participantId, randomDeviceId, device)
-        assertTrue(deviceJson.contains(randomDeviceId))
+        val response = chronicleStudyApi.enroll(studyId, participantId, DEVICE_ID, getDevice())
         assertEquals(UUID.fromString("11111111-1111-1111-1111-111111111111"), response.chronicleId)
         assertEquals("ck_test", response.apiKey)
     }

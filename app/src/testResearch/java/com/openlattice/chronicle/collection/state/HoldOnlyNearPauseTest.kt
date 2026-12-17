@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import android.os.SystemClock
 import android.provider.Settings
 import com.openlattice.chronicle.android.AndroidSensorType
@@ -7,6 +8,7 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.data.CaptureWindow
@@ -151,9 +153,16 @@ class HoldOnlyNearPauseTest : ResearchErasureTestFixture() {
         assertEquals(listOf(UploadQueueEvidence(UploadQueueTable.BATTERY.name, "battery-out", 7, 12, queuedBy)),
             db.uploadQueueEvidenceDao().get(UploadQueueTable.BATTERY.name, listOf("battery-out")))
 
+        db.recordDecisionDelivery(owner, 7, 12)
         val sent = mutableListOf<UUID>()
-        withStudyApi(onCall = { args -> sent += decodedUploadBody<ChronicleData>(args[3]!!).map { (it as ChronicleUsageEvent).clientEventId!! } }) {
-            method -> check(method == "uploadAndroidUsageEventData"); UploadReceipt(sent.toSet(), emptySet(), sent.size)
+        withStudyApi(onCall = { args ->
+            val headers = args[2] as Map<*, *>
+            assertEquals("7", headers[CollectionUploadEvidence.SETTINGS_VERSION_HEADER])
+            assertEquals("12", headers[CollectionUploadEvidence.DECISION_SEQ_HEADER])
+            sent += decodedUploadBody<ChronicleData>(args[3]!!).map { (it as ChronicleUsageEvent).clientEventId!! }
+        }) { method ->
+            check(method == "uploadAndroidUsageEventData")
+            UploadReceipt(sent.toSet(), emptySet(), settingsVersion = 7)
         }.use {
             repeat(2) { assertEquals(0, onPersistenceWorker { UploadWorkerDelegate(context, db).execute() }) }
         }

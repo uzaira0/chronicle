@@ -40,11 +40,11 @@ class InvitedServerCaTest {
     @Test fun acceptsOnlyLanOrigins() {
         listOf(
             "https://192.168.1.50:8443", "https://10.0.0.2", "https://172.16.0.1", "https://172.31.255.254",
-            "https://127.0.0.1:443", "https://169.254.3.4", "https://localhost:9443", "https://lab-mac.local",
+            "https://127.0.0.1:443", "https://169.254.3.4", "https://localhost:9443",
             "https://[fd00::5]:8443", "https://[fe80::1]", "https://[::1]",
         ).forEach { assertTrue(it, InvitedServerCa.acceptsOrigin(it)) }
         listOf(
-            "https://chronicle.example.org", "https://8.8.8.8", "https://172.32.0.1", "https://192.169.1.1",
+            "https://chronicle.local", "https://chronicle.example.org", "https://8.8.8.8", "https://172.32.0.1", "https://192.169.1.1",
             "https://11.0.0.1", "https://[2001:db8::1]", "http://192.168.1.50", "https://192.168.1",
             "https://192.168.1.500", "https://local.example.org", "not a url",
             "https://010.0.0.1", "https://0127.0.0.1", "https://2130706433", "https://0x7f000001",

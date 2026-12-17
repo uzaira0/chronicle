@@ -1,9 +1,14 @@
 package com.openlattice.chronicle.serialization
 
+import androidx.annotation.Keep
+import com.openlattice.chronicle.services.upload.DedicatedRowReceipt
+import com.openlattice.chronicle.android.DiscardedRow
+import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.api.EnrollmentResponse
+import com.openlattice.chronicle.api.OperationalUploadReceipt
 import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidSourceSetting
@@ -11,6 +16,7 @@ import com.openlattice.chronicle.collection.CollectionPlatform
 import com.openlattice.chronicle.collection.CollectionSettings
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.data.PurgeCutoff
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.sources.AndroidDevice
 import com.openlattice.chronicle.sources.IOSDevice
@@ -28,12 +34,17 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.lang.reflect.Type
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 /** Canonical network and persistence JSON boundary for the Android app. */
 object ChronicleJson {
-    val moshi: Moshi = Moshi.Builder()
-        .add(PlatformValueJsonAdapters())
+    // Keep stored queue bytes stable when changing request timestamps.
+    val moshi = build(wireDates = false)
+    val wire = build(wireDates = true)
+
+    private fun build(wireDates: Boolean): Moshi = Moshi.Builder()
+        .add(PlatformValueJsonAdapters(wireDates))
         .add(NameStableEnumJsonAdapterFactory)
         .add(EnrollmentResponse::class.java, EnrollmentResponseJsonAdapter())
         .add(AndroidCollectionSettingsJsonAdapterFactory)
@@ -94,9 +105,72 @@ private object NameStableEnumJsonAdapterFactory : JsonAdapter.Factory {
     }
 }
 
-private class PlatformValueJsonAdapters {
+// Decode the arrays before converting them to sets, which would conceal duplicate acknowledgments.
+@Keep private data class ReceiptJson(
+    val acceptedIds: List<UUID?>,
+    val discardedIds: List<UUID?>,
+    val settingsVersion: Int = 0,
+    val discarded: List<DiscardedRow> = emptyList(),
+)
+
+private class PlatformValueJsonAdapters(private val wireDates: Boolean) {
+    // IDs are opaque. Moshi's ordinary String adapter also accepts JSON numbers.
+    @FromJson
+    fun dedicatedReceipt(reader: JsonReader): DedicatedRowReceipt {
+        var ids: List<String>? = null
+        var version: Int? = null
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "acceptedIds" -> {
+                    require(ids == null)
+                    reader.beginArray()
+                    ids = buildList {
+                        while (reader.hasNext()) {
+                            require(reader.peek() == JsonReader.Token.STRING)
+                            add(reader.nextString().also { require(it.isNotBlank()) })
+                        }
+                    }
+                    reader.endArray()
+                }
+                "settingsVersion" -> {
+                    require(version == null && reader.peek() == JsonReader.Token.NUMBER)
+                    version = reader.nextInt()
+                }
+                else -> throw JsonDataException("Unexpected dedicated receipt field")
+            }
+        }
+        reader.endObject()
+        return DedicatedRowReceipt(requireNotNull(ids), requireNotNull(version))
+    }
+
+    @FromJson
+    fun receiptFromJson(value: ReceiptJson): UploadReceipt {
+        if (value.settingsVersion <= 0) throw JsonDataException("Missing research receipt revision")
+        return checkedReceipt(value)
+    }
+
+    @FromJson
+    fun operationalReceiptFromJson(value: ReceiptJson): OperationalUploadReceipt {
+        if (value.settingsVersion != 0 || value.discarded.isNotEmpty()) {
+            throw JsonDataException("Unexpected operational receipt metadata")
+        }
+        return OperationalUploadReceipt(checkedReceipt(value))
+    }
+
+    private fun checkedReceipt(value: ReceiptJson): UploadReceipt {
+        val accepted = value.acceptedIds.filterNotNull().toSet()
+        val discarded = value.discardedIds.filterNotNull().toSet()
+        if (accepted.size != value.acceptedIds.size || discarded.size != value.discardedIds.size ||
+            accepted.any { it in discarded }) {
+            throw JsonDataException("Invalid upload receipt IDs")
+        }
+        return UploadReceipt(accepted, discarded, value.settingsVersion, value.discarded)
+    }
+
     @ToJson
-    fun offsetDateTimeToJson(value: OffsetDateTime): String = value.toString()
+    fun offsetDateTimeToJson(value: OffsetDateTime): String =
+        if (wireDates) DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(value) else value.toString()
 
     @FromJson
     fun offsetDateTimeFromJson(value: String): OffsetDateTime = OffsetDateTime.parse(value)
@@ -149,12 +223,19 @@ private class EnrollmentResponseJsonAdapter : JsonAdapter<EnrollmentResponse>() 
         var enrollmentId: UUID? = null
         var apiKey: String? = null
         var hardStopGeneration: Long? = null
+        var purgeCutoff: PurgeCutoff? = null
+        var seenCutoff = false
         reader.beginObject()
         while (reader.hasNext()) {
             when (reader.nextName()) {
                 "chronicleId" -> chronicleId = readRequiredUuid(reader, "chronicleId")
                 "enrollmentId" -> enrollmentId = readNullableUuid(reader, "enrollmentId")
                 "apiKey" -> apiKey = readNullableString(reader, "apiKey")
+                "purgeCutoff" -> {
+                    if (seenCutoff) throw JsonDataException("Duplicate purgeCutoff")
+                    seenCutoff = true
+                    purgeCutoff = ChronicleJson.moshi.adapter(PurgeCutoff::class.java).nullSafe().fromJson(reader)
+                }
                 "hardStopGeneration" -> hardStopGeneration = if (reader.peek() == JsonReader.Token.NULL) {
                     reader.nextNull<Long>()
                 } else reader.nextLong().also { require(it >= 0) { "Negative hard-stop generation" } }
@@ -168,6 +249,7 @@ private class EnrollmentResponseJsonAdapter : JsonAdapter<EnrollmentResponse>() 
             enrollmentId = enrollmentId,
             apiKey = apiKey,
             hardStopGeneration = hardStopGeneration,
+            purgeCutoff = purgeCutoff,
         )
     }
 
@@ -183,6 +265,10 @@ private class EnrollmentResponseJsonAdapter : JsonAdapter<EnrollmentResponse>() 
         writer.name("apiKey")
         value.apiKey?.let(writer::value) ?: writer.nullValue()
         writer.name("hardStopGeneration").value(value.hardStopGeneration)
+        value.purgeCutoff?.let {
+            writer.name("purgeCutoff")
+            ChronicleJson.moshi.adapter(PurgeCutoff::class.java).toJson(writer, it)
+        }
         writer.endObject()
     }
 

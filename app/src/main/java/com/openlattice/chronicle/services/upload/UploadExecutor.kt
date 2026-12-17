@@ -7,6 +7,7 @@ import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
+import com.openlattice.chronicle.services.enrollment.enqueueEnrollmentStatusRefresh
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.UploadQueueTable
@@ -34,7 +35,15 @@ class UploadExecutor(
 ) {
     /** @return 1 when the run failed and its rows stay queued, otherwise 0. */
     fun uploadForServer(server: UploadServerEntity, stopped: () -> Boolean, onFailure: (Exception) -> Unit): Int {
-        val stream = UsageStream(server, studyApiFor(server))
+        val api = studyApiFor(server)
+        // A later capture can keep returning 503 until an earlier held decision is restored.
+        var accessRefused = false
+        db.restoreHeldDecisions(server, api, stopped) { accessRefused = true }
+        if (accessRefused) {
+            enqueueEnrollmentStatusRefresh(context)
+            return 1
+        }
+        val stream = UsageStream(server, api)
         val failures = QueueUpload(context, db, server, stream).execute(stopped, MAX_USAGE_BATCHES_PER_RUN, onFailure)
         stream.latest?.let { updateUploadInfo(context, it) }
         return failures
@@ -56,16 +65,36 @@ class UploadExecutor(
 
         override fun next(limit: Int): List<UsageItem> {
             while (true) {
-                val rows = queue.getEntriesAfter(cursor?.writeTimestamp ?: Long.MIN_VALUE, cursor?.id ?: Long.MIN_VALUE, limit)
+                val rows = queue.getUploadEntriesAfter(cursor?.writeTimestamp ?: Long.MIN_VALUE, cursor?.id ?: Long.MIN_VALUE, limit)
                 if (rows.isEmpty()) return emptyList()
                 val captures = db.uploadQueueEvidenceDao().get(UploadQueueTable.USAGE.name, rows.map { it.queueKey })
                     .associate { it.rowId to (it.settingsVersion to it.decisionSeq) }
                 val revision = rows.takeWhile { captures[it.queueKey] == captures[rows.first().queueKey] }
                 cursor = revision.last()
-                val groups = revision.flatMap(::items).groupBy { (it.sample as? ExtractedUsageEvent)?.clientEventId ?: it }
-                copies = groups.values.filter { it.size > 1 }.associate { it.first() to it.drop(1) }
-                if (groups.isNotEmpty()) return groups.values.map { it.first() }
+                val selected = distinctItems(revision.flatMap(::items))
+                if (selected.isNotEmpty()) return selected
             }
+        }
+
+        override fun retryPage(ids: List<String>): List<UsageItem> {
+            val keys = ids.map { it.substringBeforeLast(':') }.distinct()
+            val rows = db.retryRows(table, keys, queue::getByKeys, QueueEntry::queueKey)
+            // A saved request can contain only part of a physical queue entry.
+            val wanted = ids.toHashSet()
+            val selected = distinctItems(rows.flatMap(::items).filter { quarantineId(it) in wanted })
+                .associateBy(::quarantineId)
+            return ids.mapNotNull(selected::get)
+        }
+
+        // Copies can live in physical rows absent from the wire request. Reload them with the
+        // representative, subject to the same authorization and event checks as any saved ID.
+        override fun retryOrder(rows: List<UsageItem>) = rows + acceptedCopies(rows)
+        override fun acceptedCopies(rows: List<UsageItem>) = rows.flatMap { copies[it].orEmpty() }
+
+        private fun distinctItems(items: List<UsageItem>): List<UsageItem> {
+            val groups = items.groupBy { (it.sample as? ExtractedUsageEvent)?.clientEventId ?: it }
+            copies = groups.values.filter { it.size > 1 }.associate { it.first() to it.drop(1) }
+            return groups.values.map { it.first() }
         }
 
         private fun items(row: QueueEntry): List<UsageItem> {
@@ -87,13 +116,13 @@ class UploadExecutor(
 
         override fun rowId(item: UsageItem) = item.row.queueKey
         override fun toWire(item: UsageItem) =
-            mapUsageSamplesForUpload(listOf(item.sample), studyId, server.participantId).single()
+            mapUsageSamplesForUpload(listOf(item.sample)).single()
         override fun post(headers: Map<String, String>, body: CollectedUploadBody<ChronicleSample>) =
-            api.uploadAndroidUsageEventData(studyId, server.participantId, headers, body)
+            UuidReceipt(api.uploadAndroidUsageEventData(studyId, server.participantId, headers, body))
 
         override fun remove(done: List<UsageItem>, accepted: List<UsageItem>) {
             // A successful receipt settles replay copies; a hold on one copy says nothing about the others' evidence.
-            val settled = done + accepted.flatMap { copies[it].orEmpty() }
+            val settled = done + acceptedCopies(accepted)
             settled.groupBy { it.row }.forEach { (row, finished) ->
                 val indexes = finished.mapTo(hashSetOf()) { it.index }
                 val remaining = JsonSerializer.deserializeQueueEntry(row.data).filterIndexed { index, _ -> index !in indexes }

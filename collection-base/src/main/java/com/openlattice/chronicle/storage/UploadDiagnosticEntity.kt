@@ -16,7 +16,7 @@ enum class DiagnosticDeliveryState {
 }
 
 /**
- * One immutable occurrence: [count] equivalent failures at one instant ([firstOccurredAt] equals [lastOccurredAt]).
+ * One immutable occurrence or uncovered usage interval. Only the latter has distinct timestamps.
  * Rows are never merged, because only the server knows the participation window that may separate two occurrences.
  * Local history is independent of the mutable upload destination and its foreign keys.
  */

@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.upload
 import android.content.Context
 import android.util.Log
 import com.openlattice.chronicle.api.CollectedUploadHeaders
+import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
@@ -31,7 +32,23 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             importHeldCaptureDiagnostics(db, server, observedAt)
         }
         val pending = store.pending()
-        return if (pending.isEmpty()) 0 else uploadBatch(server, store, pending, onFailure)
+        val failures = if (pending.isEmpty()) 0 else uploadBatch(server, store, pending, onFailure)
+        return failures + try {
+            val batch = db.pendingReleases(server) ?: return failures
+            check(exactActiveEnrollmentServer(context, db) == server)
+            val headers = CollectedUploadHeaders(server.sourceRandomDeviceId, server.apiKey).toMap()
+            val api = UploadWorker.getChronicleStudyApi(server.url)
+            val body = checkNotNull(CollectedUploadBody.encodeSnapshot(batch, AndroidReleaseDiagnostics::class.java))
+            val (receipt, backup) = BackupResponse.read {
+                api.uploadAndroidReleaseDiagnostics(UUID.fromString(server.studyId), server.participantId, headers, body).receipt
+            }
+            db.confirmReleases(server, batch, receipt, backup)
+            0
+        } catch (error: Exception) {
+            Log.w(UPLOAD_DIAGNOSTICS_TAG, "Release reports remain queued for retry")
+            onFailure(error)
+            1
+        }
     }
 
     private fun uploadBatch(server: UploadServerEntity, store: LocalUploadDiagnosticsStore,
@@ -46,10 +63,12 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             val api = UploadWorker.getChronicleStudyApi(server.url)
             // A bounded batch of closed issue codes always fits one request.
             val body = checkNotNull(CollectedUploadBody.encode(events, AndroidUploadDiagnosticEvent::class.java))
-            val receipt = api.uploadAndroidUploadDiagnostics(UUID.fromString(server.studyId), server.participantId, headers, body)
+            val (receipt, backup) = BackupResponse.read {
+                api.uploadAndroidUploadDiagnostics(UUID.fromString(server.studyId), server.participantId, headers, body).receipt
+            }
             // A short or malformed receipt throws here, before any row is settled.
             receipt.validateSubmitted(events.mapTo(linkedSetOf()) { UUID.fromString(it.id) })
-            store.settle(receipt)
+            store.settle(receipt, backup)
             0
         } catch (error: Exception) {
             Log.w(UPLOAD_DIAGNOSTICS_TAG, "Upload diagnostics remain queued for retry", error)

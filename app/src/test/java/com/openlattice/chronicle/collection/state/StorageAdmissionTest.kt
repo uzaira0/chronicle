@@ -221,6 +221,10 @@ class StorageAdmissionTest {
         assertFalse(StorageAdmission.cachedAllowed(context))
     }
 
+    @Test fun pauseBelowFiveHundredMiB() {
+        assertTrue(StorageAdmission.shouldPause(499L * 1024 * 1024))
+    }
+
     @Test fun pauseIsOneEpisodeUntilStorageRecovers() {
         val low = LOCAL_STORAGE_RESERVE_BYTES - 1
         assertTrue(StorageAdmission.beginsPauseEpisode(false, low))

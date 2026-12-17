@@ -100,6 +100,10 @@
 -keep class com.openlattice.chronicle.collection.AndroidConnectivityStateEvent { *; }
 -keep class com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent { *; }
 -keep class com.openlattice.chronicle.collection.BatterySample { *; }
+# Moshi reflects the release report and both lists of nested records.
+-keep class com.openlattice.chronicle.collection.AndroidReleaseDiagnostics { *; }
+-keep class com.openlattice.chronicle.collection.UploadLossCount { *; }
+-keep class com.openlattice.chronicle.collection.UploadReleaseSpan { *; }
 -keep class com.openlattice.chronicle.collection.InteractionPolicy { *; }
 # Not the server's Jackson readers in the same package: CollectionSourceDeserializer and the CollectionSettings.kt
 # helpers they call need jackson-databind, which Android excludes (build.gradle); Android reads through Moshi.
@@ -114,6 +118,8 @@
 -keep class com.openlattice.chronicle.android.AndroidSensorSample { *; }
 -if class com.openlattice.chronicle.android.UploadReceipt
 -keep class com.openlattice.chronicle.android.UploadReceipt { *; }
+-if class com.openlattice.chronicle.android.DiscardedRow
+-keep class com.openlattice.chronicle.android.DiscardedRow { *; }
 
 # Moshi's Kotlin adapter loads each property type by its source name from kotlin.Metadata, so an
 # enum field of a kept wire class must keep its class name (BatterySample.chargingState broke every

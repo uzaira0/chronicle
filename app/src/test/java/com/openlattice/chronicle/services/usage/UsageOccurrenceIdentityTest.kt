@@ -87,6 +87,18 @@ class UsageOccurrenceIdentityTest {
         assertFalse(checkNotNull(unconsented.updatedState()).windows.single().includesActivityClass)
     }
 
+    @Test fun rereadAfterProcessDeathKeepsOriginalOccurrenceZoneAndOffsetThroughTheQueue() {
+        val initial = event(start + 1)
+        val berlin = initial.copy(timezone = "Europe/Berlin", timezoneProvenance = "observed_change_log",
+            timestamp = initial.timestamp.withOffsetSameInstant(ZoneOffset.ofHours(1)))
+        val first = poll(listOf(berlin))
+        val original = first.assign(listOf(berlin))
+        val saved = checkNotNull(JsonSerializer.fromJson<UsageIdentityState>(JsonSerializer.toJson(first.updatedState())))
+        val later = listOf(initial.copy(timezoneProvenance = "reported_at_read"))
+        val reread = poll(later, saved, from = start, end = end + 1).assign(later)
+        assertEquals(original, JsonSerializer.deserializeQueueEntry(JsonSerializer.serializeQueueEntry(reread)))
+    }
+
     private fun poll(
         events: List<ExtractedUsageEvent>, state: UsageIdentityState? = null, previous: Long = state?.polledThrough ?: start,
         from: Long = previous, end: Long = this.end, boot: Int = 1, corroborated: Boolean = true,

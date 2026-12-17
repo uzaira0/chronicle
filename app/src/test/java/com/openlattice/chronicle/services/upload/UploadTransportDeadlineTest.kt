@@ -37,9 +37,10 @@ class UploadTransportDeadlineTest {
             upload { body ->
                 // MockWebServer throttles request reads as well as response writes. A tiny
                 // body at one byte per period exercises the old cap in about 32 seconds. The
-                // body travels deflated, so the period comes from the deflated size.
+                // period depends on the actual number of transmitted bytes.
+                val size = DeflateCollectedUploads.deflate(body)?.size?.toLong() ?: body.contentLength()
                 server.enqueue(MockResponse().setBody("OK").throttleBody(1,
-                    TimeUnit.SECONDS.toNanos(32) / DeflateCollectedUploads.deflate(body).size, TimeUnit.NANOSECONDS))
+                    TimeUnit.SECONDS.toNanos(32) / size, TimeUnit.NANOSECONDS))
                 client().newCall(Request.Builder().url(server.url("/upload")).post(body).build())
                     .execute().use { assertEquals(200, it.code) }
             }

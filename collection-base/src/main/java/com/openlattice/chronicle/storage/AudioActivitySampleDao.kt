@@ -19,6 +19,11 @@ interface AudioActivitySampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM audio_activity_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<AudioActivitySampleEntry>
 
+    @Query("""SELECT s.* FROM audio_activity_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='AUDIO_ACTIVITY')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<AudioActivitySampleEntry>
+
     @Transaction
     fun insertAll(samples: List<AudioActivitySampleEntry>) = insertAllUnchecked(
         boundedRows(

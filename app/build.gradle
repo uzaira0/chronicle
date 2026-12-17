@@ -136,8 +136,8 @@ android {
         applicationId "com.bcm.chronicle"
         minSdk = 26
         targetSdk = 36
-        versionCode 99
-        versionName "2026.12.5-internal.open.3"
+        versionCode 103
+        versionName "2026.12.16-internal.open.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
@@ -358,6 +358,36 @@ android {
     namespace 'com.openlattice.chronicle'
 }
 
+// Compile the wire schema with the same pinned release as the runtime.
+def protoSystem = System.getProperty("os.name").startsWith("Mac") ? "osx" : "linux"
+def protoCpu = System.getProperty("os.arch") in ["arm64", "aarch64"] ? "aarch_64" : "x86_64"
+def protoPlatform = "${protoSystem}-${protoCpu}"
+configurations.create("sensorProtoc") {
+    canBeConsumed = false
+    transitive = false
+}
+def burstJava = layout.buildDirectory.dir("generated/sources/sensor/java")
+def generateBursts = tasks.register("generateSensorBursts", Exec) {
+    inputs.files(configurations.sensorProtoc)
+    inputs.file("src/main/proto/sensor_upload.proto")
+    outputs.dir(burstJava)
+    doFirst {
+        def compiler = new File(temporaryDir, "protoc")
+        java.nio.file.Files.copy(configurations.sensorProtoc.singleFile.toPath(), compiler.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        if (!compiler.setExecutable(true, true)) throw new GradleException("Cannot execute protoc")
+        def destination = burstJava.get().asFile
+        destination.mkdirs()
+        def schema = file("src/main/proto")
+        commandLine compiler, "--proto_path=${schema}", "--java_out=lite:${destination}", new File(schema, "sensor_upload.proto")
+    }
+}
+android.sourceSets.open.java.srcDir(burstJava.get().asFile)
+android.sourceSets.research.java.srcDir(burstJava.get().asFile)
+tasks.configureEach { task ->
+    if (task.name ==~ /(?:ksp|compile)(?:Research|Open).*Kotlin/) task.dependsOn(generateBursts)
+}
+
 androidComponents {
     onVariants(selector().all()) { variant ->
         if (variant.name == 'openRelease' && playBundleRequested && releaseCandidateId != 'UNSEALED') {
@@ -445,6 +475,9 @@ ksp {
 ext.activity_version = '1.6.0'
 
 dependencies {
+    sensorProtoc "com.google.protobuf:protoc:3.25.5:${protoPlatform}@exe"
+    openImplementation 'com.google.protobuf:protobuf-javalite:3.25.5'
+    researchImplementation 'com.google.protobuf:protobuf-javalite:3.25.5'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 
     implementation project(':collection-base')

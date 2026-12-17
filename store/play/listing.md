@@ -31,8 +31,11 @@ WHAT A STUDY CAN COLLECT (only when requested and accepted)
 - Unlock identification: after unlock, whether the user is the participant or someone else.
 - Study reminders that open the study's questionnaire page.
 
-Records are encrypted on the device and uploaded only to the enrolled study server. Upload
-diagnostics record failure category, count, timing and HTTP status, never server URLs or error
+Records are encrypted on the device and uploaded only to the enrolled study server.
+After upload, Chronicle may keep an encrypted copy until the server confirms a verified backup
+or releases the copy. If storage runs low, Chronicle can remove copies the server has accepted.
+
+Upload diagnostics record failure category, count, timing and HTTP status, never server URLs or error
 text. They also report counts and occurrence times of app crashes, native crashes and app not responding events,
 without stack traces. They are uploaded after connectivity recovers and kept on the device until the enrollment
 is erased or Chronicle is uninstalled.

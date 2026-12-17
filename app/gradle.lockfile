@@ -108,6 +108,7 @@ com.google.guava:failureaccess:1.0.3=amazonReleaseRuntimeClasspath,openReleaseRu
 com.google.guava:guava:33.7.2-android=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
 com.google.j2objc:j2objc-annotations:3.1=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
+com.google.protobuf:protobuf-javalite:3.25.5=openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
 com.mikepenz:aboutlibraries-core-android:14.2.1=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
 com.mikepenz:aboutlibraries-core:14.2.1=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath
 com.squareup.moshi:moshi-adapters:1.15.2=amazonReleaseRuntimeClasspath,openReleaseRuntimeClasspath,researchReleaseRuntimeClasspath

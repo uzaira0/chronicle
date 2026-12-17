@@ -33,9 +33,10 @@ class DirectBootDrainWorker(context: Context, params: WorkerParameters) : LeaseB
          */
         fun drain(context: Context): Boolean = ResearchPersistenceGate.withReadLease {
             val owner = ResearchPersistenceGate.captureOwner(context) ?: return@withReadLease true
-            val dao = ChronicleDb.getInstance(context).sensorSampleDao()
+            val db = ChronicleDb.getInstance(context)
+            val dao = db.sensorSampleDao()
             val diagnostics = LocalUploadDiagnosticsStore.of(context)
-            DirectBootSampleBuffer(context, DirectBootSampleBuffer.ownerKey(owner)).drain(
+            DirectBootStop.drain(context, db, owner,
                 reportLoss = { issue, count -> diagnostics.recordOperational(LocalUploadModuleFamily.SENSOR, issue, count) },
             ) { samples ->
                 samples.groupBy { it.sensorType }.all { (name, group) ->

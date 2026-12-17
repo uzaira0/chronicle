@@ -45,7 +45,7 @@ public interface SensorRuntimeScheduler {
     /** Keeps the CPU awake until the returned handle closes, for at most [timeoutSeconds]. */
     public fun keepAwake(timeoutSeconds: Long): AutoCloseable = AutoCloseable {}
 
-    /** Runs [task] on the scheduler thread as soon as possible (the 500-buffer flush). */
+    /** Runs [task] on the scheduler thread as soon as possible. */
     public fun execute(task: () -> Unit)
 
     /** Whether the scheduler has been shut down — a scheduled phase checks this before re-arming. */
@@ -77,6 +77,7 @@ public class WakingSensorRuntimeScheduler(context: Context) : SensorRuntimeSched
     private val power = appContext.getSystemService(PowerManager::class.java)
     private val action = "${appContext.packageName}.SENSOR_BURST.${UUID.randomUUID()}"
     private val wakeups = PriorityQueue<Wakeup>(compareBy<Wakeup>({ it.dueElapsedMillis }, { it.order }))
+    private val wakeLocks = mutableSetOf<PowerManager.WakeLock>()
     private var nextOrder = 0L
     private val alarm = PendingIntent.getBroadcast(appContext, 0, Intent(action).setPackage(appContext.packageName),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -101,20 +102,26 @@ public class WakingSensorRuntimeScheduler(context: Context) : SensorRuntimeSched
     }
 
     override fun scheduleWakeup(delaySeconds: Long, task: () -> Unit) {
-        if (scheduler.isShutdown) throw RejectedExecutionException("Sensor scheduler is shut down")
         synchronized(wakeups) {
+            if (scheduler.isShutdown) throw RejectedExecutionException("Sensor scheduler is shut down")
             wakeups.add(Wakeup(SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(delaySeconds), nextOrder++, task))
             armEarliest()
         }
         scheduler.schedule(Runnable { startDueWakeups(keepAwake(ALARM_BRIDGE_SECONDS)) }, delaySeconds, TimeUnit.SECONDS)
     }
 
-    override fun keepAwake(timeoutSeconds: Long): AutoCloseable {
+    override fun keepAwake(timeoutSeconds: Long): AutoCloseable = synchronized(wakeups) {
+        if (scheduler.isShutdown) return@synchronized AutoCloseable {}
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
             setReferenceCounted(false)
             acquire(TimeUnit.SECONDS.toMillis(timeoutSeconds))
         }
-        return AutoCloseable { if (lock.isHeld) lock.release() }
+        wakeLocks.add(lock)
+        AutoCloseable {
+            synchronized(wakeups) {
+                if (wakeLocks.remove(lock) && lock.isHeld) lock.release()
+            }
+        }
     }
 
     override fun execute(task: () -> Unit) {
@@ -125,8 +132,13 @@ public class WakingSensorRuntimeScheduler(context: Context) : SensorRuntimeSched
 
     override fun shutdown() {
         scheduler.shutdownNow()
-        synchronized(wakeups) { wakeups.clear() }
-        alarms.cancel(alarm)
+        synchronized(wakeups) {
+            // Cancelled phase tasks cannot close their wake-lock handles.
+            wakeLocks.forEach { if (it.isHeld) it.release() }
+            wakeLocks.clear()
+            wakeups.clear()
+            alarms.cancel(alarm)
+        }
         runCatching { appContext.unregisterReceiver(receiver) }
     }
 

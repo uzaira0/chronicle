@@ -9,9 +9,7 @@ import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.utils.PackageLabels.getAppFullName
 import com.openlattice.chronicle.utils.UsageAccess
-import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
+import com.openlattice.chronicle.time.CaptureZones
 import java.util.*
 
 const val USAGE_EVENTS_POLL_INTERVAL = 15 * 60 * 1000L
@@ -95,7 +93,7 @@ class UsageEventsChronicleSensor(context: Context) : ChronicleSensor {
     ): ChronicleData? {
         val readFrom = minOf(previousPollTimestamp, users.floorKey(previousPollTimestamp) ?: previousPollTimestamp)
         val usageEvents = UsageAccess.queryEvents(appContext, readFrom, currentPollTimestamp) ?: return null
-        val timezone = TimeZone.getDefault().id
+        val zones = CaptureZones.read()
         val result = mutableListOf<ExtractedUsageEvent>()
         var sessionStart = Long.MIN_VALUE
         while (usageEvents.hasNextEvent()) {
@@ -103,13 +101,15 @@ class UsageEventsChronicleSensor(context: Context) : ChronicleSensor {
             usageEvents.getNextEvent(event)
             if (event.eventType in SESSION_BOUNDARIES) sessionStart = event.timeStamp
             if (event.timeStamp < previousPollTimestamp) continue
+            val zone = zones.at(event.timeStamp)
             result += ExtractedUsageEvent(
                 appPackageName = event.packageName,
                 activityClass = event.className,
                 interactionType = usageInteractionType(event.eventType),
                 eventType = event.eventType,
-                timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(event.timeStamp), ZoneOffset.UTC),
-                timezone = timezone,
+                timestamp = zone.timestamp,
+                timezone = zone.name,
+                timezoneProvenance = zone.provenance,
                 applicationLabel = getAppFullName(appContext, event.packageName),
                 user = getTargetUser(event.timeStamp, sessionStart, users),
             )

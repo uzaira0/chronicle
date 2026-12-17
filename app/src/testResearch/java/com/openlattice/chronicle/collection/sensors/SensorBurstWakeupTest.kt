@@ -142,4 +142,24 @@ class SensorBurstWakeupTest {
         scheduler.shutdown()
         assertEquals("shutdown cancels the alarm", 0, alarms.scheduledAlarms.size)
     }
+
+    @Test fun stoppingMidBurstReleasesEveryHoldEvenThoughTheirTasksAreCancelled() {
+        val scheduler = WakingSensorRuntimeScheduler(context).also { waking = it }
+        val runtime = controller(scheduler)
+        runtime.start()
+        val ready = CountDownLatch(1)
+        scheduler.execute { ready.countDown() }
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        assertTrue(runtime.isCollecting)
+        val burst = ShadowPowerManager.getLatestWakeLock()!!
+        val pendingClose = scheduler.keepAwake(60)
+        val bridge = ShadowPowerManager.getLatestWakeLock()!!
+        assertTrue(burst.isHeld)
+        assertTrue(bridge.isHeld)
+
+        runtime.stop(isServiceDestroy = true)
+        assertFalse(burst.isHeld)
+        assertFalse(bridge.isHeld)
+        pendingClose.close()
+    }
 }

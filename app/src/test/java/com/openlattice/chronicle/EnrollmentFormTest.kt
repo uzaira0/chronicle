@@ -71,6 +71,19 @@ class EnrollmentFormTest {
         }
     }
 
+    @Test fun terminalCountSurvivesStatusChangesAndClearsForNewEnrollment() = withForm { activity, form ->
+        val summary = activity.findViewById<TextView>(R.id.terminalDeletedCount)
+        assertEquals(View.GONE, summary.visibility)
+        assertFalse(summary.isSaveEnabled)
+        form.showTerminalDeletedCount(0L)
+        form.render(EnrollmentScreen.Editing(R.string.enrollment_attempt_cancelled))
+        assertEquals(View.VISIBLE, summary.visibility)
+        assertEquals(activity.getString(R.string.terminal_deleted_count, 0L), summary.text.toString())
+        form.showTerminalDeletedCount(null)
+        assertEquals(View.GONE, summary.visibility)
+        assertTrue(summary.text.isEmpty())
+    }
+
     @Test fun prefillSurvivesRendering() = withForm { activity, form ->
         val link = parseEnrollmentLink("chronicle://enroll?studyId=11111111-1111-1111-1111-111111111111" +
             "&participantId=participant&serverUrl=https%3A%2F%2Flocalhost", "a".repeat(40)) as EnrollmentLink.Prefill

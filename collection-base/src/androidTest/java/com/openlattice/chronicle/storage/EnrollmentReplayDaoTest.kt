@@ -242,7 +242,7 @@ class EnrollmentReplayDaoTest {
         const val DAY = 24 * 60 * 60 * 1_000L
         const val STUDY_ID = "11111111-1111-1111-1111-111111111111"
         const val SOURCE_DEVICE = "22222222-2222-2222-2222-222222222222"
-        const val SOURCE_DEVICE_JSON = "{\"device\":\"$SOURCE_DEVICE\",\"model\":\"test\"}"
+        const val SOURCE_DEVICE_JSON = "{\"device\":\"hardware\",\"model\":\"test\"}"
         val UNAVAILABLE_MODULES = AndroidCollectionSource.SENSOR_GYROSCOPE.id
         const val OWNER = "owner-a"
         const val ATTEMPT = "33333333-3333-3333-3333-333333333333"

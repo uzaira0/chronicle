@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.collection.battery
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.storage.nextDecisionSeq
+import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -38,13 +43,17 @@ class BatteryUploadStatsContractTest {
         val prefs = context.getSharedPreferences("battery-stats-test", Context.MODE_PRIVATE)
         prefs.edit().clear().putString(STUDY_ID, study.toString()).putString(PARTICIPANT_ID, "participant").commit()
         EnrollmentTestStores.prefs = prefs
-        db = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java).allowMainThreadQueries().build()
+        db = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java).allowMainThreadQueries()
+            .addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
         EnrollmentTestStores.db = db
+        db.nextDecisionSeq()
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(QUEUE_CAPTURE_VERSION_KEY, "1", 0))
         val id = db.uploadServerDao().insert(UploadServerEntity(
             name = "test", url = "https://localhost", studyId = study.toString(),
             participantId = "participant", sourceRandomDeviceId = "device", apiKey = "test-key", createdAt = "2026-09-01T00:00:00Z",
         ))
         server = db.uploadServerDao().getById(id)!!
+        db.recordDecisionDelivery(server, 1, 1)
     }
 
     @After fun tearDown() {

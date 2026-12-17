@@ -32,7 +32,7 @@ internal fun quarantineMalformedSample(
     val now = OffsetDateTime.now()
     val scopedSourceId = "${server.id}:${server.createdAt}:$sourceId"
     db.runInTransaction {
-        if (reportOlderHolds && (reason == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK)) {
+        if (reportOlderHolds && (reason.substringBefore(':') == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK)) {
             importHeldCaptureDiagnostics(db, server, now)
         }
         val inserted = db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
@@ -52,7 +52,8 @@ internal fun quarantineMalformedSample(
         if (inserted != -1L) {
             val archiveId = "$sourceTable:$scopedSourceId"
             onInserted(archiveId)
-            val holdReason = captureHoldReason(reason, reason == SERVER_DISCARDED_CAPTURE &&
+            if (reason == PROXY_PENDING) return@runInTransaction
+            val holdReason = captureHoldReason(reason, reason.substringBefore(':') == SERVER_DISCARDED_CAPTURE &&
                 hasOriginalHeldAuthorization(db, archiveId))
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
                 id = UUID.randomUUID().toString(),

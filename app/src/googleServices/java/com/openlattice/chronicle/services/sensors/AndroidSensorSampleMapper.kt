@@ -16,8 +16,12 @@ internal const val MAX_SENSOR_VALUES_JSON_CHARS = 512
  * needing to run a Worker or talk to a server. Malformed rows throw, matching the upload
  * delegate's corrupt-sample skip path.
  */
-internal fun SensorSampleEntry.toAndroidSensorSample(): AndroidSensorSample {
-    val values = parseSensorValues(valuesJson)
+internal fun SensorSampleEntry.toAndroidSensorSample(protobuf: Boolean = false): AndroidSensorSample {
+    val values = parseSensorValues(valuesJson, protobuf)
+    if (protobuf) {
+        require(values.isNotEmpty() || x != null)
+        require(accuracy == null || accuracy in -128..127)
+    }
     return AndroidSensorSample(
         id = UUID.fromString(id),
         sensor = AndroidSensorType.valueOf(sensorType),
@@ -42,7 +46,7 @@ private fun exactAxis(column: Float?, values: List<Float>, index: Int): Float? {
     return if (exact.toDouble() == stored.toDouble()) exact else stored
 }
 
-internal fun parseSensorValues(valuesJson: String?): List<Float> {
+internal fun parseSensorValues(valuesJson: String?, protobuf: Boolean = false): List<Float> {
     if (valuesJson.isNullOrBlank()) return emptyList()
 
     val trimmed = valuesJson.trim()
@@ -61,6 +65,9 @@ internal fun parseSensorValues(valuesJson: String?): List<Float> {
         "sensor values exceed the $MAX_SENSOR_VALUE_COUNT-value contract"
     }
     return tokens.map { token ->
+        if (protobuf && token.trim().startsWith("bits:")) {
+            return@map Float.fromBits(token.trim().removePrefix("bits:").toUInt(16).toInt())
+        }
         val value = token.trim().toFloatOrNull()
             ?: throw IllegalArgumentException("sensor value is not numeric")
         require(value.isFinite()) { "sensor value must be finite" }

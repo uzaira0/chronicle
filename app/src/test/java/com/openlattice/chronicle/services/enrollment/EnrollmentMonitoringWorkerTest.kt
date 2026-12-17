@@ -25,6 +25,8 @@ import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.ReminderLinkActivity
 import com.openlattice.chronicle.services.notifications.SURVEY_NOTIFICATION_TAG
 import com.openlattice.chronicle.services.notifications.reminderAlarmIntent
+import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupResponse
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
@@ -82,6 +84,25 @@ class EnrollmentMonitoringWorkerTest {
     private fun monitor() = onPersistenceWorker { EnrollmentMonitoringWorker(context, auditWorkerParameters()).doWork() }
     private fun participation() = onPersistenceWorker { EnrollmentSettings(context).getParticipationStatus() }
 
+    @Test fun aStatusWithoutAnAdvertisementRetiresThePreviousBurstCapability() {
+        onPersistenceWorker {
+            val db = ChronicleDb.getInstance(context)
+            val owner = checkNotNull(db.uploadServerDao().getConfiguredServer())
+            db.runInTransaction {
+                BackupHolds(db, owner).observe(BackupResponse("12:3", null, null, false, protobuf = true), false)
+            }
+        }
+        server { status(ParticipationStatus.ENROLLED) }
+        assertEquals(ListenableWorker.Result.success(), monitor())
+        onPersistenceWorker {
+            val sql = ChronicleDb.getInstance(context).openHelper.readableDatabase
+            sql.query("SELECT protobuf FROM backup_status WHERE lineage='12:3'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     @Test fun aPauseByTheStudyTeamIsAppliedWithoutTheParticipantOpeningTheApp() {
         server { status(ParticipationStatus.PAUSED) }
 
@@ -114,6 +135,7 @@ class EnrollmentMonitoringWorkerTest {
 
         assertEquals(ListenableWorker.Result.success(), monitor())
         assertEquals(WithdrawalState.COMPLETE, onPersistenceWorker { WithdrawalStateStore(context).state() })
+        assertEquals(1L, onPersistenceWorker { WithdrawalStateStore(context).terminalDeletedCount() })
         assertNull(onPersistenceWorker { ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() })
         assertEquals(0, onPersistenceWorker { ChronicleDb.getInstance(context).queueEntryData().getSize() })
         assertTrue(shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications.isEmpty())

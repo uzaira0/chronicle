@@ -15,6 +15,11 @@ interface HealthMetricSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM health_metric_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<HealthMetricSampleEntry>
 
+    @Query("""SELECT s.* FROM health_metric_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='HEALTH_CONNECT')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<HealthMetricSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<HealthMetricSampleEntry>) = insertAllUnchecked(
         boundedRows(

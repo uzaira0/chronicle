@@ -8,6 +8,8 @@ import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.lang.reflect.Type
 
+private val quotedDecimal = Regex("""-?(?:0|[1-9][0-9]*)(?:[.][0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+
 // Reuse Moshi's adapter cache on the collection write path.
 private val quarantineMoshi = Moshi.Builder().add(object : JsonAdapter.Factory {
     override fun create(type: Type, annotations: Set<Annotation>, moshi: Moshi): JsonAdapter<*>? {
@@ -22,7 +24,22 @@ private val quarantineMoshi = Moshi.Builder().add(object : JsonAdapter.Factory {
                 }
             }
             Float::class.javaObjectType, Float::class.javaPrimitiveType -> object : JsonAdapter<Float>() {
-                override fun fromJson(reader: JsonReader): Float = reader.nextDouble().toFloat()
+                override fun fromJson(reader: JsonReader): Float {
+                    // The writer quotes non-finite axes. Reading them as JSON numbers rejects replay.
+                    // Sensor valuesJson carries each exact NaN payload separately.
+                    if (reader.peek() == JsonReader.Token.STRING) {
+                        return when (val text = reader.nextString()) {
+                            "Infinity" -> Float.POSITIVE_INFINITY
+                            "-Infinity" -> Float.NEGATIVE_INFINITY
+                            "NaN" -> Float.NaN
+                            else -> {
+                                require(quotedDecimal.matches(text)) { "Invalid quoted sensor axis" }
+                                text.toFloat().also { require(it.isFinite()) }
+                            }
+                        }
+                    }
+                    return reader.nextDouble().toFloat()
+                }
                 override fun toJson(writer: JsonWriter, value: Float?) {
                     if (value == null) writer.nullValue()
                     else if (value.isFinite()) writer.value(value)

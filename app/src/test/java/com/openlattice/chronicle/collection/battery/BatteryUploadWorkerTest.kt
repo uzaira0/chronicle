@@ -8,6 +8,7 @@ import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
+import com.openlattice.chronicle.audit.citedRevision
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -55,7 +56,7 @@ class BatteryUploadWorkerTest {
                     if (serverDown) throw ChronicleCallException("POST", "request", "", HttpURLConnection.HTTP_UNAVAILABLE)
                     val samples = decodedUploadBody<List<BatterySample>>(args!![3])
                     uploaded += samples.map { it.id }
-                    UploadReceipt(samples.mapTo(linkedSetOf()) { UUID.fromString(it.id) }, emptySet(), 0)
+                    UploadReceipt(samples.mapTo(linkedSetOf()) { UUID.fromString(it.id) }, emptySet(), citedRevision(args))
                 }
                 else -> error("unexpected API $method")
             }

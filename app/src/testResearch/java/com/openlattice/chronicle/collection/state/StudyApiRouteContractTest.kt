@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
@@ -37,6 +38,7 @@ import org.robolectric.annotation.Config
 class StudyApiRouteContractTest : ResearchErasureTestFixture() {
     @Before fun routeToStudyServer() {
         db.uploadServerDao().update(owner.copy(url = "https://route.study.local", apiKey = "route-test-credential"))
+        db.recordDecisionDelivery(owner, 1, 1)
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         RestrictedApiShadow.transport = { url ->
             EnrollmentTestStores.apiRequests += EnrollmentTestStores.ApiRequest(url)

@@ -2,6 +2,10 @@ package com.openlattice.chronicle.services.upload
 
 import android.util.Log
 import com.openlattice.chronicle.EnrollmentTestStores
+import com.openlattice.chronicle.collection.state.CollectionHardStop
+import com.openlattice.chronicle.collection.state.QueueCaptureWindows
+import com.openlattice.chronicle.collection.state.ResearchErasureFence
+import com.openlattice.chronicle.collection.state.dropQueuedCapturesInside
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
@@ -10,6 +14,8 @@ import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.updateUsageData
+import com.openlattice.chronicle.time.ServerClock
+import java.time.Instant
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -22,6 +28,104 @@ import org.junit.Test
 import org.robolectric.shadows.ShadowLog
 
 class UploadSizeRegressionTest : UsageUploadFixture() {
+    @Test fun repeatedReleaseRetriesOnlyThePreviouslyBlockedUsageItem() {
+        fun poll(version: String, windows: List<LongRange> = emptyList()) = ServerRelease.resendRefusedRows(
+            context, db, QueueCaptureWindows(windows, Long.MIN_VALUE, 0, emptyList()), server, version)
+        fun refuse() = executor { httpError(413, """{"status":413,"type":"tag:chronicle.internal,2026:REQUEST_TOO_LARGE"}""") }.run()
+        poll("A")
+        db.queueEntryData().insertEntry(validEntry(1))
+        db.queueEntryData().insertEntry(validEntry(2))
+        val first = queued().first().timestamp.toInstant().toEpochMilli()
+        assertEquals(0, refuse())
+        poll("B", listOf(first..first))
+        assertEquals(listOf(UUID(0, 2)), queued().map { it.clientEventId })
+        assertEquals(0, refuse())
+        poll("B")
+        assertEquals(listOf(UUID(0, 1)), queued().map { it.clientEventId })
+        assertEquals(0, executor().run())
+        poll("B")
+        assertTrue(queued().isEmpty())
+        assertEquals(1, db.localDataQuarantineDao().count("dataQueue"))
+    }
+
+    @Test fun retriesIgnoreWallClockJumpsAndRemainBoundedAcrossBoots() {
+        var wall = 100_000_000L
+        var elapsed = 50_000L
+        var boot = 1
+        val clock = ServerClock(context.getSharedPreferences("size-clock", 0), { wall }, { elapsed }, { boot })
+        clock.measure(Instant.ofEpochMilli(wall), elapsed, elapsed)
+        val snapshot = SizeRetryTime(clock, elapsed)
+        for (delay in listOf(60_000L, 86_400_000L, 7 * 86_400_000L)) {
+            val timer = snapshot.timer("route", "payload", delay)
+            fun ready() = SizeRetryTime(clock, elapsed).ready(timer.value, timer.observedAt)
+            boot = 1
+            wall = 9_000_000_000L
+            elapsed = 50_000L + delay - 1
+            assertEquals(null, ready())
+            wall = 0L
+            elapsed++
+            assertEquals("payload", ready())
+            boot = 2
+            elapsed = delay - 1
+            assertEquals(null, ready())
+            elapsed++
+            assertEquals("payload", ready())
+        }
+        val timer = snapshot.timer("route", "payload", 60_000L)
+        elapsed = 100L
+        clock.measure(Instant.ofEpochMilli(100_060_000L), elapsed, elapsed)
+        assertEquals("payload", SizeRetryTime(clock, elapsed).ready(timer.value, timer.observedAt))
+    }
+
+    @Test fun retryAfterUsesTheResponseDateAndLimitsTheWait() {
+        val date = "Tue, 15 Dec 2026 11:00:00 GMT"
+        val retry = "Tue, 15 Dec 2026 11:03:00 GMT"
+        fun delay(vararg fields: String) = okhttp3.Headers.headersOf(*fields).retryDelayMillis()
+        assertEquals(180_000L, delay("Retry-After", retry, "Date", date))
+        assertEquals(60_000L, delay("Retry-After", retry))
+        assertEquals(3_600_000L, delay("Retry-After", "7200"))
+        assertEquals(0L, delay("Retry-After", date, "Date", retry))
+        assertEquals(null, delay("Retry-After", "invalid"))
+    }
+
+    @Test fun erasurePrunesOnlyTheMatchingEventFromADelayedUsageRow() {
+        val samples = listOf(validEntry(1), validEntry(2)).flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
+        db.queueEntryData().insertEntry(QueueEntry(1001, 1, JsonSerializer.serializeQueueEntry(samples)))
+        val ids = queued().map { "1001:1:${it.clientEventId}" }
+        val first = queued().first().timestamp.toInstant().toEpochMilli()
+        val table = UploadQueueTable.USAGE
+        SizeRefusals(db, server, table, ServerClock.of(context)).waitFor(0,
+            ids.map { "${table.tableName}:${server.backupDestination}:$it" })
+        dropQueuedCapturesInside(db, QueueCaptureWindows(listOf(first..first), Long.MIN_VALUE, 0, emptyList()))
+        val wait = SizeRefusals(db, server, table, ServerClock.of(context))
+        assertTrue(wait.ready(QueueCaptureWindows(emptyList(), Long.MIN_VALUE, 0, emptyList())))
+        assertEquals(ids.takeLast(1), wait.delayedIds())
+        assertEquals(0, executor().run())
+        assertEquals(0, count("SELECT COUNT(*) FROM lifecycle_state WHERE key GLOB 'size:wait:*'"))
+    }
+
+    @Test fun erasureClearsProxyRetriesWithTheirArchivedRows() {
+        db.queueEntryData().insertEntry(validEntry(1))
+        db.queueEntryData().insertEntry(validEntry(2))
+        assertEquals(0, executor { httpError(413) }.run())
+        val archive = db.localDataQuarantineDao()
+        fun schedules() = count("SELECT COUNT(*) FROM lifecycle_state WHERE key GLOB 'size:*'")
+        assertEquals(2, schedules())
+        archive.delete(archive.forSource("dataQueue").first())
+        assertEquals(1, schedules())
+        CollectionHardStop.clearQueues(db, ResearchErasureFence(context))
+        assertEquals(0, archive.count("dataQueue"))
+        assertEquals(0, schedules())
+    }
+
+    @Test fun genericSizeErrorsCannotClaimTheServerLimit() {
+        val type = "tag:chronicle.internal,2026:REQUEST_TOO_LARGE"
+        assertTrue(serverSizeLimit("""{"type":"$type","status":413}"""))
+        assertTrue(!serverSizeLimit("""{"type":"$type","status":400}"""))
+        assertTrue(!serverSizeLimit("""{"type":"about:blank","status":413}"""))
+        assertTrue(!serverSizeLimit("""{"code":"REQUEST_TOO_LARGE","status":413}"""))
+    }
+
     @Test fun admissionMeasuresStoredUtf8RatherThanEscapedJson() {
         val sample = SensorSampleEntry("quoted", "accelerometer", "2026-09-01T00:00:00Z", "UTC",
             1f, 2f, 3f, null, 3, "\"".repeat(MAX_PERSISTED_QUEUE_PAYLOAD_BYTES / 2))
@@ -108,23 +212,30 @@ class UploadSizeRegressionTest : UsageUploadFixture() {
     @Test fun oversizedSampleQuarantineExcludesItsQueueSiblings() {
         val ordinary = JsonSerializer.deserializeQueueEntry(validEntry(1).data)
             .filterIsInstance<ExtractedUsageEvent>().single()
-        val oversized = ordinary.copy(applicationLabel = "server-oversized", clientEventId = UUID.randomUUID())
+        val oversized = ordinary.copy(applicationLabel = "x".repeat(600 * 1024), clientEventId = UUID.randomUUID())
         db.queueEntryData().insertEntry(QueueEntry(1001, 1,
             JsonSerializer.serializeQueueEntry(listOf(oversized, ordinary))))
 
         executor { rows ->
-            if (rows.any { it.applicationLabel == oversized.applicationLabel }) httpError(HttpURLConnection.HTTP_ENTITY_TOO_LARGE)
+            if (bodyBytes.last() > 256 * 1024) httpError(HttpURLConnection.HTTP_ENTITY_TOO_LARGE)
             accepted(rows)
         }.run()
 
         assertEquals(listOf(2, 1, 1), usagePosts)
         assertEquals(0, db.queueEntryData().getSize())
         val quarantined = db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName).single()
+        assertEquals(PROXY_PENDING, quarantined.reason)
         val samples = JsonSerializer.deserializeQueueEntry(quarantined.rawData)
         assertEquals("only the oversized sample belongs in quarantine", 1, samples.size)
         assertEquals(oversized.applicationLabel, (samples.single() as ExtractedUsageEvent).applicationLabel)
         val logs = ShadowLog.getLogs()
         assertTrue(logs.any { it.type == Log.INFO && it.msg == "Uploaded 1 ${UploadQueueTable.USAGE.name}" })
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofDays(1))
+        db.queueEntryData().insertEntry(validEntry(2))
+        assertEquals(0, executor().run())
+        assertEquals(listOf(2, 1, 1, 1, 1), usagePosts)
+        assertEquals(oversized.clientEventId, posts[3].single().clientEventId)
+        assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
     }
 
     @Test fun fullRowsAndALaterRowDrainWithoutQuarantine() {

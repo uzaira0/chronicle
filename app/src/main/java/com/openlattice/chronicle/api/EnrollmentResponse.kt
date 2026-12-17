@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.api
 
 import java.util.UUID
+import com.openlattice.chronicle.data.PurgeCutoff
 
 /**
  * Response from a server's mobile enrollment endpoint.
@@ -16,6 +17,7 @@ data class EnrollmentResponse(
     val enrollmentId: UUID? = null,
     val apiKey: String? = null,
     val hardStopGeneration: Long? = null,
+    val purgeCutoff: PurgeCutoff? = null,
 ) {
     override fun toString(): String =
         "EnrollmentResponse(chronicleId=$chronicleId, enrollmentId=$enrollmentId, " +

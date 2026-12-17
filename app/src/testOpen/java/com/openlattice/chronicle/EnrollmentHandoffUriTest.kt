@@ -40,7 +40,7 @@ class EnrollmentHandoffUriTest {
             val intent = Intent.parseUri(fixture.getString("handoff"), Intent.URI_INTENT_SCHEME)
             assertEquals(Intent.ACTION_VIEW, intent.action)
             assertEquals("com.bcm.chronicle", intent.`package`)
-            assertEquals("https://play.google.com/store/apps/details?id=com.bcm.chronicle",
+            assertEquals("${expected.getString("serverUrl")}/download-app",
                 intent.getStringExtra("browser_fallback_url"))
             assertEquals("accessCode=${expected.getString("accessCode")}", intent.data?.fragment)
             val link = parseEnrollmentLink(intent.data.toString(), expected.getString("accessCode")) as EnrollmentLink.Prefill

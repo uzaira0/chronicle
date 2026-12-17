@@ -12,6 +12,7 @@ import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.ConsentTrigger
+import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.state.CollectionLoopCoordinator
 import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -44,15 +45,17 @@ class EnrollmentRecoveryRetryTest {
 
     @After fun closeStore() = onPersistenceWorker { if (::db.isInitialized) db.close() }
 
-    @Test fun openEnrollmentRecordsOptionalResearchSourcesAsUnavailable() {
+    @Test fun openEnrollmentReportsMissingHardwareAndUnsupportedSourcesAsUnavailable() {
         assumeTrue(BuildConfig.DISTRIBUTION_CHANNEL == "OPEN")
         onPersistenceWorker {
             db = EnrollmentTestStores.install(context)
-            val unsupported = setOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, AndroidCollectionSource.AUDIO_ACTIVITY,
+            assertTrue(DistributionModulePolicy.supports(AndroidCollectionSource.SENSOR_GYROSCOPE))
+            val unavailable = setOf(AndroidCollectionSource.SENSOR_GYROSCOPE,
+                AndroidCollectionSource.ACCESSIBILITY_INTERACTION, AndroidCollectionSource.AUDIO_ACTIVITY,
                 AndroidCollectionSource.AUDIO_CONTENT, AndroidCollectionSource.NOTIFICATION_ACTIVITY, AndroidCollectionSource.SLEEP_SEGMENTS,
                 AndroidCollectionSource.ACTIVITY_RECOGNITION, AndroidCollectionSource.HEALTH_CONNECT)
             val preview = EnrollmentTestStores.enrollmentPreview(
-                unsupported + setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+                unavailable + setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
             )
             val revision = preview.manifest.collectionSettings
             val plan = CollectionLoopCoordinator(context).consentPlanFor(revision)
@@ -61,7 +64,7 @@ class EnrollmentRecoveryRetryTest {
             val invitation = EnrollmentInvitation(preview.manifest.studyId, preview.manifest.participantId,
                 preview.manifest.serverOrigin, "new-open-enrollment")
             val submission = WizardStep.Reviewed(invitation, preview).submission(context, plan.optional.toSet(), emptySet())
-            assertEquals(unsupported, submission.partition.unavailable)
+            assertEquals(unavailable, submission.partition.unavailable)
             reserveEnrollment(context, submission)
 
             val reports = mutableListOf<AndroidCollectionAcknowledgment>()
@@ -69,7 +72,7 @@ class EnrollmentRecoveryRetryTest {
                 when (method) {
                     "enroll" -> EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String)
                     "reportCollectionAck" -> {
-                        reports += args!!.last() as AndroidCollectionAcknowledgment
+                        reports += args!!.filterIsInstance<AndroidCollectionAcknowledgment>().single()
                         OK()
                     }
                     else -> error(method)
@@ -82,12 +85,12 @@ class EnrollmentRecoveryRetryTest {
             }
             val report = reports.single()
             assertEquals(ConsentTrigger.ENROLLMENT, report.trigger)
-            assertEquals(unsupported, report.unavailableSources)
+            assertEquals(unavailable, report.unavailableSources)
             assertEquals(setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.UPLOAD_DIAGNOSTICS), report.acknowledgedSources)
             assertTrue(report.declinedSources.isEmpty())
             val store = CollectionLoopStore.of(context)
             assertTrue(store.collects(AndroidCollectionSource.BATTERY))
-            assertEquals(unsupported, store.loadAll().values.filter { it.unavailable }.map { it.moduleId }.toSet())
+            assertEquals(unavailable, store.loadAll().values.filter { it.unavailable }.map { it.moduleId }.toSet())
         }
     }
 

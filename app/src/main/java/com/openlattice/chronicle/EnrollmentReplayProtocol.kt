@@ -57,11 +57,15 @@ internal fun encodePendingEnrollmentSourceDevice(sourceDevice: SourceDevice): St
 internal fun decodePendingEnrollmentSourceDevice(
     pending: PendingEnrollmentReplayRequest,
 ): SourceDevice? = runCatching {
-    ChronicleJson.adapter<SourceDevice>(SourceDevice::class.java)
-        .fromJson(pending.sourceDeviceJson)
+    val snapshot = requireNotNull(ChronicleJson.moshi.adapter(Map::class.java).fromJson(pending.sourceDeviceJson))
+    val device = ChronicleJson.adapter<SourceDevice>(SourceDevice::class.java).fromJsonValue(snapshot) as AndroidDevice
+    // APK 102 stored the reserved ID in both fields. Match the server's replacement on every retry.
+    val metadata = if ("randomDeviceId" in snapshot) {
+        require(snapshot["randomDeviceId"] == pending.sourceRandomDeviceId && device.device == pending.sourceRandomDeviceId)
+        device.copy(device = "unknown")
+    } else device
+    metadata.takeUnless { pending.sourceRandomDeviceId in encodePendingEnrollmentSourceDevice(it) }
 }.getOrNull()
-    ?.let { it as? AndroidDevice }
-    ?.takeIf { it.randomDeviceId == pending.sourceRandomDeviceId }
 
 internal fun generateProposedEnrollmentApiKey(random: SecureRandom = SecureRandom()): String {
     val secret = buildString(PROPOSED_KEY_SECRET_LENGTH) {

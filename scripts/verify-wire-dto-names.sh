@@ -31,6 +31,9 @@ persisted_classes=(
   # Map values of the android settings projection (a response and part of the persisted manifest); erased
   # generic element types are not reached from the API signatures above.
   com.openlattice.chronicle.collection.AndroidSourceSetting
+  # AndroidReleaseDiagnostics has two list element types erased in the R8 mapping.
+  com.openlattice.chronicle.collection.UploadLossCount
+  com.openlattice.chronicle.collection.UploadReleaseSpan
   com.openlattice.chronicle.android.ChronicleUsageEvent
   com.openlattice.chronicle.models.ExtractedUsageEvent
 )

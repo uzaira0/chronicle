@@ -4,6 +4,7 @@ import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.FakeSensorSampleDao
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
+import com.openlattice.chronicle.collection.sink.SensorSampleWriter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +12,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.SimpleTimeZone
+import java.util.TimeZone
 
 /**
  * JVM unit coverage for [SensorRuntimeController] — the Phase 6A sensor runtime extracted
@@ -77,7 +81,10 @@ class SensorRuntimeControllerTest {
             sink = SensorSampleSink(FakeSensorSampleDao()),
             scheduler = ManualSensorRuntimeScheduler(executeImmediately = false),
             collectionGate = { true },
-            reportLoss = { code, count -> losses += code to count },
+            reportLoss = { code, count, type ->
+                assertEquals(AndroidSensorType.accelerometer, type)
+                losses += code to count
+            },
         )
         repeat(SensorRuntimeController.MAX_BUFFERED_SAMPLES + 1) {
             controller.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3)
@@ -87,6 +94,29 @@ class SensorRuntimeControllerTest {
 
         assertEquals(1, losses.count { it == ("LOCAL_BUFFER_OVERFLOW" to 1) })
         assertEquals(listOf("LOCAL_BUFFER_OVERFLOW" to 1), losses)
+    }
+
+    @Test
+    fun failedDestroyFlushReportsOverflowAndRemainingSamplesOnce() {
+        val losses = mutableListOf<Pair<String, Int>>()
+        val runtime = SensorRuntimeController(
+            FakeSensorGateway(), FakeSensorRuntimeSettings(),
+            SensorSampleWriter { ModuleResult.Retry("storage unavailable") },
+            ManualSensorRuntimeScheduler(executeImmediately = false),
+            reportLoss = { code, count, type ->
+                assertEquals(AndroidSensorType.accelerometer, type)
+                losses += code to count
+            },
+        )
+        repeat(SensorRuntimeController.MAX_BUFFERED_SAMPLES + 2) {
+            runtime.recordSample(AndroidSensorType.accelerometer, sample(), 3)
+        }
+
+        runtime.stop(isServiceDestroy = true)
+        runtime.stop(isServiceDestroy = true)
+
+        assertEquals(listOf("LOCAL_BUFFER_OVERFLOW" to 2,
+            "LOCAL_SHUTDOWN_DROPPED" to SensorRuntimeController.MAX_BUFFERED_SAMPLES), losses)
     }
 
     private fun sample() = floatArrayOf(1.0f, 2.0f, 3.0f)
@@ -354,19 +384,11 @@ class SensorRuntimeControllerTest {
     @Test
     fun failedThresholdFlushRetriesAfterDelayWithoutATightLoop() {
         val dao = FakeSensorSampleDao().apply { failNextInsert = true }
-        val gateway = FakeSensorGateway()
         val scheduler = ManualSensorRuntimeScheduler()
-        val settings = FakeSensorRuntimeSettings(sensors = setOf(AndroidSensorType.tiltDetector))
-        val c = controller(
-            gateway = gateway,
-            settings = settings,
-            scheduler = scheduler,
-            dao = dao,
-        )
-        c.start()
+        val c = controller(scheduler = scheduler, dao = dao)
 
         repeat(SensorRuntimeController.FLUSH_THRESHOLD) {
-            gateway.emitSample(AndroidSensorType.tiltDetector, sample())
+            c.recordSample(AndroidSensorType.accelerometer, sample(), 3)
         }
 
         assertEquals("failed batch remains queued", SensorRuntimeController.FLUSH_THRESHOLD, c.bufferedCount)
@@ -377,7 +399,7 @@ class SensorRuntimeControllerTest {
             scheduler.scheduled.map { it.first },
         )
 
-        gateway.emitSample(AndroidSensorType.tiltDetector, sample())
+        c.recordSample(AndroidSensorType.accelerometer, sample(), 3)
         assertEquals(
             "new samples cannot bypass the outstanding storage backoff",
             SensorRuntimeController.FLUSH_THRESHOLD + 1,
@@ -604,13 +626,13 @@ class SensorRuntimeControllerTest {
 
     @Test
     fun eventSampleArrivingDuringTheIdleWindowIsStillCaptured() {
-        // This is the regression the fix targets: under the old "duty-cycle everything"
-        // behaviour a tilt during the idle window was lost (listener torn down). Now the
-        // persistent listener stays armed, so the sample is buffered.
         val gateway = FakeSensorGateway()
         val scheduler = ManualSensorRuntimeScheduler()
-        val settings = FakeSensorRuntimeSettings(sensors = setOf(AndroidSensorType.tiltDetector))
-        val c = controller(gateway = gateway, scheduler = scheduler, settings = settings)
+        val settings = FakeSensorRuntimeSettings(
+            sensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.tiltDetector),
+        )
+        val dao = FakeSensorSampleDao()
+        val c = controller(gateway = gateway, scheduler = scheduler, settings = settings, dao = dao)
 
         c.start()
         scheduler.runNext() // advance into the idle window (active phase ended)
@@ -618,7 +640,118 @@ class SensorRuntimeControllerTest {
 
         gateway.emitSample(AndroidSensorType.tiltDetector, sample())
 
-        assertEquals("an event-sensor sample during idle is still buffered", 1, c.bufferedCount)
+        assertEquals("an event-sensor sample during idle reaches storage", 1, dao.count())
+    }
+
+    @Test
+    fun lightOnlyFlushesWithoutUploadOrMotionAndDrainsNewSamplesAfterAnInFlightWrite() {
+        val light = AndroidSensorType.light
+        val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
+        val dao = FakeSensorSampleDao()
+        val sink = SensorSampleSink(dao)
+        lateinit var runtime: SensorRuntimeController
+        runtime = SensorRuntimeController(
+            FakeSensorGateway(), FakeSensorRuntimeSettings(sensors = setOf(light)),
+            SensorSampleWriter { samples ->
+                if (dao.count() == 0) runtime.recordSample(light, floatArrayOf(2f), 3)
+                sink.write(samples)
+            },
+            scheduler,
+        )
+        runtime.start()
+        scheduler.runNextExecution()
+        runtime.recordSample(light, floatArrayOf(1f), 3)
+
+        scheduler.runNextExecution()
+        assertEquals(1, dao.count())
+        scheduler.runNextExecution()
+        assertEquals(2, dao.count())
+        assertEquals(0, runtime.bufferedCount)
+    }
+
+    @Test
+    fun lightQueuedAfterTheLastBurstDrainRequestsItsOwnFlush() {
+        val scheduler = ManualSensorRuntimeScheduler()
+        val dao = FakeSensorSampleDao()
+        val runtime = controller(scheduler = scheduler, dao = dao, settings = FakeSensorRuntimeSettings(
+            sensors = setOf(AndroidSensorType.accelerometer, AndroidSensorType.light),
+        ))
+        runtime.start()
+        assertTrue(runtime.isCollecting)
+        val originalZone = TimeZone.getDefault()
+        var endBurst = true
+        try {
+            // Run the real burst-end callback while the light callback is constructing its entry.
+            TimeZone.setDefault(object : SimpleTimeZone(0, "UTC") {
+                override fun getID(): String {
+                    if (endBurst) {
+                        endBurst = false
+                        assertEquals(30L, scheduler.runNext())
+                        assertEquals(0, dao.count())
+                    }
+                    return super.getID()
+                }
+            })
+            runtime.recordSample(AndroidSensorType.light, floatArrayOf(1f), 3, OffsetDateTime.now(ZoneOffset.UTC))
+        } finally {
+            TimeZone.setDefault(originalZone)
+        }
+        assertFalse("the last burst drained before the light sample was queued", runtime.isCollecting)
+        assertEquals(1, dao.count())
+        assertEquals(0, runtime.bufferedCount)
+    }
+
+    @Test
+    fun aFailedLightFlushRetriesWithOrWithoutAMotionBurst() {
+        val light = AndroidSensorType.light
+        for (withMotionBurst in listOf(false, true)) {
+            val sensors = if (withMotionBurst) setOf(light, AndroidSensorType.accelerometer) else setOf(light)
+            val dao = FakeSensorSampleDao().apply { failNextInsert = true }
+            val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
+            val runtime = controller(scheduler = scheduler, dao = dao,
+                settings = FakeSensorRuntimeSettings(sensors = sensors))
+            runtime.start()
+            scheduler.runNextExecution()
+            runtime.recordSample(light, floatArrayOf(1f), 3)
+
+            if (withMotionBurst) assertEquals(30L, scheduler.runNext())
+            else scheduler.runNextExecution()
+            assertEquals(0, dao.count())
+            assertEquals(1, runtime.bufferedCount)
+            assertEquals(SensorRuntimeController.STORAGE_RETRY_DELAY_SECONDS, scheduler.runNext())
+            assertEquals(1, dao.count())
+            assertEquals(0, runtime.bufferedCount)
+        }
+    }
+
+    @Test
+    fun mixedFlushRetriesThePausedReadingAfterPersistingItsSibling() {
+        val light = AndroidSensorType.light
+        val tilt = AndroidSensorType.tiltDetector
+        for (withMotionBurst in listOf(false, true)) {
+            val sensors = setOf(light, tilt) +
+                if (withMotionBurst) setOf(AndroidSensorType.accelerometer) else emptySet()
+            val scheduler = ManualSensorRuntimeScheduler(executeImmediately = false)
+            val dao = FakeSensorSampleDao()
+            var lightAdmitted = true
+            val runtime = controller(scheduler = scheduler, dao = dao,
+                settings = FakeSensorRuntimeSettings(sensors = sensors),
+                collectionGate = { it != light || lightAdmitted })
+            runtime.start()
+            scheduler.runNextExecution()
+            runtime.recordSample(light, floatArrayOf(1f), 3)
+            runtime.recordSample(tilt, sample(), 3)
+            lightAdmitted = false
+
+            if (withMotionBurst) assertEquals(30L, scheduler.runNext())
+            else scheduler.runNextExecution()
+            assertEquals(1L, runtime.flushedCount)
+            assertEquals(1, runtime.bufferedCount)
+            lightAdmitted = true
+            assertEquals(SensorRuntimeController.STORAGE_RETRY_DELAY_SECONDS, scheduler.runNext())
+            assertEquals(2, dao.count())
+            assertEquals(0, runtime.bufferedCount)
+        }
     }
 
     @Test

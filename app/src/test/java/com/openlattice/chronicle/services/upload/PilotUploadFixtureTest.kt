@@ -28,6 +28,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -57,6 +58,21 @@ class PilotUploadFixtureTest {
     private fun tree(bytes: ByteArray): List<Map<*, *>> = (json(bytes) as List<*>).map { it as Map<*, *> }
     private operator fun Map<*, *>.get(name: String): Any? = entries.firstOrNull { it.key == name }?.value
 
+    @Test fun usageZoneEvidenceSurvivesQueueSerializationAndTheActualWireEncoder() {
+        val provenance = listOf("observed_change_log", "reported_at_read", null)
+        val events = provenance.map { value ->
+            ExtractedUsageEvent("org.example.zone", "Activity Resumed", 1,
+                OffsetDateTime.parse("2026-01-15T11:00:00+01:00"), "Europe/Berlin", "", "Example",
+                clientEventId = UUID.randomUUID(), usageIdentityVersion = 2, uncertainReread = false, timezoneProvenance = value)
+        }
+        val queue = JsonSerializer.deserializeQueueEntry(JsonSerializer.serializeQueueEntry(events))
+        val wire = mapUsageSamplesForUpload(queue)
+        val body = checkNotNull(CollectedUploadBody.encode(wire, ChronicleSample::class.java))
+        val rows = tree(uploadedBodyBytes(body))
+        assertEquals(provenance, rows.map { it["timezoneProvenance"] })
+        assertEquals(List(3) { 3600 }, rows.map { OffsetDateTime.parse(it["timestamp"] as String).offset.totalSeconds })
+    }
+
     @Test fun usageRowsCarryLabelsActivityClassZoneAndTheirIds() {
         val ids = (1..4).map { UUID.fromString("00000000-0000-0000-0000-0000000000a$it") }
         val queued = listOf(
@@ -75,7 +91,7 @@ class PilotUploadFixtureTest {
                 null, ids[3], 2, false),
         )
         reply = """{"acceptedIds":[${ids.joinToString(",") { "\"$it\"" }}],"discardedIds":[],"settingsVersion":4}"""
-        val rows = mapUsageSamplesForUpload(queued, study, participant)
+        val rows = mapUsageSamplesForUpload(queued)
         val receipt = api.uploadAndroidUsageEventData(study, participant, headers,
             checkNotNull(CollectedUploadBody.encode(rows, ChronicleSample::class.java)))
 
@@ -93,8 +109,10 @@ class PilotUploadFixtureTest {
         assertEquals(ids.map(UUID::toString), wire.map { it["clientEventId"] })
         assertEquals(List(4) { 2.0 }, wire.map { it["usageIdentityVersion"] })
         assertEquals(List(4) { false }, wire.map { it["uncertainReread"] })
-        assertEquals(List(4) { study.toString() }, wire.map { it["studyId"] })
-        assertEquals(List(4) { participant }, wire.map { it["participantId"] })
+        wire.forEach {
+            assertFalse(it.containsKey("studyId"))
+            assertFalse(it.containsKey("participantId"))
+        }
         assertEquals(UploadReceipt(ids.toSet(), emptySet(), 4), receipt)
         export()
     }
@@ -116,7 +134,7 @@ class PilotUploadFixtureTest {
             val queued = buildUsageQueueEntries(samples, 1L) { 1L }
                 .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
             reply = """{"acceptedIds":[${expected.joinToString { "\"$it\"" }}],"discardedIds":[],"settingsVersion":4}"""
-            val wire = mapUsageSamplesForUpload(queued, study, participant)
+            val wire = mapUsageSamplesForUpload(queued)
             assertEquals(expected.toSet(), api.uploadAndroidUsageEventData(study, participant,
                 CollectedUploadHeaders("device-$device", "ck_key").toMap(),
                 checkNotNull(CollectedUploadBody.encode(wire, ChronicleSample::class.java))).acceptedIds)
@@ -156,15 +174,15 @@ class PilotUploadFixtureTest {
         export()
     }
 
-    @Test fun sensorAvailabilityCarriesItsInventoryAndOwner() {
+    @Test fun sensorAvailabilityCarriesInventoryWithoutOwnerIds() {
         reply = "1"
         api.reportAndroidSensorAvailability(study, participant, headers, checkNotNull(CollectedUploadBody.encodeSnapshot(
-            AndroidDeviceSensorAvailability(participant, "device-7", setOf(AndroidSensorType.accelerometer,
+            AndroidDeviceSensorAvailability(availableSensors = setOf(AndroidSensorType.accelerometer,
                 AndroidSensorType.light)), AndroidDeviceSensorAvailability::class.java)))
 
         val body = json(sent.values.single()) as Map<*, *>
-        assertEquals(participant, body["participantId"])
-        assertEquals("device-7", body["randomDeviceId"])
+        assertFalse(body.containsKey("participantId"))
+        assertFalse(body.containsKey("randomDeviceId"))
         assertEquals(setOf("accelerometer", "light"), (body["availableSensors"] as List<*>).toSet())
         export()
     }

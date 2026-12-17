@@ -34,6 +34,7 @@ import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import com.openlattice.chronicle.services.upload.decisionDelivered
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
@@ -129,12 +130,63 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
     }
 
+    @Test fun pendingRemovalFailureRollsBackDeliveryAndAllowsTheSameDecisionToRetry() {
+        enroll(settings(1))
+        CollectionAckRetryQueue.of(context).clearForWithdrawal()
+        decideOffline(emptySet(), setOf(activity))
+        val pending = pendingAcks().single()
+        val sequence = checkNotNull(pending.decisionSeq)
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER fail_removal BEFORE DELETE ON pending_collection_acks
+            BEGIN SELECT RAISE(ABORT, 'pending removal failed'); END""")
+        withStudyApi { method ->
+            when (method) {
+                "getAndroidCollectionSettings" -> settings(1)
+                "reportCollectionAck" -> OK()
+                else -> error("unexpected $method")
+            }
+        }.use {
+            retryAcks()
+            assertEquals(listOf(pending), pendingAcks())
+            assertFalse(db.decisionDelivered(owner, 1, sequence))
+            sql.execSQL("DROP TRIGGER fail_removal")
+            retryAcks()
+        }
+        assertTrue(pendingAcks().isEmpty())
+        assertTrue(db.decisionDelivered(owner, 1, sequence))
+    }
+
+    @Test fun aLegacySuccessClearsTheUnsequencedItemOnceWithoutCreditingTheCurrentDecision() {
+        enroll(settings(1))
+        val queue = CollectionAckRetryQueue.of(context)
+        queue.clearForWithdrawal()
+        decideOffline(emptySet(), setOf(activity))
+        val original = pendingAcks().single()
+        queue.clearForWithdrawal()
+        queue.enqueue(listOf(original.copy(decisionSeq = null)))
+        var reports = 0
+        withStudyApi { method ->
+            when (method) {
+                "getAndroidCollectionSettings" -> settings(1)
+                "reportCollectionAck" -> OK().also { reports++ }
+                else -> error("unexpected $method")
+            }
+        }.use {
+            retryAcks()
+            assertTrue(pendingAcks().isEmpty())
+            retryAcks()
+        }
+        assertEquals(1, reports)
+        assertFalse(db.decisionDelivered(owner, 1, checkNotNull(original.decisionSeq)))
+    }
+
     @Test fun aRefusedAcknowledgmentIsReportedAndDoesNotBlockTheNextOne() {
         enroll(settings(1))
         CollectionAckRetryQueue.of(context).clearForWithdrawal()
         decideOffline(emptySet(), setOf(activity))
         decideOffline(setOf(activity), emptySet())
-        assertEquals(2, pendingAcks().size)
+        val decisions = pendingAcks().sortedBy { it.decisionSeq }
+        assertEquals(2, decisions.size)
         val delivered = mutableListOf<AndroidCollectionAcknowledgment>()
 
         withStudyApi(onCall = { args -> args.filterIsInstance<AndroidCollectionAcknowledgment>().forEach(delivered::add) }) { method ->
@@ -151,6 +203,8 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
 
         assertEquals(listOf(setOf(activity)), delivered.map { it.acknowledgedSources }.filter { it.isNotEmpty() })
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
+        assertFalse(db.decisionDelivered(owner, 1, checkNotNull(decisions.first().decisionSeq)))
+        assertTrue(db.decisionDelivered(owner, 1, checkNotNull(decisions.last().decisionSeq)))
         assertEquals(listOf(400), LocalUploadDiagnosticsStore.of(context).pending().mapNotNull { it.httpStatus })
     }
 

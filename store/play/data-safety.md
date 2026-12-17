@@ -71,7 +71,14 @@ location.
 
 ## Handling details for every collected type
 
-- Processing is not ephemeral: records are stored in encrypted local queues until upload or deletion.
+- Processing is not ephemeral: Chronicle queues study records in encrypted local storage. After
+  upload, the device may retain an encrypted copy until the server confirms backup coverage
+  or releases the copy. Low storage can cause earlier removal of accepted copies. Pending
+  uploads are never evicted to free space. Erasure or uninstall can also remove local data.
+- Sensor availability reports have no durable queue before upload. Accepted reports can
+  be held for backup like other records.
+- User selections label usage events. The phone keeps the current selection and prunes
+  older selections when it polls usage. The uploaded labels follow usage record retention.
 - Collection is disclosed for the active study in its consent, enrollment module review, and
   Data Sharing UI.
 - The enrollment screen displays the destination server, and sensitive-access disclosures say that

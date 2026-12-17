@@ -6,9 +6,16 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.android.ChronicleData
+import com.openlattice.chronicle.collection.core.ObservationScope
+import com.openlattice.chronicle.collection.usage.UsagePollOutcome
+import com.openlattice.chronicle.services.usage.UsageCoverage
+import com.openlattice.chronicle.services.usage.recordUsageCoverage
 import com.openlattice.chronicle.api.CollectedUploadHeaders
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -23,6 +30,8 @@ import java.util.UUID
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -52,6 +61,168 @@ class UploadDiagnosticsUploaderTest {
         server = db.uploadServerDao().getConfiguredServer()!!
     }
     @After fun close() { db.close(); EnrollmentTestStores.db = null; EnrollmentTestStores.prefs = null }
+
+    @Test fun delayedEmptyPollQueuesOneIntervalWithNoLossCounter() = onPersistenceWorker {
+        val start = OffsetDateTime.parse("2026-10-08T12:00:00Z")
+        val end = start.plusDays(11)
+        val poll = UsagePollOutcome(ChronicleData(emptyList()), end.toInstant().toEpochMilli(),
+            start.toInstant().toEpochMilli())
+        val scope = ObservationScope("fixture", poll.queriedFrom)
+        val store = LocalUploadDiagnosticsStore.of(context)
+        assertThrows(IllegalStateException::class.java) {
+            db.runInTransaction<Unit> {
+                db.recordUsageCoverage(scope, poll, UsageCoverage(null, null))
+                error("failed checkpoint commit")
+            }
+        }
+        assertTrue(store.pending().isEmpty())
+        db.runInTransaction { db.recordUsageCoverage(scope, poll, UsageCoverage(null, null)) }
+        val event = store.toWireEvents(store.pending()).single()
+        assertEquals("USAGE_HISTORY_EXPIRED", event.recognizedIssueCode().name)
+        assertEquals("USAGE_LIFECYCLE", event.moduleFamily)
+        assertEquals(start, event.firstOccurredAt)
+        assertEquals(end, event.lastOccurredAt)
+        assertEquals(1, event.count)
+        assertEquals(null, db.pendingReleases(server))
+    }
+
+    @Test fun stopTotalExcludesOtherEnrollmentsAndOtherReasons() = onPersistenceWorker {
+        assertEquals(0L, PendingUploadCounter.deletedAtStop(context, db))
+        db.runInTransaction {
+            db.recordDeletions(server, mapOf(("battery" to "STOP") to 2, ("battery" to "NOT_CONSENTED") to 7))
+            db.recordDeletions(server, mapOf(("sensor" to "STOP") to 3))
+            db.recordDeletions(server.copy(id = server.id + 1), mapOf(("battery" to "STOP") to 11))
+        }
+        assertEquals(5L, PendingUploadCounter.deletedAtStop(context, db))
+        db.uploadServerDao().setEnabled(server.id, false)
+        assertEquals(5L, PendingUploadCounter.deletedAtStop(context, db))
+    }
+
+    @Test fun releaseOnlyUploadRequiresBothReceiptAndMarkAndReplaysOnReplacement() = onPersistenceWorker {
+        val sql = db.openHelper.writableDatabase
+        val mark = BackupResponse("17:2", "00000001/000000FF", "00000000/000000AB", false)
+        db.runInTransaction {
+            val holds = BackupHolds(db, server)
+            holds.observe(mark, true)
+            holds.save("BATTERY:b", "BATTERY:b", 0, listOf(AndroidCollectionSource.BATTERY),
+                "2026-02-03T01:00:00+02:00", byteArrayOf(1), null, null, mark)
+            assertEquals(1, releasePage(sql, true))
+        }
+        val batch = checkNotNull(db.pendingReleases(server))
+        val span = batch.releaseSpans.single()
+        val counter = batch.lossCounts.single()
+        assertEquals("android_battery", span.source)
+        assertEquals("1/FF", span.acceptMark)
+        assertEquals("0/AB", span.coveredThroughAtRelease)
+        assertEquals("17", span.acceptSystemIdentifier)
+        assertEquals(2, span.acceptTimeline)
+        assertEquals("2026-02-02", counter.day.toString())
+        assertEquals("released_unconfirmed", counter.reason)
+        assertEquals(1L, counter.counterSequence)
+        val receipt = """{"acceptedIds":["${span.id}"],"discardedIds":[],"settingsVersion":0}"""
+        MockWebServer().use { mock ->
+            fun marked() = MockResponse().setHeader("X-Chronicle-System-ID", "17")
+                .setHeader("X-Chronicle-Timeline", "2").setHeader("X-Chronicle-Accepted-LSN", "2/FF")
+            mock.enqueue(MockResponse().setBody(receipt))
+            mock.enqueue(marked().setBody("""{"acceptedIds":[],"discardedIds":[],"settingsVersion":0}"""))
+            mock.enqueue(marked().setBody("""{"acceptedIds":["${span.id}"],"discardedIds":[]}"""))
+            val api = Utils.createRetrofitAdapter(mock.url("/").toString()).create(ChronicleStudyApi::class.java)
+            EnrollmentTestStores.installApi(api).use {
+                val uploader = UploadDiagnosticsUploader(context, db)
+                repeat(2) {
+                    assertEquals(1, uploader.execute())
+                    assertEquals(batch, db.pendingReleases(server))
+                }
+                assertEquals(0, uploader.execute())
+                assertEquals(null, db.pendingReleases(server))
+            }
+            repeat(3) {
+                val request = mock.takeRequest()
+                assertTrue(request.path!!.endsWith("/android/release-diagnostics"))
+                assertNull(request.getHeader("Content-Encoding"))
+                val json = request.body.readUtf8()
+                assertEquals(batch, ChronicleJson.adapter<com.openlattice.chronicle.collection.AndroidReleaseDiagnostics>(
+                    batch.javaClass).fromJson(json))
+            }
+        }
+        db.runInTransaction {
+            BackupHolds(db, server).apply { observe(BackupResponse("17:3", null, null, false), false); settle() }
+        }
+        assertEquals(batch, db.pendingReleases(server))
+        db.confirmReleases(server, batch, UploadReceipt(setOf(span.id), emptySet(), 0),
+            mark.copy(lineage = "17:3", release = true))
+        assertEquals(null, db.pendingReleases(server))
+        sql.query("SELECT count(*) FROM release_span").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+        sql.query("SELECT releasedUnconfirmed FROM release_count").use {
+            assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)); assertTrue(!it.moveToNext())
+        }
+    }
+
+    @Test fun pressureRetainsDroppedTotalsAndThePendingDiagnostic() = onPersistenceWorker {
+        val store = LocalUploadDiagnosticsStore.of(context)
+        val at = OffsetDateTime.parse("2026-02-03T01:00:00+02:00")
+        store.recordOperational(LocalUploadModuleFamily.INTERACTION, LocalOperationalIssue.LOCAL_BUFFER_OVERFLOW, 3, at)
+        store.recordOperational(LocalUploadModuleFamily.INTERACTION, LocalOperationalIssue.LOCAL_SHUTDOWN_DROPPED, 2, at)
+        val events = store.pending()
+        assertEquals(2, events.size)
+        val loss = checkNotNull(db.pendingReleases(server)).lossCounts.single()
+        assertEquals("dropped", loss.reason)
+        assertEquals(5L, loss.lossCount)
+        assertEquals(5L, loss.counterSequence)
+        db.runInTransaction {
+            val mark = BackupResponse("17:2", "00000001/000000FF", null, false)
+            val holds = BackupHolds(db, server)
+            holds.observe(mark, true)
+            holds.save("ACK:old", "ACK:old", 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+                at.toString(), byteArrayOf(1), 1, 2, mark)
+            assertEquals(1, releasePage(db.openHelper.writableDatabase, true))
+        }
+        val report = checkNotNull(db.pendingReleases(server))
+        assertEquals(loss, report.lossCounts.single { it.reason == "dropped" })
+        assertEquals(1L, report.lossCounts.single { it.reason == "released_unconfirmed" }.lossCount)
+        assertEquals(null, db.pendingReleases(server.copy(id = server.id + 1)))
+        assertEquals(events, store.pending())
+    }
+
+    @Test fun onlyDefiniteDropsAdvanceDailySourceTotalsAndLateReceiptsCannotHideNewLoss() = onPersistenceWorker {
+        val store = LocalUploadDiagnosticsStore.of(context)
+        val at = OffsetDateTime.parse("2026-02-03T01:00:00+02:00")
+        store.recordOperational(LocalUploadModuleFamily.INTERACTION, LocalOperationalIssue.LOCAL_WRITE_FAILED, 4, at)
+        store.recordOperational(LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.COLLECTION_ACCESS_MISSING, 1, at)
+        assertEquals(null, db.pendingReleases(server))
+        store.recordOperational(LocalUploadModuleFamily.INTERACTION, LocalOperationalIssue.LOCAL_BUFFER_OVERFLOW, 3, at)
+        val first = checkNotNull(db.pendingReleases(server))
+        val loss = first.lossCounts.single()
+        assertEquals("dropped", loss.reason)
+        assertEquals("android_accessibility_interaction", loss.source)
+        assertEquals("2026-02-02", loss.day.toString())
+        assertEquals(3L, loss.lossCount)
+        assertTrue(first.releaseSpans.isEmpty())
+        store.recordOperational(LocalUploadModuleFamily.INTERACTION, LocalOperationalIssue.LOCAL_SHUTDOWN_DROPPED, 2, at)
+        val receipt = UploadReceipt(emptySet(), emptySet(), 0)
+        val mark = BackupResponse("17:2", "00000001/000000FF", null, false)
+        db.confirmReleases(server, first, receipt, mark)
+        val later = checkNotNull(db.pendingReleases(server))
+        assertEquals(loss.copy(lossCount = 5, counterSequence = 5), later.lossCounts.single())
+        db.confirmReleases(server, later, receipt, mark)
+        assertEquals(null, db.pendingReleases(server))
+    }
+
+    @Test fun operationalEventsAcceptAnOmittedRevisionButRejectResearchMetadata() = onPersistenceWorker {
+        val row = rows(1).single()
+        MockWebServer().use { mock ->
+            mock.enqueue(MockResponse().setBody("""{"acceptedIds":["${row.id}"],"discardedIds":[],"settingsVersion":1}"""))
+            mock.enqueue(MockResponse().setBody("""{"acceptedIds":["${row.id}"],"discardedIds":[]}"""))
+            val api = Utils.createRetrofitAdapter(mock.url("/").toString()).create(ChronicleStudyApi::class.java)
+            EnrollmentTestStores.installApi(api).use {
+                val uploader = UploadDiagnosticsUploader(context, db)
+                assertEquals(1, uploader.execute())
+                assertEquals(DiagnosticDeliveryState.PENDING, db.uploadDiagnosticDao().get(row.id)!!.deliveryState)
+                assertEquals(0, uploader.execute())
+                assertEquals(DiagnosticDeliveryState.DELIVERED, db.uploadDiagnosticDao().get(row.id)!!.deliveryState)
+            }
+        }
+    }
 
     @Test fun noncanonicalConfiguredDestinationNeverReceivesDiagnostics() = onPersistenceWorker {
         rows(1)
@@ -206,8 +377,7 @@ class UploadDiagnosticsUploaderTest {
         val event = ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"), appPackageName = collected,
             interactionType = "Activity Resumed", timestamp = OffsetDateTime.parse("2026-10-30T12:00:00Z"),
             timezone = "America/Santiago", user = "", applicationLabel = collected, clientEventId = UUID.randomUUID())
-        val body = CollectedUploadBody.encode(mapUsageSamplesForUpload(listOf(event), UUID.fromString(server.studyId),
-            server.participantId), ChronicleSample::class.java)!!
+        val body = CollectedUploadBody.encode(mapUsageSamplesForUpload(listOf(event)), ChronicleSample::class.java)!!
         val errors = MockWebServer().use { mock ->
             mock.enqueue(MockResponse().setResponseCode(400).setBody("""{"code":"VALIDATION_FAILED","message":"$responseText $apiKey"}"""))
             mock.enqueue(MockResponse().setResponseCode(403).setBody("$responseText $collected"))

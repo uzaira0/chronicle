@@ -19,6 +19,7 @@ data class ExtractedUsageEvent @JsonCreator constructor(
     val clientEventId: UUID? = null,
     val usageIdentityVersion: Int? = null,
     val uncertainReread: Boolean? = null,
+    val timezoneProvenance: String? = null,
 ) : ChronicleSample {
     init {
         require(usageIdentityVersion == null || clientEventId != null)

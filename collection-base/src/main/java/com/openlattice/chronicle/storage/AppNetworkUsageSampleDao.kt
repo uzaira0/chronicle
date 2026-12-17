@@ -15,6 +15,11 @@ interface AppNetworkUsageSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM app_network_usage_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<AppNetworkUsageSampleEntry>
 
+    @Query("""SELECT s.* FROM app_network_usage_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='APP_NETWORK_USAGE')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<AppNetworkUsageSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<AppNetworkUsageSampleEntry>) = insertAllUnchecked(
         boundedRows(

@@ -1,6 +1,10 @@
 package com.openlattice.chronicle.services.sensors
 
 import android.content.Context
+import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupResponse
+import com.openlattice.chronicle.storage.ChronicleDb
+import java.time.OffsetDateTime
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -98,8 +102,21 @@ object SensorAvailabilityReporter {
                 LocalUploadModuleFamily.SENSOR, LocalOperationalIssue.SAMPLE_QUARANTINED)
             return true
         }
-        studyApi.reportAndroidSensorAvailability(studyId, owner.participantId,
-            CollectedUploadHeaders(owner.sourceRandomDeviceId, owner.apiKey).toMap(), body)
+        val captured = OffsetDateTime.now()
+        val (_, backup) = BackupResponse.read {
+            studyApi.reportAndroidSensorAvailability(studyId, owner.participantId,
+                CollectedUploadHeaders(owner.sourceRandomDeviceId, owner.apiKey).toMap(), body)
+        }
+        val db = ChronicleDb.getInstance(context)
+        db.runInTransaction {
+            val holds = BackupHolds(db, owner)
+            if (holds.observe(backup, upload = true)) {
+                val key = "AVAILABILITY:${UUID.randomUUID()}"
+                holds.save(key, key, 0, listOf(AndroidCollectionSource.SENSOR_AVAILABILITY), captured.toString(),
+                    body.json().toByteArray(), null, null, checkNotNull(backup))
+                holds.settle()
+            }
+        }
         Log.i(TAG, "Sensor availability reported")
         return true
     }

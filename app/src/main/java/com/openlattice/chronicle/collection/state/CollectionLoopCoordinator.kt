@@ -2,6 +2,8 @@ package com.openlattice.chronicle.collection.state
 
 import android.app.PendingIntent
 import android.content.Context
+import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupResponse
 import android.content.Intent
 import android.database.sqlite.SQLiteException
 import android.util.Log
@@ -41,13 +43,16 @@ import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.notifications.postNotificationIfPermitted
 import com.openlattice.chronicle.services.notifications.notificationContext
+import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.UploadQueueSingleFlight
 import com.openlattice.chronicle.services.upload.UploadWorker
+import com.openlattice.chronicle.services.upload.bindAppliedSettings
 import com.openlattice.chronicle.services.upload.exactActiveEnrollmentServer
 import com.openlattice.chronicle.services.upload.quarantineSourcesForTable
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import com.openlattice.chronicle.services.upload.recordPolicyErasureCountInTransaction
 import com.openlattice.chronicle.services.upload.recordPolicyErasureInTransaction
 import com.openlattice.chronicle.services.upload.resolveServerForIdentity
@@ -407,9 +412,12 @@ class CollectionLoopCoordinator(context: Context) {
                 }
                 val db = ChronicleDb.getInstance(appContext)
                 db.runInTransaction {
-                    if (changed) UsageModuleCollectionDelegate.recordSettingsRevision(appContext,
-                        ResearchErasureFence.enrollmentKey(expected),
-                        previous.values.maxOfOrNull { it.appliedVersion }?.takeIf { it > 0 }, fetched.settingsVersion, changedAt)
+                    if (changed) {
+                        val prior = previous.values.maxOfOrNull { it.appliedVersion }?.takeIf { it > 0 }
+                        db.bindAppliedSettings(expected, prior, fetched.settingsVersion)
+                        UsageModuleCollectionDelegate.recordSettingsRevision(appContext,
+                            ResearchErasureFence.enrollmentKey(expected), prior, fetched.settingsVersion, changedAt)
+                    }
                     store.save(states)
                     enqueueUnavailableSettingsAck(expected, fetched.settingsVersion, previous, cannotCollect.keys, db)
                 }
@@ -860,23 +868,37 @@ class CollectionLoopCoordinator(context: Context) {
                 // Load under the enrollment read lease. Withdrawal clears this durable queue
                 // under the write side of the same barrier, so a predecessor record can never
                 // remain only in memory and cross a completed withdrawal/re-enrollment boundary.
-                val pending = queue.load()
+                // A database replacement can put older, previously accepted decisions behind live retries.
+                val pending = queue.load().sortedBy { it.decisionSeq }
                 if (pending.isEmpty()) return@withExclusiveMutation true
                 val result = CollectionLoopCoordinator.retryPendingCollectionAcks(
                     pending = pending,
                     servers = allServers(appContext),
                     provisionalEnrollmentServer = provisionalEnrollmentServer,
                     report = { server, studyId, acknowledgment ->
-                        UploadWorker.getChronicleStudyApi(server.url)
-                            .reportCollectionAck(
-                                studyId,
-                                server.participantId,
-                                server.sourceRandomDeviceId,
-                                server.apiKey,
-                                acknowledgment,
-                            )
-                        if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
-                            CollectionAckRetryQueue.markEnrollmentDelivered(appContext, server)
+                        val (receipt, backup) = BackupResponse.readDecision(acknowledgment) {
+                            UploadWorker.getChronicleStudyApi(server.url).reportCollectionAck(
+                                studyId, server.participantId, server.sourceRandomDeviceId, server.apiKey, acknowledgment)
+                        }
+                        val record = pending.single { it.isBoundTo(server) && it.toAcknowledgmentOrNull() == acknowledgment }
+                        val db = ChronicleDb.getInstance(appContext)
+                        db.runInTransaction {
+                            val holds = BackupHolds(db, server)
+                            if (holds.observe(backup, upload = true)) {
+                                val key = "ACK:${record.stableKey()}"
+                                holds.save(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS), record.acknowledgedAt,
+                                    JsonSerializer.toJson(record).toByteArray(),
+                                    record.settingsVersion, record.decisionSeq, checkNotNull(backup))
+                                holds.settle()
+                            }
+                            if (record.settingsVersion != null && record.decisionSeq != null) {
+                                db.recordDecisionDelivery(server, record.settingsVersion, record.decisionSeq, receipt)
+                            }
+                            db.openHelper.writableDatabase.execSQL("DELETE FROM pending_collection_acks WHERE stableKey=?",
+                                arrayOf(record.stableKey()))
+                            if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
+                                CollectionAckRetryQueue.markEnrollmentDelivered(appContext, server)
+                            }
                         }
                     },
                     onFailure = { server, error ->
@@ -947,7 +969,8 @@ private class CollectionModuleErasures(private val appContext: Context) {
         !ResearchErasureFence(appContext).hasPendingErasures() }) {
         val fence = ResearchErasureFence(appContext)
         fence.replayRecoveryErasure(appContext)
-        fence.pending().forEach { module ->
+        // Restore a pending required decline before any sibling queue can be erased uncounted.
+        fence.pending().sortedByDescending { fence.pendingState(it)?.requiredAndDeclined == true }.forEach { module ->
             if (fence.pendingOwner(module) == currentErasureOwner()) {
                 fence.pendingState(module)?.let { CollectionLoopStore.of(appContext).save(listOf(it)) }
             }
@@ -985,8 +1008,20 @@ private class CollectionModuleErasures(private val appContext: Context) {
             val fence = ResearchErasureFence(appContext)
             if (moduleId !in fence.pending()) fence.erase(setOf(moduleId), ownerKey = currentErasureOwner())
             UploadQueueSingleFlight.withExclusiveMutation {
-                executeErasure(moduleId)
-                eraseModuleAuxiliaryState(appContext, moduleId)
+                // A required decline clears all disallowed queues atomically. Running a second, unfiltered
+                // module delete would also erase observations held for missing consent proof.
+                val stopped = CollectionLoopStore.of(appContext).haltedByDeclinedRequired()
+                // Keep the durable erasure fence until startup can verify this enrollment again.
+                if (stopped && !CollectionHardStop.clearResumable(appContext)) return@withExclusiveMutation
+                if (!stopped) executeErasure(moduleId)
+                else {
+                    moduleId.sensorType?.let {
+                        SensorSampleWriter.discardSensorSamples(it.name)
+                        DistributionRestrictedRuntime.retireDirectBootSensors(appContext, setOf(it.name))
+                    }
+                    if (moduleId == AndroidCollectionSource.APP_NETWORK_USAGE) AndroidAppNetworkUsageSource.clearCheckpoint(appContext)
+                }
+                eraseModuleAuxiliaryState(appContext, moduleId, queuesAlreadyCleared = stopped)
                 fence.completed(moduleId)
             }
         }

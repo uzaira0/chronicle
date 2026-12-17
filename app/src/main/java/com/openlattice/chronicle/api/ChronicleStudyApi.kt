@@ -9,6 +9,7 @@ import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.AndroidCollectionSettings
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
+import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.collection.CollectionPlatform
@@ -17,6 +18,7 @@ import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCo
 import com.openlattice.chronicle.participantaccess.MobileReminderConfiguration
 import com.openlattice.chronicle.participantaccess.ParticipantFormAccessCodeResponse
 import com.openlattice.chronicle.services.upload.CollectedUploadBody
+import com.openlattice.chronicle.services.upload.DedicatedRowReceipt
 import com.openlattice.chronicle.sources.SourceDevice
 import com.openlattice.chronicle.study.EnrollmentWithdrawalResponse
 import java.util.*
@@ -52,6 +54,7 @@ interface ChronicleStudyApi {
         const val BATTERY_PATH = "/battery"
         const val CONNECTIVITY_STATE_PATH = "/connectivity-state"
         const val DEVICE_SETTINGS_PATH = "/device-settings"
+        const val RELEASE_DIAGNOSTICS_PATH = "/release-diagnostics"
         const val UPLOAD_DIAGNOSTICS_PATH = "/upload-diagnostics"
         const val SETTINGS_PATH = "/settings"
         const val ANDROID_COLLECTION_SETTINGS_PATH = "/collection/android"
@@ -144,7 +147,7 @@ interface ChronicleStudyApi {
         @Path(PARTICIPANT_ID) participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidConnectivityStateEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + DEVICE_SETTINGS_PATH)
     fun uploadAndroidDeviceSettingsData(
@@ -152,7 +155,7 @@ interface ChronicleStudyApi {
         @Path(PARTICIPANT_ID) participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidDeviceSettingsEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + UPLOAD_DIAGNOSTICS_PATH)
     fun uploadAndroidUploadDiagnostics(
@@ -160,7 +163,15 @@ interface ChronicleStudyApi {
         @Path(PARTICIPANT_ID) participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidUploadDiagnosticEvent>,
-    ): UploadReceipt
+    ): OperationalUploadReceipt
+
+    @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + RELEASE_DIAGNOSTICS_PATH)
+    fun uploadAndroidReleaseDiagnostics(
+        @Path(STUDY_ID) studyId: UUID,
+        @Path(PARTICIPANT_ID) participantId: String,
+        @HeaderMap headers: Map<String, String>,
+        @Body data: CollectedUploadBody<AndroidReleaseDiagnostics>,
+    ): OperationalUploadReceipt
 
     // The android section of the study's DataCollection setting as an Android device reads it: every active Android
     // source with its effective setting. The app reads nothing else (settings/type/DataCollection is researcher-only).
@@ -179,6 +190,18 @@ interface ChronicleStudyApi {
         @Header(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
         @Header(API_KEY_HEADER) apiKey: String?,
         @Body acknowledgment: AndroidCollectionAcknowledgment,
+        @Header(ChronicleHeaders.DECISION_RECEIPT_HEADER) receipt: String? =
+            if (acknowledgment.decisionSeq != null && acknowledgment.settingsVersion != null) "v1" else null,
+    ): OK
+
+    @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH + ANDROID_PATH + COLLECTION_ACK_PATH)
+    @retrofit2.http.Headers(ChronicleHeaders.DECISION_RECEIPT_HEADER + ": restore-v1")
+    fun restoreCollectionAck(
+        @Path(STUDY_ID) studyId: UUID,
+        @Path(PARTICIPANT_ID) participantId: String,
+        @Header(RANDOM_DEVICE_ID_HEADER) sourceRandomDeviceId: String,
+        @Header(API_KEY_HEADER) apiKey: String,
+        @Body proof: okhttp3.RequestBody,
     ): OK
 
     @POST(V4_BASE + STUDY_ID_PATH + PARTICIPANT_PATH + PARTICIPANT_ID_PATH
@@ -191,3 +214,7 @@ interface ChronicleStudyApi {
     ): Int
 
 }
+
+/** Only operational routes may omit the research revision or use the legacy zero sentinel. */
+@androidx.annotation.Keep
+class OperationalUploadReceipt(val receipt: UploadReceipt)

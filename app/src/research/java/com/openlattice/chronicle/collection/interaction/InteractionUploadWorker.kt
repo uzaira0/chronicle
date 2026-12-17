@@ -91,7 +91,8 @@ internal class InteractionUploadWorkerDelegate(
         val dao = db.interactionSampleDao()
         return DedicatedUploadBatch(context, db, server, DedicatedUploadSource(
             elementType = AndroidInteractionEvent::class.java,
-            table = UploadQueueTable.INTERACTION, getOldest = dao::getOldest,
+            table = UploadQueueTable.INTERACTION, getOldest = dao::getOldestForUpload,
+            getByIds = dao::getByIds,
             idOf = InteractionSampleEntry::id, toDto = InteractionSampleEntry::toAndroidInteractionEvent,
             deleteByIds = dao::deleteByIds,
             plainUpload = { study, target, headers, body ->

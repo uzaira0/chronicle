@@ -1,8 +1,8 @@
 # Google Play listing, Spanish (Latin America) – es-419
 
-Entered in Play Console 2026-11-05 as the es-419 translation of the live en-US listing
-(which differs from listing.md; that English is copied at the end). Drafted in BAND wording with the
-app's own Spanish labels; listed in docs/i18n-provenance-es.tsv for BAND review.
+Local draft for build 103. The previous translation was entered in Play Console on
+2026-11-05. This revision tracks listing.md and awaits owner and BAND review.
+The archived English source below describes the earlier listing.
 
 App name (30 characters maximum):
 
@@ -12,38 +12,41 @@ Short description (80 characters maximum):
 
 Recopila datos de uso solo para investigación con consentimiento informado
 
-Full description (4000 characters maximum; this one is 3985):
+Full description (4000 characters maximum, current draft 3832)
 
-Chronicle es solo para personas que participan en un estudio de investigación que la utiliza. Por sí sola no hace nada: no hay cuenta que crear ni nada que explorar. Para usarla necesita un enlace de registro de un solo uso o un código QR del equipo de su estudio. Cada equipo tiene su propio servidor de Chronicle y configura allí su estudio; su invitación conecta su teléfono con ese servidor.
+Chronicle es para participantes de estudios de investigación. Para registrarse necesita un enlace de un solo uso o un código QR del equipo del estudio. No necesita crear una cuenta.
 
 CÓMO FUNCIONA EL REGISTRO
 
-1. El equipo del estudio le entrega un enlace de registro de un solo uso o un código QR.
-2. Chronicle le muestra el estudio, el servidor al que se enviarán sus datos y cada tipo de dato que solicita.
-3. Usted revisa las opciones y da su consentimiento. Nada se recopila antes de ese consentimiento.
-4. Cada permiso de Android se solicita por separado, después de una explicación. Puede revocarlos en la configuración de Android.
+1. Abra la invitación. Chronicle le muestra el estudio, su servidor y los datos solicitados.
+2. Revise las opciones y decida si acepta. La recopilación solo empieza con su consentimiento.
+3. Chronicle explica y solicita cada permiso de Android por separado. Puede revocarlos en la configuración de Android.
 
-Un teléfono participa en un solo estudio a la vez. Solo se recopilan los tipos de datos que el estudio activa, y el estudio debe activar solo los que necesita su protocolo aprobado.
+Cada teléfono participa en un solo estudio a la vez. El equipo debe activar solo los datos que exige su protocolo aprobado.
 
-QUÉ PUEDE RECOPILAR UN ESTUDIO (solo si el estudio lo solicita y usted acepta)
+QUÉ PUEDE RECOPILAR EL ESTUDIO SI LO SOLICITA Y USTED ACEPTA
 
-- Uso de aplicaciones: qué aplicaciones abre, cuándo y por cuánto tiempo; cuándo se enciende y se apaga la pantalla y cuándo se reinicia el teléfono; qué aplicación envió una notificación y cuándo la vio (nunca su contenido). Opcionalmente, el nombre de la pantalla abierta dentro de una aplicación. Cuántos datos envía y recibe cada aplicación por Wi-Fi o datos móviles.
-- Movimiento y sensores del teléfono: acelerómetro, giroscopio, magnetómetro, sensores de luz, proximidad y similares, a la frecuencia que fije el estudio. Funciona con una notificación permanente, para que siempre lo vea.
-- Datos del teléfono: marca, modelo y versión de Android; nivel de batería; tipo de conexión Wi-Fi o datos móviles; configuraciones como modo oscuro, tamaño de fuente, No molestar y volumen; almacenamiento; y si los servicios de ubicación están activados (nunca su ubicación).
-- Quién usa el teléfono: si el estudio lo activa, al desbloquear el teléfono Chronicle pregunta si lo usa usted u otra persona. Solo se registran su respuesta y la hora. Chronicle no usa la cámara, su rostro, su huella digital ni su voz para saber quién es usted.
-- Recordatorios: notificaciones del estudio que abren su cuestionario.
+- Uso de aplicaciones. Qué aplicaciones abre, cuándo y por cuánto tiempo. Cuándo se enciende o apaga la pantalla y cuándo se reinicia el teléfono. Qué aplicación envió una notificación y cuándo la vio, sin su contenido. Opcionalmente, el nombre de la pantalla abierta en la aplicación. Bytes enviados y recibidos por aplicación mediante Wi-Fi o datos móviles.
+- Movimiento y sensores. Aceleración, giroscopio, campo magnético, gravedad, rotación, luz, proximidad, movimientos significativos, inclinación y orientación. El estudio fija la frecuencia, hasta 200 Hz. Una notificación permanente indica que el servicio está activo. El recuento de pasos requiere además el permiso de actividad física de Android.
+- Datos del teléfono. Marca, modelo, versión de Android, sensores disponibles, batería, conexión, almacenamiento y ajustes como modo oscuro, tamaño de fuente, No molestar, volumen y si los servicios de ubicación están activos. No se registra su ubicación.
+- Quién usa el teléfono. Al desbloquearlo, Chronicle puede preguntarle si lo usa usted u otra persona. Solo guarda la respuesta y la hora. No lo identifica por su rostro, huella ni voz.
+- Recordatorios que abren el cuestionario del estudio.
 
-Los datos se cifran en el teléfono y se envían solo al servidor del estudio en el que usted se registró. Para ayudar a resolver problemas, Chronicle también envía cantidades y horas de envíos fallidos y cierres inesperados de la aplicación, sin nada de su contenido.
+Chronicle cifra los datos en el teléfono y los envía solo al servidor del estudio. Puede guardar una copia cifrada hasta que el servidor confirme una copia de seguridad verificada o autorice su eliminación. Si queda poco espacio, puede borrar copias locales que el servidor ya aceptó.
 
-NUNCA SE RECOPILA
+Para diagnosticar problemas, Chronicle registra la categoría, cantidad y hora de los fallos de envío y el código HTTP, sin direcciones del servidor ni textos de error. También registra cuántas veces y cuándo la aplicación se cierra inesperadamente o deja de responder, sin trazas técnicas. Envía estos datos al recuperar la conexión y los conserva en el teléfono hasta que se borre el registro en el estudio o se desinstale Chronicle.
 
-Su ubicación, contactos, registros de llamadas o SMS, mensajes, lo que escribe, lo que lee o ve dentro de las aplicaciones, el texto de las notificaciones, capturas de pantalla, fotos, videos, audio del micrófono, sitios web o búsquedas, registros de salud, recuento de pasos, identificadores de publicidad ni información financiera. Chronicle no tiene software de publicidad, analítica ni seguimiento, y no vende datos ni los usa para publicidad. El consentimiento de cada estudio debe indicar su institución y su equipo de investigación, y explicar por cuánto tiempo se conservan los datos. Quien publica Chronicle no tiene acceso a los datos de ningún estudio.
+QUÉ DATOS SE EXCLUYEN
 
-CÓMO RETIRARSE DE UN ESTUDIO
+Ubicación, contactos, llamadas, SMS, mensajes, texto escrito, contenido de aplicaciones y notificaciones, capturas de pantalla, fotos, videos, audio del micrófono, sitios web, búsquedas, registros de Health Connect u otros registros médicos, sueño, reconocimiento de actividades, identificadores de publicidad e información financiera.
 
-Abra Configuración > Detalles del servidor del estudio > Retirarse del estudio. La recopilación se detiene de inmediato y Chronicle pide al servidor del estudio que procese su retiro. Lo que ocurre con los datos ya recopilados depende de la política de retiro del estudio, que su consentimiento debe explicar. Mantenga Chronicle instalada hasta que se confirme el retiro: desinstalarla elimina los datos del teléfono, pero no avisa al servidor. Si tiene preguntas, contacte al equipo de investigación indicado en el consentimiento.
+Chronicle no vende datos ni incluye publicidad, analítica o rastreo. El consentimiento identifica a la institución y al equipo, y explica cuánto tiempo conservan los datos. Publicar Chronicle no da acceso a los datos de los estudios.
 
-Chronicle no es un dispositivo médico y no diagnostica, trata, cura ni previene ninguna afección médica. No la use para tomar decisiones médicas.
+CÓMO RETIRARSE
+
+Abra Configuración > Detalles del servidor del estudio > Retirarse del estudio. La recopilación se detiene de inmediato. Chronicle solicita su retiro al servidor. El equipo conserva o elimina los datos según la política de retiro indicada en el consentimiento. Espere la confirmación antes de desinstalar Chronicle. Desinstalarla borra los datos locales pero no avisa al servidor. Si tiene dudas, contacte al equipo del estudio.
+
+Chronicle no es un dispositivo médico. No diagnostica, trata, cura ni previene enfermedades. Consulte a un profesional de salud para tomar decisiones médicas.
 
 ## Source: live en-US listing, 2026-11-05
 

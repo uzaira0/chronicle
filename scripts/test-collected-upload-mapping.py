@@ -29,6 +29,13 @@ class CollectedUploadMappingTest(unittest.TestCase):
         name = 'com.openlattice.chronicle.api.EnrollmentResponse'
         self.check_mapping(f'{name} -> {name}:\n    java.lang.String apiKey -> a\n', 1)
 
+    def test_release_diagnostic_list_elements_keep_their_wire_fields(self):
+        for model, field in [('UploadLossCount', 'long lossCount'), ('UploadReleaseSpan', 'int rowCount')]:
+            with self.subTest(model=model):
+                name = f'com.openlattice.chronicle.collection.{model}'
+                result = self.check_mapping(f'{name} -> {name}:\n    {field} -> a\n', 1)
+                self.assertIn(f'reflective JSON field names renamed in {name}', result.stderr)
+
     def test_collected_row_fields_still_cannot_be_renamed(self):
         result = self.check_mapping(f'{AUDIO_EVENT_CLASS} -> {AUDIO_EVENT_CLASS}:\n    java.lang.String title -> a\n', 1)
         self.assertIn('reflective JSON field names renamed', result.stderr)

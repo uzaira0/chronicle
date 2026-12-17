@@ -18,6 +18,7 @@ import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.security.ProviderException
 import java.util.UUID
+import java.util.WeakHashMap
 
 private const val TAG = "DirectBootSampleBuffer"
 
@@ -27,6 +28,10 @@ private const val TAG = "DirectBootSampleBuffer"
  * worker replays it through the consent gate and deletes it; erasure or withdrawal deletes it.
  */
 class DirectBootSampleBuffer(private val file: File, private val cipher: DirectBootRecordCipher) {
+    // Flushes already in flight must never recreate a retired file. Each writer owns its token
+    // strongly but the registry does not keep abandoned buffers alive.
+    private val token = Any().also { synchronized(DIRECT_BOOT_BUFFER_LOCK) { writers[it] = file.name } }
+
     constructor(context: Context, owner: String) :
         this(File(directBootBufferDir(context), "buffer-$owner.bin"), KeystoreDirectBootRecordCipher())
 
@@ -37,7 +42,7 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
 
     /** Encrypts and appends one record. A full buffer drops the batch and reports `items = 0`. */
     fun append(samples: List<SensorSampleEntry>): ModuleResult = synchronized(DIRECT_BOOT_BUFFER_LOCK) {
-        if (samples.isEmpty()) return ModuleResult.Ok(items = 0)
+        if (samples.isEmpty() || token !in writers) return ModuleResult.Ok(items = 0)
         try {
             val blob = cipher.encrypt(ADAPTER.toJson(samples).toByteArray(Charsets.UTF_8))
             if (blob.size > MAX_RECORD_BYTES || file.length() + Int.SIZE_BYTES + blob.size > MAX_BUFFER_BYTES) {
@@ -99,6 +104,17 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
         file.delete() || !file.exists()
     }
 
+    /** The stop holds the buffer lock. A torn suffix cannot supply a count, but its bytes still retire. */
+    internal fun visitReadable(batch: (List<SensorSampleEntry>) -> Unit): Boolean {
+        DataInputStream(file.inputStream().buffered()).use { input ->
+            while (true) {
+                val samples = try { readRecord(input) } catch (_: Exception) { return false }
+                batch(samples ?: break)
+            }
+        }
+        return true
+    }
+
     /** The next record, or null only at a record boundary. */
     private fun readRecord(input: DataInputStream): List<SensorSampleEntry>? {
         input.mark(1)
@@ -121,6 +137,14 @@ class DirectBootSampleBuffer(private val file: File, private val cipher: DirectB
         runCatching { droppedFile.takeIf(File::exists)?.readText()?.trim()?.toInt() }.getOrNull() ?: 0
 
     companion object {
+        // Access only under DIRECT_BOOT_BUFFER_LOCK. A later snapshot creates fresh writers.
+        private val writers = WeakHashMap<Any, String>()
+
+        internal fun retireWriters(owner: String? = null) {
+            if (owner == null) writers.clear()
+            else writers.values.removeAll { it == "buffer-$owner.bin" }
+        }
+
         /** Encrypted pre-unlock bytes kept per enrollment; later samples are dropped. */
         const val MAX_BUFFER_BYTES: Int = 96 * 1024 * 1024
 

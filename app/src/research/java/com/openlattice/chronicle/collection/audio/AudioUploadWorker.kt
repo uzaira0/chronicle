@@ -95,7 +95,8 @@ class AudioUploadWorkerDelegate(
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidAudioActivityEvent::class.java,
-                    getOldest = { db.audioActivitySampleDao().getOldest(it) },
+                    getOldest = { db.audioActivitySampleDao().getOldestForUpload(it) },
+                    getByIds = { db.audioActivitySampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidAudioActivityEvent() },
                     table = UploadQueueTable.AUDIO_ACTIVITY,
@@ -111,7 +112,8 @@ class AudioUploadWorkerDelegate(
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidAudioContentEvent::class.java,
-                    getOldest = { db.audioContentSampleDao().getOldest(it) },
+                    getOldest = { db.audioContentSampleDao().getOldestForUpload(it) },
+                    getByIds = { db.audioContentSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidAudioContentEvent() },
                     table = UploadQueueTable.AUDIO_CONTENT,
@@ -127,7 +129,8 @@ class AudioUploadWorkerDelegate(
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidNotificationActivityEvent::class.java,
-                    getOldest = { db.notificationActivitySampleDao().getOldest(it) },
+                    getOldest = { db.notificationActivitySampleDao().getOldestForUpload(it) },
+                    getByIds = { db.notificationActivitySampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidNotificationActivityEvent() },
                     table = UploadQueueTable.NOTIFICATION_ACTIVITY,

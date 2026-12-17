@@ -40,6 +40,10 @@ allprojects {
     // excludes Jackson's parser/databind runtime and uses a Kotlin-aware Moshi boundary.
     configurations.configureEach {
         resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'io.netty' && details.requested.version in ['4.1.93.Final', '4.1.110.Final']) {
+                details.useVersion('4.1.141.Final')
+                details.because('AGP 9.0.1 Unified Test Platform plugins pull vulnerable Netty through grpc-netty')
+            }
             if (details.requested.group == 'com.fasterxml.jackson.core' &&
                 details.requested.name == 'jackson-annotations') {
                 details.useVersion('2.13.5')

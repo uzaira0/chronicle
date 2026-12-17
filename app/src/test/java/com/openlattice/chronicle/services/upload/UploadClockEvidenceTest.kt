@@ -36,6 +36,7 @@ class UploadClockEvidenceTest : UsageUploadFixture() {
         val normal = seed.copy(clientEventId = UUID.randomUUID(),
             timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(now - 60_000), ZoneOffset.UTC))
         val corrected = normal.copy(clientEventId = UUID.randomUUID(), timestamp = normal.timestamp.plusDays(1))
+        db.recordDecisionDelivery(server, 7, 12)
         val evidence = UploadQueueEvidence(UploadQueueTable.USAGE.name, row.queueKey, 7, 12, now)
         db.queueEntryData().insertEntry(QueueEntry(row.writeTimestamp, row.id, JsonSerializer.serializeQueueEntry(listOf(corrected, normal))))
         db.uploadQueueEvidenceDao().put(listOf(evidence))

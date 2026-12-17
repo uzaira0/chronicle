@@ -101,7 +101,8 @@ class ExpansionUploadWorkerDelegate(
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidConnectivityStateEvent::class.java,
-                    getOldest = { db.connectivityStateSampleDao().getOldest(it) },
+                    getOldest = { db.connectivityStateSampleDao().getOldestForUpload(it) },
+                    getByIds = { db.connectivityStateSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidConnectivityStateEvent() },
                     table = UploadQueueTable.CONNECTIVITY_STATE,
@@ -118,7 +119,8 @@ class ExpansionUploadWorkerDelegate(
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidDeviceSettingsEvent::class.java,
-                    getOldest = { db.deviceSettingsSampleDao().getOldest(it) },
+                    getOldest = { db.deviceSettingsSampleDao().getOldestForUpload(it) },
+                    getByIds = { db.deviceSettingsSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidDeviceSettingsEvent() },
                     table = UploadQueueTable.DEVICE_SETTINGS,

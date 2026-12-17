@@ -11,6 +11,7 @@ import com.openlattice.chronicle.collection.AndroidInteractionEvent
 import com.openlattice.chronicle.collection.AndroidNotificationActivityEvent
 import com.openlattice.chronicle.collection.AndroidSleepEvent
 import com.openlattice.chronicle.services.upload.CollectedUploadBody
+import com.openlattice.chronicle.services.upload.DedicatedRowReceipt
 import java.util.UUID
 import retrofit2.http.Body
 import retrofit2.http.HeaderMap
@@ -28,7 +29,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidAppNetworkUsageEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors/receipt")
     fun uploadAndroidSensorDataReceipt(
@@ -38,13 +39,21 @@ internal interface RestrictedChronicleStudyApi {
         @Body data: CollectedUploadBody<AndroidSensorSample>,
     ): UploadReceipt
 
+    @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/sensors/receipt")
+    fun uploadSensorBursts(
+        @Path("studyId") studyId: UUID,
+        @Path("participantId") participantId: String,
+        @HeaderMap headers: Map<String, String>,
+        @Body data: CollectedUploadBody<AndroidSensorSample>,
+    ): com.openlattice.chronicle.services.sensors.BurstReceipt
+
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/interaction")
     fun uploadAndroidInteractionData(
         @Path("studyId") studyId: UUID,
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidInteractionEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/audio-activity")
     fun uploadAndroidAudioActivityData(
@@ -52,7 +61,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidAudioActivityEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/audio-content")
     fun uploadAndroidAudioContentData(
@@ -60,7 +69,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidAudioContentEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/notification-activity")
     fun uploadAndroidNotificationActivityData(
@@ -68,7 +77,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidNotificationActivityEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/sleep")
     fun uploadAndroidSleepData(
@@ -76,7 +85,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidSleepEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/activity-recognition")
     fun uploadAndroidActivityRecognitionData(
@@ -84,7 +93,7 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidActivityRecognitionEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 
     @POST("/chronicle/v4/study/{studyId}/participant/{participantId}/android/health-connect")
     fun uploadAndroidHealthMetricData(
@@ -92,5 +101,5 @@ internal interface RestrictedChronicleStudyApi {
         @Path("participantId") participantId: String,
         @HeaderMap headers: Map<String, String>,
         @Body data: CollectedUploadBody<AndroidHealthMetricEvent>,
-    ): Int
+    ): DedicatedRowReceipt
 }

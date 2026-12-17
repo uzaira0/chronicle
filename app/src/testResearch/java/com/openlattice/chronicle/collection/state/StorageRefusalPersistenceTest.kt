@@ -131,7 +131,7 @@ class StorageRefusalPersistenceTest {
         collectionGate = { true },
         observationAdmission = { ResearchPersistenceGate.captureObservation(context,
             AndroidCollectionSource.forSensor(it)) },
-        reportLoss = { code, count -> losses += code to count },
+        reportLoss = { code, count, _ -> losses += code to count },
     ).also { controller ->
         repeat(3) { controller.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3) }
     }

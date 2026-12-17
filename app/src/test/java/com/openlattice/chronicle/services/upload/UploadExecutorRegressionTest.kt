@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.storage.nextDecisionSeq
+import com.openlattice.chronicle.collection.upload.CombinedUploadOutcome
+import com.openlattice.chronicle.collection.upload.runCombinedUploadCore
 import com.openlattice.chronicle.collection.state.CollectionHardStop
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.storage.LifecycleStateEntity
@@ -46,6 +49,9 @@ import java.net.HttpURLConnection
 import java.time.OffsetDateTime
 import java.util.UUID
 import okhttp3.RequestBody
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import com.openlattice.chronicle.utils.Utils
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.After
@@ -78,6 +84,8 @@ abstract class UsageUploadFixture {
             participantId = "p1", sourceRandomDeviceId = "d1", createdAt = "2026-09-01T00:00:00Z",
         ))
         server = db.uploadServerDao().getById(id)!!
+        applyUsagePolicy(1)
+        db.recordDecisionDelivery(server, 1, db.nextDecisionSeq())
     }
 
     @After fun tearDown() {
@@ -87,7 +95,7 @@ abstract class UsageUploadFixture {
 
     protected fun ids(rows: List<ChronicleUsageEvent>) = rows.mapTo(linkedSetOf()) { checkNotNull(it.clientEventId) }
 
-    protected fun accepted(rows: List<ChronicleUsageEvent>) = UploadReceipt(ids(rows), emptySet(), 0)
+    protected fun accepted(rows: List<ChronicleUsageEvent>) = UploadReceipt(ids(rows), emptySet(), checkNotNull(usageVersions.last()))
 
     /** The server's answer to each POST; it may throw to model a transport or HTTP failure. */
     protected fun executor(respond: (List<ChronicleUsageEvent>) -> UploadReceipt = ::accepted) = UploadExecutor(context, db, studyApiFor = {
@@ -217,6 +225,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
     @Test fun anUpgradeDrainsOtherRowsWithoutPostingAnEarlierRestoredDiscard() {
         applyUsagePolicy(7)
+        db.recordDecisionDelivery(server, 7, 12)
         db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "12", 0))
         val rejected = validEntry(1)
         val sample = (JsonSerializer.deserializeQueueEntry(rejected.data).single() as ExtractedUsageEvent)
@@ -236,21 +245,38 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         Assert.assertArrayEquals(raw, db.localDataQuarantineDao().byId(held.id)!!.rawData)
     }
 
-    @Test fun refusedCaptureWithoutAnOriginalDecisionStaysHeldAfterNewConsent() {
-        applyUsagePolicy(7)
-        db.queueEntryData().insertEntry(validEntry(1))
-        val refused = executor { rows -> UploadReceipt(emptySet(), ids(rows), 7) }
-        assertEquals(0, refused.run())
-        val held = db.localDataQuarantineDao().forSource("dataQueue").single()
-        assertEquals(7, held.settingsVersion)
-        assertEquals(null, db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)).single().decisionSeq)
-
-        overrideCaptureVersion(8)
-        db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "12", 0))
+    @Test fun onlyAnExplicitDeliveryForTheRightRevisionAndSequenceAuthorizesACapture() {
+        db.queueEntryData().insertEntries((1L..3L).map { validEntry(it) })
+        db.uploadQueueEvidenceDao().put(listOf(
+            UploadQueueEvidence("USAGE", "1001:1", 2, 4),
+            UploadQueueEvidence("USAGE", "1002:2", 2, 5),
+            UploadQueueEvidence("USAGE", "1003:3", 3, 5),
+        ))
+        db.recordDecisionDelivery(server, 2, 5)
         assertEquals(0, executor().run())
-        assertEquals(1, posts.size)
-        assertEquals(emptyList<ExtractedUsageEvent>(), queued())
-        Assert.assertArrayEquals(held.rawData, db.localDataQuarantineDao().byId(held.id)!!.rawData)
+        assertEquals(setOf(UUID(0, 2)), ids(posts.single()))
+        assertEquals(listOf(UUID(0, 1), UUID(0, 3)), queued().map { it.clientEventId })
+        Assert.assertFalse(db.decisionDelivered(server.copy(url = "https://other"), 2, 5))
+        db.recordDecisionDelivery(server, 2, 4)
+        assertEquals(0, executor().run())
+        assertEquals(setOf(UUID(0, 1)), ids(posts.last()))
+        assertEquals(listOf(UUID(0, 3)), queued().map { it.clientEventId })
+    }
+
+    @Test fun incompleteEvidenceStaysInPlaceAcrossNewConsentAndDoesNotBlockLaterRows() {
+        db.queueEntryData().insertEntries((1L..4L).map { validEntry(it) })
+        db.uploadQueueEvidenceDao().put(listOf(
+            UploadQueueEvidence("USAGE", "1001:1", 7, null),
+            UploadQueueEvidence("USAGE", "1002:2", null, 12),
+        ))
+        db.openHelper.writableDatabase.execSQL("DELETE FROM upload_queue_evidence WHERE rowId='1003:3'")
+        overrideCaptureVersion(8)
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "13", 0))
+        assertEquals(0, executor().run())
+        assertEquals(0, executor().run())
+        assertEquals(setOf(UUID(0, 4)), ids(posts.single()))
+        assertEquals((1L..3L).map { UUID(0, it) }, queued().map { it.clientEventId })
+        assertEquals(0, count("SELECT count(*) FROM local_data_quarantine"))
     }
 
     @Test fun version86ReceiptArchiveStillHoldsItsExactRecordWithoutDecisionEvidence() {
@@ -272,6 +298,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
     @Test fun refusedCaptureRetainsOriginalAuthorizationAndIdentityAfterNewSettings() {
         applyUsagePolicy(7)
+        db.recordDecisionDelivery(server, 7, 12)
         db.lifecycleStateDao().upsert(LifecycleStateEntity(
             DECISION_SEQ_KEY, "12", 0))
         db.queueEntryData().insertEntry(validEntry(1))
@@ -320,7 +347,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
     @Test fun aHardStopErasesAnEarlierDiscardAndItsCaptureEvidence() {
         db.queueEntryData().insertEntry(validEntry(1))
-        assertEquals(0, executor { rows -> UploadReceipt(emptySet(), ids(rows), 0) }.run())
+        assertEquals(0, executor { rows -> UploadReceipt(emptySet(), ids(rows), 1) }.run())
         val held = db.localDataQuarantineDao().forSource("dataQueue").single()
         CollectionHardStop.clearQueues(db, ResearchErasureFence(context))
         assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
@@ -333,6 +360,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         applyUsagePolicy(1)
         queue.insertEntry(validEntry(1))
         applyUsagePolicy(2)
+        db.bindAppliedSettings(server, 1, 2)
         queue.insertEntry(validEntry(2))
         overrideCaptureVersion(1)
         queue.insertEntry(validEntry(3))
@@ -358,7 +386,7 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
             val (kept, late) = rows.partition { it.timestamp.isBefore(cutoff) }
             stored += kept
             discarded += late.size
-            UploadReceipt(ids(kept), ids(late), 0)
+            UploadReceipt(ids(kept), ids(late), 1)
         }
         assertEquals(0, uploader.run())
         assertEquals(11, stored.size)
@@ -370,7 +398,11 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         val event = JsonSerializer.deserializeQueueEntry(held.rawData).single() as ExtractedUsageEvent
         assertEquals(cutoff.plusSeconds(1).toInstant(), event.timestamp.toInstant())
         assertEquals("SERVER_DISCARDED_CAPTURE", held.reason)
-        assertEquals(1, count("SELECT count(*) FROM upload_diagnostics WHERE issueCode = 'ORIGINAL_AUTHORIZATION_MISSING'"))
+        Assert.assertTrue(hasOriginalHeldAuthorization(db, held.id))
+        val diagnostic = db.uploadDiagnosticDao().forEnrollment(server.studyId, server.participantId,
+            server.sourceRandomDeviceId, server.backupDestination).single()
+        assertEquals("SERVER_REFUSED_CAPTURE", diagnostic.issueCode)
+        assertEquals(1, diagnostic.count)
         // K2: the phone's delivered count is what the server stored, never the discarded capture.
         assertEquals(stored.size, db.uploadServerDao().getById(server.id)!!.usageUploadSuccessCount)
         assertEquals(stored.size, count("SELECT sum(usageEventsUploaded) FROM upload_stats"))
@@ -400,7 +432,8 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
             source = DedicatedUploadSource(
                 table = UploadQueueTable.CONNECTIVITY_STATE,
                 elementType = AndroidConnectivityStateEvent::class.java,
-                getOldest = dao::getOldest,
+                getOldest = dao::getOldestForUpload,
+                getByIds = dao::getByIds,
                 idOf = { it.id },
                 toDto = { it.toAndroidConnectivityStateEvent() },
                 deleteByIds = dao::deleteByIds,
@@ -480,6 +513,126 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
 /** The upload loop's contract: a lost response, a partial receipt or a stop never loses or duplicates an event. */
 class UploadQueueContractTest : UsageUploadFixture() {
+    @Test fun missingReplayAcceptanceKeepsBothQueuesAndStillRunsTheSensorRoute() {
+        val original = validEntry(1)
+        val sql = db.openHelper.writableDatabase
+        db.recordDecisionDelivery(server, 5, 7)
+        val mark = BackupResponse("17:2", "00000001/000000FF", null, false)
+        db.runInTransaction {
+            val holds = BackupHolds(db, server)
+            holds.observe(mark, true)
+            holds.save("USAGE:${UUID(0, 1)}", "USAGE:1001:1", 0, listOf(AndroidCollectionSource.USAGE_EVENTS),
+                "2026-09-24T10:00:00Z", original.data, 5, 7, mark)
+            holds.observe(mark.copy(lineage = "17:3", accepted = null), false)
+        }
+        db.queueEntryData().insertEntry(validEntry(2))
+        var siblings = 0
+        for (lostStatus in listOf(false, true)) {
+            val uploader = executor { rows ->
+                // Also cover status disappearing between the replay read and the receipt transaction.
+                if (lostStatus) sql.execSQL("DELETE FROM backup_status")
+                accepted(rows)
+            }
+            assertEquals(CombinedUploadOutcome.RETRY, runCombinedUploadCore(0, { uploader.run() }, { siblings++; 0 }))
+            assertEquals(if (lostStatus) "Missing replacement acceptance" else "Missing backup acceptance mark",
+                failures.last().message)
+            assertEquals(setOf(UUID(0, 1)), ids(posts.last()))
+            assertEquals(listOf(UUID(0, 2)), queued().map { it.clientEventId })
+            assertEquals(1, count("SELECT count(*) FROM backup_copy WHERE lineage='17:2' AND accepted IS NOT NULL"))
+            assertEquals(1, count("SELECT count(*) FROM backup_payload"))
+            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+        }
+        assertEquals(2, siblings)
+    }
+
+    @Test fun replacementReplaysOriginalUsageEvidenceWithoutRewritingTheLiveQueueOrCountingTwice() {
+        val entry = validEntry(1)
+        val sql = db.openHelper.writableDatabase
+        db.recordDecisionDelivery(server, 5, 7)
+        val evidence = UploadQueueEvidence("USAGE", "1001:1", 5, 7, 1234, 1000, 1001, "original")
+        db.queueEntryData().insertEntry(entry)
+        db.uploadQueueEvidenceDao().put(listOf(evidence))
+        val receipt = """{"acceptedIds":["${UUID(0, 1)}"],"discardedIds":[],"settingsVersion":5}"""
+        MockWebServer().use { mock ->
+            fun response(timeline: Int) = MockResponse().setBody(receipt).setHeader("X-Chronicle-System-ID", "17")
+                .setHeader("X-Chronicle-Timeline", timeline).setHeader("X-Chronicle-Accepted-LSN", "1/FF")
+            mock.enqueue(response(2))
+            mock.enqueue(MockResponse().setBody(receipt))
+            mock.enqueue(response(2)) // Delayed reply from the retired timeline.
+            mock.enqueue(response(3))
+            val api = Utils.createRetrofitAdapter(mock.url("/").toString()).create(ChronicleStudyApi::class.java)
+            val uploader = UploadExecutor(context, db) { api }
+            assertEquals(0, uploader.run())
+            assertEquals(0, db.queueEntryData().getSize())
+            val original = mock.takeRequest()
+            applyUsagePolicy(11)
+            db.runInTransaction {
+                BackupHolds(db, server).apply { observe(BackupResponse("17:3", null, null, false), false); settle() }
+                assertEquals(0, releasePage(sql, true))
+            }
+            fun page(epoch: String) = db.replayPage(server, UploadQueueTable.USAGE,
+                com.openlattice.chronicle.collection.state.QueueCaptureWindows(listOf(1100L..1200L),
+                    Long.MIN_VALUE, 0, emptyList(), captureClockEpoch = epoch), 10)
+            assertEquals(evidence, page("original").single().evidence)
+            assertEquals(0, page("reboot").size)
+            // A lost mark cannot turn the old copy into a pressure candidate.
+            assertEquals(1, uploader.run())
+            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+            val retry = mock.takeRequest()
+            var siblingRan = false
+            assertEquals(CombinedUploadOutcome.RETRY, runCombinedUploadCore(0, { uploader.run() }, { siblingRan = true; 0 }))
+            Assert.assertTrue(siblingRan)
+            assertEquals(evidence, page("original").single().evidence)
+            assertEquals(original.body, mock.takeRequest().body)
+            assertEquals(0, uploader.run())
+            val replay = mock.takeRequest()
+            assertEquals(original.body, retry.body)
+            assertEquals(original.body, replay.body)
+            assertEquals("5", replay.getHeader(CollectionUploadEvidence.SETTINGS_VERSION_HEADER))
+            assertEquals("7", replay.getHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER))
+            assertEquals(1, count("SELECT COUNT(*) FROM backup_copy WHERE lineage='17:3'"))
+            assertEquals(0, page("original").size)
+            assertEquals(1, count("SELECT sum(usageEventsUploaded) FROM upload_stats"))
+            assertEquals(0, uploader.run())
+            assertEquals(4, mock.requestCount)
+            db.runInTransaction {
+                BackupHolds(db, server).observe(BackupResponse("17:4", null, null, false), false)
+            }
+            mock.enqueue(response(4).setBody("""{"acceptedIds":[],"discardedIds":["${UUID(0, 1)}"],"settingsVersion":5}"""))
+            assertEquals(0, uploader.run())
+            assertEquals(1, count("SELECT count(*) FROM backup_copy WHERE accepted IS NULL"))
+            assertEquals(1, count("SELECT count(*) FROM local_data_quarantine WHERE reason='SERVER_DISCARDED_CAPTURE'"))
+            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+            assertEquals(0, uploader.run())
+            assertEquals(5, mock.requestCount)
+        }
+    }
+
+    @Test fun replayedUsageEventHasOneHoldAndMissingMarksCannotDowngradeIt() {
+        applyUsagePolicy(1)
+        val entry = validEntry(1)
+        db.queueEntryData().insertEntry(entry)
+        val receipt = """{"acceptedIds":["${UUID(0, 1)}"],"discardedIds":[],"settingsVersion":1}"""
+        MockWebServer().use { mock ->
+            fun marked() = MockResponse().setBody(receipt).setHeader("X-Chronicle-System-ID", "17")
+                .setHeader("X-Chronicle-Timeline", "2").setHeader("X-Chronicle-Accepted-LSN", "1/FF")
+            mock.enqueue(marked())
+            mock.enqueue(MockResponse().setBody(receipt))
+            mock.enqueue(marked())
+            val api = Utils.createRetrofitAdapter(mock.url("/").toString()).create(ChronicleStudyApi::class.java)
+            val uploader = UploadExecutor(context, db) { api }
+            assertEquals(0, uploader.run())
+            assertEquals(1, count("SELECT COUNT(*) FROM backup_payload"))
+            db.queueEntryData().insertEntry(QueueEntry(entry.writeTimestamp, 2, entry.data))
+            assertEquals(1, uploader.run())
+            assertEquals(1, queued().size)
+            assertEquals(0, uploader.run())
+            assertEquals(0, queued().size)
+            assertEquals(1, count("SELECT COUNT(*) FROM backup_payload"))
+            assertEquals(1, count("SELECT required FROM backup_copy"))
+        }
+    }
+
     /**
      * Thirty days offline in Santiago (every 15-minute poll queued, across the September DST start), then
      * a reconnect that drains through the run cap with outages, lost responses and short receipts, the store reopened
@@ -490,7 +643,9 @@ class UploadQueueContractTest : UsageUploadFixture() {
             .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
         db.close()
         db = openOnDisk()
+        applyUsagePolicy(1)
         server = db.uploadServerDao().getById(db.uploadServerDao().insert(server.copy(id = 0)))!!
+        db.recordDecisionDelivery(server, 1, db.nextDecisionSeq())
         val zone = java.time.ZoneId.of("America/Santiago")
         val start = java.time.Instant.parse("2026-08-23T04:00:00Z")
         val generated = linkedMapOf<UUID, java.time.Instant>()
@@ -565,6 +720,8 @@ class UploadQueueContractTest : UsageUploadFixture() {
         db.close()
         db = openOnDisk()
         server = db.uploadServerDao().getById(db.uploadServerDao().insert(server.copy(id = 0)))!!
+        applyUsagePolicy(1)
+        db.recordDecisionDelivery(server, 1, db.nextDecisionSeq())
         db.queueEntryData().insertEntries(listOf(validEntry(1), validEntry(2)))
         val stored = linkedSetOf<UUID>()
 
@@ -583,10 +740,10 @@ class UploadQueueContractTest : UsageUploadFixture() {
     @Test fun shortOrMalformedReceiptDeletesNothing() {
         db.queueEntryData().insertEntries(listOf(validEntry(1), validEntry(2)))
         val receipts = listOf<(List<ChronicleUsageEvent>) -> UploadReceipt>(
-            { UploadReceipt(setOf(ids(it).first()), emptySet(), 0) },
-            { UploadReceipt(ids(it), ids(it), 0) },
-            { UploadReceipt(setOf(UUID.randomUUID()), emptySet(), 0) },
-            { UploadReceipt(emptySet(), emptySet(), 0) },
+            { UploadReceipt(setOf(ids(it).first()), emptySet(), 1) },
+            { UploadReceipt(ids(it), ids(it), 1) },
+            { UploadReceipt(setOf(UUID.randomUUID()), emptySet(), 1) },
+            { UploadReceipt(emptySet(), emptySet(), 1) },
         )
         for (receipt in receipts) {
             assertEquals(1, executor(receipt).run())
@@ -611,6 +768,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
 
 class UploadDisabledModuleFlushTest : UsageUploadFixture() {
     @Test fun aStudyDisabledUsageModuleFlushesWithItsLifecycleSibling() {
+        db.bindAppliedSettings(server, 1, 2)
         val usage = disableUsageEvents()
         val lifecycle = lifecycleEvent(usage)
         db.queueEntryData().insertEntry(QueueEntry(1_001, 1, JsonSerializer.serializeQueueEntry(listOf(usage, lifecycle))))
@@ -623,6 +781,296 @@ class UploadDisabledModuleFlushTest : UsageUploadFixture() {
 }
 
 class UploadRejectionRegressionTest : UsageUploadFixture() {
+    @Test fun laterUnavailableCaptureCannotStarveRecoveryOfAnEarlierDecision() {
+        MockWebServer().use { mock ->
+            server = server.copy(url = mock.url("/").toString().trimEnd('/'), apiKey = "test-only")
+            db.uploadServerDao().update(server)
+            val api = Utils.createRetrofitAdapter(server.url).create(ChronicleStudyApi::class.java)
+            val uploader = UploadExecutor(context, db) { api }
+            for (sequence in 2L..3L) {
+                db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, sequence.toString(), 0))
+                db.recordDecisionDelivery(server, 1, sequence, "v1." + "A".repeat(40))
+                db.queueEntryData().insertEntry(validEntry(sequence))
+            }
+            val problem = """{"status":400,"type":"${UploadLimits.DECISION_UNKNOWN_TYPE}"}"""
+            mock.enqueue(MockResponse().setResponseCode(400).setBody(problem))
+            mock.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(1, uploader.run())
+            assertEquals("2", mock.takeRequest().getHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER))
+            assertEquals("3", mock.takeRequest().getHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER))
+            Assert.assertTrue(db.decisionHeld(server, 1, 2))
+
+            mock.enqueue(MockResponse().setBody(
+                """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}","settingsVersion":1,"decisionSeq":2}"""))
+            mock.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(1, uploader.run())
+            val proof = mock.takeRequest()
+            assertEquals("restore-v1", proof.getHeader("X-Chronicle-Decision-Receipt"))
+            assertEquals(2L, JSONObject(proof.body.readUtf8()).getLong("decisionSeq"))
+            assertEquals("3", mock.takeRequest().getHeader(CollectionUploadEvidence.DECISION_SEQ_HEADER))
+            Assert.assertTrue(db.decisionHeld(server, 1, 2))
+            assertEquals(2, db.queueEntryData().getSize())
+        }
+    }
+
+    @Test fun restorePresentsOnlyTheOriginalDecisionAndNeverReleasesTheCapture() {
+        MockWebServer().use { mock ->
+            server = server.copy(url = mock.url("/").toString().trimEnd('/'), apiKey = "test-only")
+            db.uploadServerDao().update(server)
+            val sequence = Long.MAX_VALUE
+            val receipt = "v1." + "A".repeat(40)
+            db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, sequence.toString(), 0))
+            db.recordDecisionDelivery(server, 1, sequence, receipt)
+            db.bindAppliedSettings(server, 1, 3)
+            overrideCaptureVersion(3)
+            db.queueEntryData().insertEntry(validEntry(1))
+            db.holdUnknownDecision(server, 3, sequence)
+            val api = Utils.createRetrofitAdapter(server.url).create(ChronicleStudyApi::class.java)
+            val executor = UploadExecutor(context, db) { check(it.url == server.url); api }
+            fun drain() = assertEquals(0, executor.uploadForServer(server, { false }) { throw it })
+            mock.enqueue(MockResponse().setResponseCode(403))
+            var refresh = false
+            db.restoreHeldDecisions(server, api, { false }) { refresh = true }
+            Assert.assertTrue(refresh && db.decisionHeld(server, 3, sequence))
+            mock.takeRequest()
+            val reply = """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}","settingsVersion":1,"decisionSeq":$sequence}"""
+            val responses = listOf(503 to "{}", 400 to "{}", 201 to reply, 200 to "{}",
+                200 to reply.replace(sequence.toString(), "2"), 200 to reply.replace("Version\":1", "Version\":3"),
+                200 to reply.replace(sequence.toString(), "\"$sequence\""), 200 to (reply.dropLast(1) + ""","receipt":"$receipt"}"""),
+                200 to reply)
+            for ((code, response) in responses) {
+                mock.enqueue(MockResponse().setResponseCode(code).setBody(response))
+                drain()
+                val request = checkNotNull(mock.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/chronicle/v4/study/${server.studyId}/participant/p1/android/collection-ack", request.path)
+                Assert.assertTrue(request.getHeader("X-Api-Key") == server.apiKey)
+                assertEquals("d1", request.getHeader("X-Chronicle-Random-Device-Id"))
+                assertEquals("restore-v1", request.getHeader("X-Chronicle-Decision-Receipt"))
+                assertEquals("application/json", request.getHeader("Content-Type")?.substringBefore(';'))
+                val body = JSONObject(request.body.readUtf8())
+                assertEquals(3, body.length())
+                assertEquals(1, body.getInt("settingsVersion"))
+                assertEquals(sequence, body.getLong("decisionSeq"))
+                Assert.assertTrue(body.getString("receipt") == receipt)
+                Assert.assertTrue(db.decisionHeld(server, 3, sequence))
+                assertEquals(1, db.queueEntryData().getSize())
+            }
+            mock.enqueue(MockResponse().setResponseCode(500))
+            drain()
+            assertEquals(2 + responses.size, mock.requestCount)
+            Assert.assertTrue(db.heldDecisionReceipt(server, 3, sequence)?.receipt == receipt)
+        }
+    }
+
+    @Test fun onlyFreshProofBoundAuthorizationPermitsAnOrdinaryRetry() {
+        MockWebServer().use { mock ->
+            server = server.copy(url = mock.url("/").toString().trimEnd('/'), apiKey = "test-only")
+            db.uploadServerDao().update(server)
+            val api = Utils.createRetrofitAdapter(server.url).create(ChronicleStudyApi::class.java)
+            val receipt = "v1." + "A".repeat(40)
+            val hash = "6cdcfea4b64fd1f0b7a58cd2f49aa6e805311cda83d44df011eee8d08df5013d"
+            db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "2", 0))
+            db.recordDecisionDelivery(server, 1, 2, receipt)
+            db.bindAppliedSettings(server, 1, 3)
+            overrideCaptureVersion(3)
+            db.queueEntryData().insertEntry(validEntry(1))
+            db.holdUnknownDecision(server, 3, 2)
+            db.holdUnknownDecision(server, 1, 9)
+            val reply = """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}","settingsVersion":1,"decisionSeq":2,"retryReceiptSha256":"$hash"}"""
+            fun attempt(body: String = reply, afterReply: () -> Boolean = { false }) {
+                val prior = mock.requestCount
+                mock.enqueue(MockResponse().setBody(body))
+                db.restoreHeldDecisions(server, api, { mock.requestCount > prior && afterReply() }) { error("unexpected refusal") }
+                assertEquals(prior + 1, mock.requestCount)
+                Assert.assertTrue(db.decisionHeld(server, 1, 9))
+                Assert.assertTrue(db.decisionReceipt(server, 1, 2) == receipt)
+                assertEquals(1, db.queueEntryData().getSize())
+            }
+            for (invalid in listOf(reply.replace(hash, hash.uppercase()), reply.replace(hash, "0".repeat(64)),
+                    reply.replace("\"$hash\"", "null"), reply.dropLast(1) + ""","retryReceiptSha256":"$hash"}""")) {
+                attempt(invalid)
+                Assert.assertTrue(db.decisionHeld(server, 3, 2))
+            }
+            attempt { true }
+            Assert.assertTrue(db.decisionHeld(server, 3, 2))
+            attempt { db.holdUnknownDecision(server, 3, 2); false }
+            Assert.assertTrue(db.decisionHeld(server, 3, 2))
+            attempt()
+            Assert.assertFalse(db.decisionHeld(server, 3, 2))
+            val problem = """{"status":400,"type":"${UploadLimits.DECISION_UNKNOWN_TYPE}"}"""
+            assertEquals(0, executor { httpError(400, problem) }.run())
+            Assert.assertTrue(db.heldDecisionReceipt(server, 3, 2)?.receipt == receipt)
+            attempt()
+            assertEquals(1, executor().run())
+            assertEquals(listOf(1, 1), usagePosts)
+            assertEquals(1, db.queueEntryData().getSize())
+        }
+    }
+
+    @Test fun presentedProofCanLaterAuthorizeRetryButMissingMarksKeepTheCopyAcrossRestart() {
+        val file = "restored-${UUID.randomUUID()}.db"
+        fun reopen() {
+            db.close()
+            db = Room.databaseBuilder(context, ChronicleDb::class.java, file)
+                .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
+        }
+        try {
+            MockWebServer().use { mock ->
+                reopen()
+                server = server.copy(url = mock.url("/").toString().trimEnd('/'), apiKey = "test-only")
+                db.uploadServerDao().insert(server)
+                applyUsagePolicy(1)
+                val api = Utils.createRetrofitAdapter(server.url).create(ChronicleStudyApi::class.java)
+                fun upload() = UploadExecutor(context, db) { api }.run()
+                db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "2", 0))
+                db.recordDecisionDelivery(server, 1, 2, "v1." + "A".repeat(40))
+                db.queueEntryData().insertEntry(validEntry(1))
+                db.holdUnknownDecision(server, 1, 2)
+                assertEquals(0, count("SELECT count(*) FROM backup_status"))
+                val restored = """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}","settingsVersion":1,"decisionSeq":2}"""
+                val hash = "6cdcfea4b64fd1f0b7a58cd2f49aa6e805311cda83d44df011eee8d08df5013d"
+                val receipt = """{"acceptedIds":["${UUID(0, 1)}"],"discardedIds":[],"settingsVersion":1}"""
+                mock.enqueue(MockResponse().setBody(restored))
+                assertEquals(0, upload())
+                assertEquals(1, mock.requestCount)
+                Assert.assertTrue(db.decisionHeld(server, 1, 2))
+                reopen()
+                mock.enqueue(MockResponse().setBody(restored.dropLast(1) + ""","retryReceiptSha256":"$hash"}"""))
+                mock.enqueue(MockResponse().setBody(receipt))
+                assertEquals(1, upload())
+                assertEquals(3, mock.requestCount)
+                Assert.assertFalse(db.decisionHeld(server, 1, 2))
+                assertEquals(1, db.queueEntryData().getSize())
+                reopen()
+                mock.enqueue(MockResponse().setBody(receipt))
+                assertEquals(1, upload())
+                assertEquals(1, db.queueEntryData().getSize())
+                mock.enqueue(MockResponse().setBody(receipt).setHeader("X-Chronicle-System-ID", "17")
+                    .setHeader("X-Chronicle-Timeline", "2").setHeader("X-Chronicle-Accepted-LSN", "1/FF"))
+                assertEquals(0, upload())
+                assertEquals(5, mock.requestCount)
+                assertEquals(0, db.queueEntryData().getSize())
+                assertEquals(1, count("SELECT count(*) FROM backup_payload"))
+                db.runInTransaction {
+                    val holds = BackupHolds(db, server)
+                    holds.observe(BackupResponse("17:2", null, "00000001/000000FF", false), false)
+                    holds.settle()
+                    assertEquals(1, count("SELECT count(*) FROM backup_payload"))
+                    holds.observe(BackupResponse("17:2", null, "00000001/00000100", false), false)
+                    holds.settle()
+                    assertEquals(0, count("SELECT count(*) FROM backup_payload"))
+                }
+            }
+        } finally {
+            db.close()
+            context.deleteDatabase(file)
+        }
+    }
+
+    @Test fun heldCaptureLinksOnlyTheAcknowledgedRevisionAfterSettingsChanges() {
+        db.recordDecisionDelivery(server, 1, 1, "original")
+        db.bindAppliedSettings(server, 1, 2)
+        db.bindAppliedSettings(server, 2, 3)
+        db.recordDecisionDelivery(server, 3, 1, "wrong revision")
+        db.recordDecisionDelivery(server, 1, 2, "later")
+        db.holdUnknownDecision(server, 3, 1)
+        db.holdUnknownDecision(server, 1, 1)
+        Assert.assertTrue(db.heldDecisionReceipt(server, 3, 1)?.receipt == "original")
+        Assert.assertTrue(db.heldDecisionReceipt(server, 1, 1) == null)
+        Assert.assertTrue(db.heldDecisionReceipt(server, 1, 2) == null)
+        Assert.assertTrue(db.decisionHeld(server, 1, 1))
+        Assert.assertFalse(db.decisionHeld(server, 1, 2))
+    }
+
+    @Test fun changingTheDestinationCannotTransferAHeldReceipt() {
+        db.recordDecisionDelivery(server, 1, 1, "original")
+        db.holdUnknownDecision(server, 1, 1)
+        val other = server.copy(url = "https://other")
+        db.uploadServerDao().update(other)
+        db.recordDecisionDelivery(other, 1, 1, "replacement")
+        Assert.assertTrue(db.heldDecisionReceipt(server, 1, 1) == null)
+        Assert.assertTrue(db.heldDecisionReceipt(other, 1, 1) == null)
+        Assert.assertTrue(db.decisionHeld(other, 1, 1))
+    }
+
+    @Test fun missingReceiptKeepsTheHoldWithoutBorrowingAnotherRevisionOrSequence() {
+        db.recordDecisionDelivery(server, 2, 1, "wrong revision")
+        db.recordDecisionDelivery(server, 1, 2, "later")
+        db.holdUnknownDecision(server, 1, 1)
+        Assert.assertTrue(db.decisionHeld(server, 1, 1))
+        Assert.assertTrue(db.heldDecisionReceipt(server, 1, 1) == null)
+        db.recordDecisionDelivery(server, 1, 1, "late")
+        db.holdUnknownDecision(server, 1, 1)
+        Assert.assertTrue(db.heldDecisionReceipt(server, 1, 1) == null)
+        Assert.assertTrue(db.decisionHeld(server, 1, 1))
+    }
+
+    @Test fun unknownDecisionSurvivesRestartAndOnlyBlocksItsOriginalSequence() {
+        val file = "decision-${UUID.randomUUID()}.db"
+        fun reopen() {
+            db.close()
+            db = Room.databaseBuilder(context, ChronicleDb::class.java, file)
+                .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
+        }
+        try {
+            reopen()
+            db.uploadServerDao().insert(server)
+            overrideCaptureVersion(5)
+            val token = "v1." + "A".repeat(3 * 1024 * 1024)
+            db.runInTransaction { db.recordDecisionDelivery(server, 5, 7, token) }
+            db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "7", 0))
+            val originals = listOf(validEntry(1), validEntry(2)).flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
+            db.queueEntryData().insertEntry(QueueEntry(1001, 1, JsonSerializer.serializeQueueEntry(originals)))
+            val dao = db.connectivityStateSampleDao()
+            val sample = ConnectivityStateSampleEntry(
+                "held", "2026-01-01T00:00:00Z", "UTC", "SNAPSHOT", "WIFI", true, false, true)
+            dao.insertAll(listOf(sample))
+            val problem = """{"status":400,"type":"${UploadLimits.DECISION_UNKNOWN_TYPE}"}"""
+            assertEquals(0, executor { httpError(400, problem) }.run())
+            assertEquals(listOf(2), usagePosts)
+            assertEquals(mapOf("ORIGINAL_AUTHORIZATION_MISSING" to 3), heldCaptureCounts(db, server))
+            assertEquals(0, count("SELECT count(*) FROM local_data_quarantine"))
+            reopen()
+            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
+            Assert.assertTrue(db.heldDecisionReceipt(server.copy(url = "https://other"), 5, 7) == null)
+            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 8) == null)
+            Assert.assertTrue(db.decisionHeld(server, 5, 7))
+            Assert.assertFalse(db.decisionHeld(server.copy(createdAt = "other"), 5, 7))
+            db.holdUnknownDecision(server, 5, 7)
+            assertEquals(3, count("SELECT sum(count) FROM upload_diagnostics WHERE issueCode='ORIGINAL_AUTHORIZATION_MISSING'"))
+            db.recordDecisionDelivery(server, 5, 7)
+            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
+            db.queueEntryData().insertEntry(validEntry(5))
+            db.bindAppliedSettings(server, 5, 6)
+            overrideCaptureVersion(6)
+            db.queueEntryData().insertEntry(validEntry(6))
+            assertEquals(0, executor().run())
+            assertEquals(listOf(2), usagePosts)
+            assertEquals(mapOf("ORIGINAL_AUTHORIZATION_MISSING" to 5), heldCaptureCounts(db, server))
+            overrideCaptureVersion(5)
+            db.recordDecisionDelivery(server, 5, 8)
+            db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "8", 0))
+            db.queueEntryData().insertEntry(validEntry(3))
+            db.connectivityStateSampleDao().insertAll(listOf(sample.copy(id = "later", timestamp = "2026-01-02T00:00:00Z")))
+            assertEquals("later", db.connectivityStateSampleDao().getOldestForUpload(1).single().id)
+            db.bindAppliedSettings(server, 5, 6)
+            overrideCaptureVersion(6)
+            db.queueEntryData().insertEntry(validEntry(4))
+            assertEquals(0, executor().run())
+            assertEquals(0, executor().run())
+            assertEquals(listOf(5, 5, 6), usageVersions)
+            assertEquals(listOf(UUID(0, 1), UUID(0, 2), UUID(0, 5), UUID(0, 6)), queued().map { it.clientEventId })
+            db.uploadServerDao().delete(server.id)
+            assertEquals(0, count("SELECT count(*) FROM lifecycle_state WHERE key GLOB 'decision-receipt:*'"))
+            Assert.assertFalse(db.decisionDelivered(server, 5, 8))
+            Assert.assertFalse(db.decisionHeld(server, 5, 7))
+        } finally {
+            db.close()
+            context.deleteDatabase(file)
+        }
+    }
+
     @Test fun invalid400BatchQuarantinesOnlyTheRejectedRow() = assertRejectedRowIsIsolated(HttpURLConnection.HTTP_BAD_REQUEST)
 
     @Test fun aRowRejectedThroughTheCallAdapterIsIsolated() = assertRejectedRowIsIsolated(HttpURLConnection.HTTP_BAD_REQUEST) {
@@ -649,6 +1097,7 @@ class UploadRejectionRegressionTest : UsageUploadFixture() {
      */
     @Test fun splitSuccessThenFailureSettlesOnlyAccountedItems() {
         applyUsagePolicy(3)
+        db.recordDecisionDelivery(server, 3, db.nextDecisionSeq())
         val one = JsonSerializer.deserializeQueueEntry(validEntry(1).data).single() as ExtractedUsageEvent
         val four = (0L..3L).map { one.copy(appPackageName = "app$it", clientEventId = UUID.randomUUID(),
             timestamp = one.timestamp.plusSeconds(it)) }

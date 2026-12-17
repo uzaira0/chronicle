@@ -14,6 +14,11 @@ import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.security.MessageDigest
 import java.util.UUID
+import java.time.ZoneOffset
+
+/** A matched occurrence must carry the original zone even if a later poll has less evidence. */
+@Keep
+internal data class UsageReceiptZone(val zone: String, val provenance: String?, val offsetSeconds: Int)
 
 /** The digest and ordered receipts attest to the observed multiplicity of a complete window. */
 @Keep
@@ -21,6 +26,8 @@ internal data class UsageIdentityWindow(
     val start: Long, val end: Long, val epoch: Long, val shift: Long, val boot: Int,
     val digest: String, val receipts: List<String>, val uncertain: List<Int>,
     val includesActivityClass: Boolean,
+    val zones: List<UsageReceiptZone> = emptyList(),
+    val zoneIndexes: List<Int> = emptyList(),
 )
 
 @Keep
@@ -84,10 +91,15 @@ internal class UsageIdentityPoll(
         // shortcut: retain bounded complete windows; older or oversized rereads remain uncertain without a retained match.
         if (complete.size > MAX_RECEIPTS) return
         val rows = complete.map { received[it.index] as ExtractedUsageEvent }
+        val zones = linkedMapOf<UsageReceiptZone, Int>()
+        val indexes = rows.map { row ->
+            val zone = UsageReceiptZone(row.timezone, row.timezoneProvenance, row.timestamp.offset.totalSeconds)
+            zones.getOrPut(zone) { zones.size }
+        }
         recorded = UsageIdentityWindow(outcome.queriedFrom, outcome.currentPollTimestamp, frame.epoch, frame.shift, boot,
             fingerprint(complete), rows.map { checkNotNull(it.clientEventId).toString() },
             rows.indices.filter { rows[it].uncertainReread == true },
-            complete.any { it.activityAdmitted })
+            complete.any { it.activityAdmitted }, zones.keys.toList(), indexes)
     }
 
     private fun matchWindows(ordered: List<Observation>, received: MutableList<ChronicleSample>): Set<Int> {
@@ -100,7 +112,12 @@ internal class UsageIdentityPoll(
             candidates.forEachIndexed { position, candidate ->
                 matched += candidate.index
                 val receipt = UUID.fromString(window.receipts[position])
-                received[candidate.index] = candidate.event.withReceipt(receipt, position in uncertain)
+                val event = candidate.event.withReceipt(receipt, position in uncertain)
+                val zone = window.zoneIndexes.getOrNull(position)?.let { window.zones[it] }
+                received[candidate.index] = if (zone == null) event else event.copy(
+                    timezone = zone.zone, timezoneProvenance = zone.provenance,
+                    timestamp = event.timestamp.withOffsetSameInstant(ZoneOffset.ofTotalSeconds(zone.offsetSeconds)),
+                )
             }
         }
         return matched
@@ -148,6 +165,6 @@ internal class UsageIdentityPoll(
     }
 }
 
-private fun usageDigest(content: Any): String =
+internal fun usageDigest(content: Any): String =
     MessageDigest.getInstance("SHA-256").digest(JsonSerializer.toJson(content).toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }

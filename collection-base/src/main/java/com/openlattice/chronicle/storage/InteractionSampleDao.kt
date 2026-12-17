@@ -19,6 +19,11 @@ interface InteractionSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM interaction_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<InteractionSampleEntry>
 
+    @Query("""SELECT s.* FROM interaction_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='INTERACTION')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<InteractionSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<InteractionSampleEntry>) = insertAllUnchecked(
         boundedRows(

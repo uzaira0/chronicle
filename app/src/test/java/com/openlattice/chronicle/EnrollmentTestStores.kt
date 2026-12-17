@@ -1,5 +1,6 @@
 package com.openlattice.chronicle
 
+import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import android.content.Context
 import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
@@ -104,6 +105,7 @@ internal object EnrollmentTestStores {
         // The process-wide storage decision is cached; a previous test's low-space answer must not leak in.
         StorageAdmission.clear(context)
         val database = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java)
+            .addCallback(UPLOAD_EVIDENCE_CALLBACK)
             .apply { if (mainThreadQueries) allowMainThreadQueries() }.build()
         db = database
         api = null

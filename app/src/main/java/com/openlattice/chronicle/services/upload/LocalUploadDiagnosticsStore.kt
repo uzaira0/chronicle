@@ -5,11 +5,15 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.storage.serializeMalformedRow
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
 import com.openlattice.chronicle.collection.state.CollectionHardStop
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.generated.UploadLimits
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.STUDY_ID
@@ -65,7 +69,7 @@ enum class LocalOperationalIssue {
     LOCAL_WRITE_FAILED, LOCAL_SHUTDOWN_DROPPED, COLLECTION_GATE_DROPPED,
     MODULE_POLICY_ERASED,
     DIRECT_BOOT_CAPACITY_DROPPED, DIRECT_BOOT_CORRUPT_RECORD,
-    COLLECTION_PAUSED_STORAGE, COLLECTION_ACCESS_MISSING,
+    COLLECTION_PAUSED_STORAGE, COLLECTION_ACCESS_MISSING, USAGE_HISTORY_EXPIRED,
 }
 
 /** Count non-replayable sink refusals and failed writes. */
@@ -76,13 +80,13 @@ fun countAbandonedGateBatch(result: ModuleResult, records: Int,
 
 fun recordForExpectedOwner(context: Context, expectedOwner: UploadServerEntity?,
                            family: LocalUploadModuleFamily, issue: LocalOperationalIssue, records: Int,
-                           onRecorded: (() -> Unit)? = null) {
+                           sensor: AndroidCollectionSource? = null, onRecorded: (() -> Unit)? = null) {
     if (records <= 0 || expectedOwner == null) return
     runCatching {
         ResearchPersistenceGate.runIfExpectedOwner(
             context, expectedOwner,
         ) {
-            LocalUploadDiagnosticsStore.of(context).recordOperational(family, issue, records)
+            LocalUploadDiagnosticsStore.of(context).recordOperational(family, issue, records, sensor = sensor)
             onRecorded?.invoke()
             true
         }
@@ -105,7 +109,7 @@ fun gateBatchAccounting(context: Context, family: LocalUploadModuleFamily): Pull
 )
 
 /**
- * One immutable occurrence: [count] equivalent failures at one instant. Occurrences are never merged, because a pause
+ * One immutable occurrence or one uncovered usage interval. Occurrences are never merged, because a pause
  * the phone has not seen may separate them; the server filters each one by the participation window.
  */
 data class LocalUploadIssueBucket(
@@ -152,9 +156,27 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
         count: Int = 1,
         occurredAt: OffsetDateTime = OffsetDateTime.now(ZoneOffset.UTC),
         day: LocalDate = occurredAt.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate(),
+        sensor: AndroidCollectionSource? = null,
     ) {
+        // Failed writes and missing access alone do not prove the sample was abandoned.
+        val dropped = when (issue) {
+            LocalOperationalIssue.LOCAL_BUFFER_OVERFLOW, LocalOperationalIssue.LOCAL_REQUEUE_OVERFLOW,
+            LocalOperationalIssue.LOCAL_SHUTDOWN_DROPPED, LocalOperationalIssue.COLLECTION_GATE_DROPPED -> when (moduleFamily) {
+                LocalUploadModuleFamily.SENSOR -> sensor
+                LocalUploadModuleFamily.INTERACTION -> AndroidCollectionSource.ACCESSIBILITY_INTERACTION
+                LocalUploadModuleFamily.NOTIFICATION -> AndroidCollectionSource.NOTIFICATION_ACTIVITY
+                LocalUploadModuleFamily.BATTERY -> AndroidCollectionSource.BATTERY
+                LocalUploadModuleFamily.CONNECTIVITY -> AndroidCollectionSource.CONNECTIVITY
+                LocalUploadModuleFamily.DEVICE_SETTINGS -> AndroidCollectionSource.DEVICE_SETTINGS
+                LocalUploadModuleFamily.SLEEP -> AndroidCollectionSource.SLEEP_SEGMENTS
+                LocalUploadModuleFamily.ACTIVITY_RECOGNITION -> AndroidCollectionSource.ACTIVITY_RECOGNITION
+                LocalUploadModuleFamily.USAGE_LIFECYCLE -> AndroidCollectionSource.DEVICE_LIFECYCLE
+                else -> null
+            }
+            else -> null
+        }
         if (count > 0) recordRedacted(LocalUploadIssueBucket(day.toString(), moduleFamily.name, issue.name, count,
-            firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString()))
+            firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString()), dropped)
     }
 
     /**
@@ -182,8 +204,8 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
         }
     }
 
-    private fun recordRedacted(occurrence: LocalUploadIssueBucket) = withMutationLease {
-        if (persistence is RoomUploadDiagnosticsPersistence) persistence.record(occurrence)
+    private fun recordRedacted(occurrence: LocalUploadIssueBucket, dropped: AndroidCollectionSource? = null) = withMutationLease {
+        if (persistence is RoomUploadDiagnosticsPersistence) persistence.record(occurrence, dropped)
         else persistence.save(persistence.load() + occurrence)
     }
 
@@ -230,12 +252,14 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
     }
 
     /** Settles each occurrence as the server's receipt names it: stored rows DELIVERED, refused rows DISCARDED. */
-    fun settle(receipt: UploadReceipt) = synchronized(mutationLock) {
+    fun settle(receipt: UploadReceipt) = settle(receipt, null)
+
+    internal fun settle(receipt: UploadReceipt, backup: BackupResponse?) = synchronized(mutationLock) {
         val outcomes = receipt.acceptedIds.associate { it.toString() to DiagnosticDeliveryState.DELIVERED } +
             receipt.discardedIds.associate { it.toString() to DiagnosticDeliveryState.DISCARDED }
         if (outcomes.isEmpty()) return@synchronized
         if (persistence is RoomUploadDiagnosticsPersistence) {
-            persistence.settle(outcomes)
+            persistence.settle(outcomes, backup)
             return@synchronized
         }
         persistence.save(persistence.load().map { bucket ->
@@ -341,22 +365,33 @@ internal fun serverErrorBody(error: Throwable): String? = when (error) {
 internal fun serverErrorCode(body: String?): String? =
     body?.let { runCatching { JSONObject(it).optString("code").ifEmpty { null } }.getOrNull() }
 
+internal fun isDecisionUnknown(status: Int, body: String?): Boolean {
+    if (status != 400 || body == null) return false
+    val problem = runCatching { JSONObject(body) }.getOrNull() ?: return false
+    return problem.opt("status") == status && problem.opt("type") == UploadLimits.DECISION_UNKNOWN_TYPE
+}
+
 /**
  * The rows a 400 `UPLOAD_ROW_REJECTED` names (`rejectedRows`, sensor-rejection contract of 2026-12-02), each with the
  * quarantine reason that keeps the server's code and differing field: `UPLOAD_REJECTED:CONTENT_DIFFERS:values`. Null
  * when the body names no rows or any entry is malformed, so the caller splits the batch as for an unnamed refusal.
  */
-internal fun rejectedUploadRows(body: String?): List<Pair<UUID, String>>? {
+internal fun rejectedUploadRows(body: String?, orderedIds: List<String> = emptyList()): List<Pair<String, String>>? {
     val rows = body?.let { runCatching { JSONObject(it).optJSONArray("rejectedRows") }.getOrNull() } ?: return null
     return (0 until rows.length()).map { index ->
         val row = rows.optJSONObject(index) ?: return null
-        val id = runCatching { UUID.fromString(row.optString("id")) }.getOrNull() ?: return null
+        val id = (row.opt("id") as? String)?.takeIf { it.isNotBlank() }
+        val position = row.opt("index").takeUnless { row.isNull("index") }
+        val resolved = if (position == null) id ?: return null else {
+            require(id == null && position is Int)
+            requireNotNull(orderedIds.getOrNull(position))
+        }
         // A reason this build does not know yet (the server adds them) is kept as the server spelled it.
         val reason = row.optString("reason").takeIf { it.isRefusalToken() && it.all { c -> c.isUpperCase() || c == '_' } }
             ?: UNRECOGNIZED_REFUSAL
         val field = row.optString("field").takeIf { it.isRefusalToken() && it.all { c -> c.isLetterOrDigit() || c == '_' } }
-        id to listOfNotNull(UPLOAD_REJECTED_REASON, reason, field).joinToString(":")
-    }.distinctBy { it.first }
+        resolved to listOfNotNull(UPLOAD_REJECTED_REASON, reason, field).joinToString(":")
+    }.also { require(it.distinctBy { row -> row.first }.size == it.size) }
 }
 
 private fun String.isRefusalToken() = isNotEmpty() && length <= MAX_REFUSAL_TOKEN_LENGTH
@@ -402,9 +437,17 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
             .map { it.toBucket() }
     }
 
-    fun record(occurrence: LocalUploadIssueBucket) = writeIfCurrentOwner {
-        val scope = owner
-        if (scope == null) save(listOf(occurrence)) else db.uploadDiagnosticDao().upsert(occurrence.toEntity(scope))
+    fun record(occurrence: LocalUploadIssueBucket, dropped: AndroidCollectionSource?) = writeIfCurrentOwner {
+        val scope = owner ?: return@writeIfCurrentOwner save(listOf(occurrence))
+        if (dropped == null || scope.device.isEmpty()) return@writeIfCurrentOwner db.uploadDiagnosticDao().upsert(occurrence.toEntity(scope))
+        db.runInTransaction {
+            if (db.uploadDiagnosticDao().insertIfAbsent(occurrence.toEntity(scope)) == -1L) return@runInTransaction
+            val at = OffsetDateTime.parse(occurrence.firstOccurredAt).withOffsetSameInstant(ZoneOffset.UTC)
+            val key = "dropped:${scope.epoch}:${at.toLocalDate()}:${dropped.id}"
+            val dao = db.lifecycleStateDao()
+            val total = Math.addExact(dao.get(key)?.value?.toLong() ?: 0L, occurrence.count.toLong())
+            dao.upsert(LifecycleStateEntity(key, total.toString(), at.toInstant().toEpochMilli()))
+        }
     }
 
     fun recordOnce(bucket: LocalUploadIssueBucket, ownerScope: String? = null) = writeIfCurrentOwner {
@@ -444,9 +487,23 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
         db.uploadDiagnosticDao().pending(scope.study, scope.participant, scope.device, scope.epoch).map { it.toBucket() }
     }
 
-    fun settle(outcomes: Map<String, DiagnosticDeliveryState>) = onIo {
+    fun settle(outcomes: Map<String, DiagnosticDeliveryState>, backup: BackupResponse?) = onIo {
         val scope = owner ?: return@onIo
         db.runInTransaction {
+            val delivered = outcomes.filterValues { it == DiagnosticDeliveryState.DELIVERED }.keys
+            if (expectedServer != null && delivered.isNotEmpty()) {
+                val holds = BackupHolds(db, expectedServer)
+                if (holds.observe(backup, upload = true)) {
+                    db.uploadDiagnosticDao().byIds(delivered).forEach { row ->
+                        check(row.enrollmentEpoch == scope.epoch)
+                        val key = "DIAGNOSTICS:${row.id}"
+                        holds.save(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+                            row.firstOccurredAt, serializeMalformedRow(row),
+                            null, null, checkNotNull(backup))
+                    }
+                    holds.settle()
+                }
+            }
             outcomes.entries.groupBy({ it.value }, { it.key }).forEach { (outcome, ids) ->
                 db.uploadDiagnosticDao().settle(ids.toSet(), outcome, scope.study, scope.participant, scope.device, scope.epoch)
             }

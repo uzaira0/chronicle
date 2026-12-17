@@ -115,9 +115,12 @@ class CollectionSettingsRevisionEdgeTest {
 
     @Test fun openAppliesSupportedSettingsAndAcknowledgesAllUnavailableSourcesAfterEnrollment() {
         assumeTrue(BuildConfig.DISTRIBUTION_CHANNEL == "OPEN")
-        val unavailable = setOf(AndroidCollectionSource.ACCESSIBILITY_INTERACTION, AndroidCollectionSource.HEALTH_CONNECT)
+        assertTrue(DistributionModulePolicy.supports(AndroidCollectionSource.SENSOR_GYROSCOPE))
+        val unavailable = setOf(AndroidCollectionSource.SENSOR_GYROSCOPE,
+            AndroidCollectionSource.ACCESSIBILITY_INTERACTION, AndroidCollectionSource.HEALTH_CONNECT)
         val base = nextRevision { _, setting -> setting }
         val revision = base.copy(sources = base.sources + mapOf(
+            AndroidCollectionSource.SENSOR_GYROSCOPE to AndroidSourceSetting(enabled = true),
             AndroidCollectionSource.ACCESSIBILITY_INTERACTION to AndroidSourceSetting(enabled = true, required = true),
             AndroidCollectionSource.HEALTH_CONNECT to AndroidSourceSetting(enabled = true),
         ))
@@ -126,7 +129,7 @@ class CollectionSettingsRevisionEdgeTest {
             when (method) {
                 "getAndroidCollectionSettings" -> revision
                 "reportCollectionAck" -> {
-                    reports += args!!.last() as AndroidCollectionAcknowledgment
+                    reports += args!!.filterIsInstance<AndroidCollectionAcknowledgment>().single()
                     OK()
                 }
                 else -> error("Unexpected settings request $method")

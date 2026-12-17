@@ -15,6 +15,11 @@ interface ConnectivityStateSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM connectivity_state_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<ConnectivityStateSampleEntry>
 
+    @Query("""SELECT s.* FROM connectivity_state_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='CONNECTIVITY_STATE')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<ConnectivityStateSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<ConnectivityStateSampleEntry>) = insertAllUnchecked(
         boundedRows(

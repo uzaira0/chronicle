@@ -1,5 +1,10 @@
 package com.openlattice.chronicle.audit
 
+import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.api.OperationalUploadReceipt
+import com.openlattice.chronicle.collection.CollectionUploadEvidence
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.nextDecisionSeq
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import android.Manifest
 import android.app.Application
@@ -31,7 +36,10 @@ internal fun <T> withStudyApi(onCall: (String) -> Any?, action: () -> T): T {
 internal fun studyApi(onCall: (String, Array<out Any?>?) -> Any?): ChronicleStudyApi {
     val apiType = ChronicleStudyApi::class.java
     return Proxy.newProxyInstance(apiType.classLoader, arrayOf(apiType)) { _, method, args ->
-        onCall(method.name, args)
+        val result = onCall(method.name, args)
+        if (method.returnType == OperationalUploadReceipt::class.java && result is UploadReceipt) {
+            OperationalUploadReceipt(result)
+        } else result
     } as ChronicleStudyApi
 }
 
@@ -91,6 +99,7 @@ object AuditStores {
                 manifestDigest = preview.manifestDigest,
             ),
         )
+        db.recordDecisionDelivery(checkNotNull(db.uploadServerDao().getConfiguredServer()), manifest.collectionSettings.settingsVersion, db.nextDecisionSeq())
         db.collectionModuleStateDao().upsertAll(
             (EIGHT_MODULES + manifestOverrides.filterValues { it.enabled }.keys).distinct().map {
                 CollectionModuleStateEntity(
@@ -129,3 +138,6 @@ object AuditStores {
     }
 
 }
+
+internal fun citedRevision(args: Array<out Any?>): Int =
+    (args[2] as Map<*, *>)[CollectionUploadEvidence.SETTINGS_VERSION_HEADER].toString().toInt()

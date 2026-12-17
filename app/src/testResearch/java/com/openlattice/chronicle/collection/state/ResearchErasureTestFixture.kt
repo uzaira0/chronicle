@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.nextDecisionSeq
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.android.fromInteractionType
 import com.openlattice.chronicle.base.OK
@@ -109,6 +111,7 @@ abstract class ResearchErasureTestFixture {
         EnrollmentTestStores.db = db
         db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost", apiKey = "test-device-key",
             studyId = prefs.getString(STUDY_ID, "")!!, participantId = "participant-A", sourceRandomDeviceId = "device"))
+        db.recordDecisionDelivery(owner, 1, db.nextDecisionSeq())
         AndroidCollectionSource.values().filter { it.active }.forEach { consent(it, ParticipantDecision.ACCEPTED) }
         onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
         assertTrue(StorageAdmission.allowed(context, LOCAL_STORAGE_RESERVE_BYTES))

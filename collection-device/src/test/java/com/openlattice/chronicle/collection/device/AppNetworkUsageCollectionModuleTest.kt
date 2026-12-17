@@ -112,6 +112,7 @@ class AppNetworkUsageCollectionModuleTest {
         override fun insertAllUnchecked(samples: List<AppNetworkUsageSampleEntry>) = insertAll(samples)
 
         override fun getByIds(ids: List<String>): List<AppNetworkUsageSampleEntry> = emptyList()
+        override fun getOldestForUpload(limit: Int) = getOldest(limit)
         override fun getOldest(limit: Int): List<AppNetworkUsageSampleEntry> = emptyList()
         override fun insertAll(samples: List<AppNetworkUsageSampleEntry>) = Unit
         override fun deleteByIds(ids: List<String>) = Unit

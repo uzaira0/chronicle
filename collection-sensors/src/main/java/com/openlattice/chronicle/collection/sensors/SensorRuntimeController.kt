@@ -10,7 +10,7 @@ import com.openlattice.chronicle.sensors.SensorTypeMapping
 import com.openlattice.chronicle.storage.CaptureClockEvidence
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import java.time.OffsetDateTime
-import java.time.ZoneId
+import com.openlattice.chronicle.time.CaptureZones
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ArrayBlockingQueue
@@ -45,7 +45,8 @@ public enum class SensorCollectionMode {
  *    [SensorRuntimeSettings.dutyCyclePeriodSeconds], with [SensorCollectionMode.DEGRADED]
  *    doubling the idle window in power-save mode;
  *  - **the in-memory buffer** — a bounded queue of [SensorSampleEntry],
- *    flushed at [FLUSH_THRESHOLD] entries, on [stop] and before each sensor upload run;
+ *    flushed at [FLUSH_THRESHOLD] entries, at burst end, for persistent samples outside bursts,
+ *    on [stop] and before each sensor upload run;
  *  - **power-save degraded mode** — the [SensorGateway.isPowerSaveMode] probe maps to a
  *    sampling-period / batch-latency multiplier;
  *  - **the critical-battery stop** — before each active phase the battery level is
@@ -91,7 +92,7 @@ public class SensorRuntimeController(
     private val retainOnStop: Boolean = false,
     private val observationAdmission: (AndroidSensorType) -> CollectionPersistenceGuard = { CollectionPersistenceGuard.ALLOW },
     /** Redacted count of already-collected samples affected by a local loss path. */
-    private val reportLoss: (String, Int) -> Unit = { _, _ -> },
+    private val reportLoss: (String, Int, AndroidSensorType?) -> Unit = { _, _, _ -> },
     /** Direct-boot capacity refusal has already been counted in its encrypted journal. */
     private val zeroWrittenIsCountedLoss: Boolean = false,
 ) : SensorSampleWriter.Discardable {
@@ -112,7 +113,7 @@ public class SensorRuntimeController(
         /** Hard memory bound during storage failures (ten normal flush batches). */
         public const val MAX_BUFFERED_SAMPLES: Int = 5_000
 
-        /** Delay before retrying a threshold-triggered flush after storage rejects it. */
+        /** Delay before retrying a flush when admitted samples remain buffered. */
         public const val STORAGE_RETRY_DELAY_SECONDS: Long = 5L
 
         /** Admission caches expire after thirty seconds, including while no sensors are armed. */
@@ -139,6 +140,8 @@ public class SensorRuntimeController(
 
     private val buffer = ArrayBlockingQueue<SensorSampleEntry>(MAX_BUFFERED_SAMPLES)
     private val bufferLock = Any()
+    // Persistent readings have no burst-end flush when they arrive outside an active burst.
+    private var sparseFlushRequested = false
     // Acquire the persistence lease before this monitor, so a queued erasure cannot
     // deadlock against a flush or controller replacement waiting for the lease.
     private val flushLock = Any()
@@ -195,7 +198,7 @@ public class SensorRuntimeController(
     private val samplesDropped = AtomicLong(0L)
     private val shutdownLossReported = AtomicBoolean(false)
     /** Per-sample losses are counted here and reported once per flush, not once per sample. */
-    private val pendingLoss = ConcurrentHashMap<String, AtomicLong>()
+    private val pendingLoss = ConcurrentHashMap<Pair<String, AndroidSensorType>, AtomicLong>()
 
     /** Whether the runtime has been started and not yet stopped. */
     public val isStarted: Boolean get() = started.get()
@@ -437,7 +440,7 @@ public class SensorRuntimeController(
             }
         }
         if (isServiceDestroy && buffer.isNotEmpty() && shutdownLossReported.compareAndSet(false, true)) {
-            reportLoss("LOCAL_SHUTDOWN_DROPPED", buffer.size)
+            reportShutdownLoss()
         }
         started.set(false)
         stopped = true
@@ -448,7 +451,7 @@ public class SensorRuntimeController(
         lastDestroyFlushFailedMessage = message
         Log.e(TAG, "Service-destroy flush failure recorded: $message")
         if (buffer.isNotEmpty() && shutdownLossReported.compareAndSet(false, true)) {
-            reportLoss("LOCAL_SHUTDOWN_DROPPED", buffer.size)
+            reportShutdownLoss()
         }
     }
 
@@ -475,15 +478,20 @@ public class SensorRuntimeController(
         if (admitted) {
             // The CPU stays awake for the burst's active seconds only; its end and flush run inside them.
             val awake = scheduler.keepAwake(activeSeconds + BURST_WAKE_MARGIN_SECONDS)
-            startCollecting(sensorType, mode)
-            scheduler.schedule(activeSeconds) {
-                try {
-                    stopCollecting(sensorType)
-                    flushBuffer()
-                    scheduleNextCycle(sensorType, idleSeconds)
-                } finally {
-                    awake.close()
+            try {
+                startCollecting(sensorType, mode)
+                scheduler.schedule(activeSeconds) {
+                    try {
+                        stopCollecting(sensorType)
+                        flushBuffer()
+                        scheduleNextCycle(sensorType, idleSeconds)
+                    } finally {
+                        awake.close()
+                    }
                 }
+            } catch (error: RuntimeException) {
+                awake.close()
+                throw error
             }
         } else {
             // A skipped active phase retries after a full period, including full-duty sensors.
@@ -573,8 +581,8 @@ public class SensorRuntimeController(
     // ----- sample recording -----
 
     /**
-     * Records a sensor sample into the buffer. When the buffer reaches [FLUSH_THRESHOLD] an
-     * asynchronous flush is scheduled, exactly as the legacy `recordSample`.
+     * Records a sensor sample and schedules an asynchronous flush at [FLUSH_THRESHOLD] or
+     * when a persistent sensor reports a reading outside a continuous burst.
      */
     public fun recordSample(
         sensorType: AndroidSensorType,
@@ -591,21 +599,25 @@ public class SensorRuntimeController(
             stopCollecting(sensorType)
             return
         }
+        var flushSparse = false
         val offered = synchronized(bufferLock) {
             if (stopping || (discardGenerations[sensorType.name] ?: 0L) != generation) return
             val entry = toEntry(sensorType, values, accuracy, timestamp, captureClockEvidence)
-            bufferObservedSample(entry, origin)
+            bufferObservedSample(entry, origin).also {
+                // The last burst may already have drained by the time this callback enqueues.
+                flushSparse = it && !SensorTypeMapping.isContinuousSensor(sensorType) && activeContinuous.isEmpty()
+                if (flushSparse) sparseFlushRequested = true
+            }
         }
         if (!offered) {
             val dropped = samplesDropped.incrementAndGet()
-            countLoss("LOCAL_BUFFER_OVERFLOW", 1)
+            countLoss("LOCAL_BUFFER_OVERFLOW", sensorType)
             if (dropped == 1L || dropped % FLUSH_THRESHOLD == 0L) {
                 Log.e(TAG, "Sensor sample buffer full; dropped $dropped sample(s) to protect app memory")
             }
             return
         }
-        val depth = buffer.size
-        if (depth >= FLUSH_THRESHOLD) scheduleFlush()
+        if (flushSparse || buffer.size >= FLUSH_THRESHOLD) scheduleFlush()
     }
 
     private fun bufferObservedSample(entry: SensorSampleEntry, origin: CollectionPersistenceGuard): Boolean {
@@ -616,15 +628,15 @@ public class SensorRuntimeController(
     }
 
     /**
-     * Schedules one drain at a time. If producers refill the queue past the threshold while a
-     * drain is in flight, the completion path schedules the next drain instead of stranding a
-     * full batch until some unrelated future sample happens to arrive.
+     * Schedules one drain at a time. If producers refill the queue past the threshold or submit
+     * another sparse reading while a drain is in flight, completion schedules the next drain.
      */
-    private fun scheduleFlush() {
+    private fun scheduleFlush(delaySeconds: Long = 0) {
         if (scheduler.isShutdown()) return
         if (!flushScheduled.compareAndSet(false, true)) return
         try {
-            scheduler.execute(::runScheduledFlush)
+            if (delaySeconds == 0L) scheduler.execute(::runScheduledFlush)
+            else scheduler.schedule(delaySeconds, ::runScheduledFlush)
         } catch (error: RuntimeException) {
             flushScheduled.set(false)
             if (!scheduler.isShutdown()) {
@@ -636,11 +648,7 @@ public class SensorRuntimeController(
     private fun runScheduledFlush() {
         var retryAfterDelay = false
         try {
-            val result = flushBuffer()
-            retryAfterDelay =
-                buffer.isNotEmpty() &&
-                    (result is ModuleResult.Failed || result is ModuleResult.Retry) &&
-                    !scheduler.isShutdown()
+            retryAfterDelay = shouldRetryFlush(flushBuffer())
         } finally {
             if (retryAfterDelay) {
                 // Keep flushScheduled claimed for the entire backoff. New samples can fill the
@@ -661,13 +669,16 @@ public class SensorRuntimeController(
                 }
             } else {
                 flushScheduled.set(false)
-                if (buffer.size >= FLUSH_THRESHOLD && !scheduler.isShutdown()) {
-                    // Producers refilled the queue while a successful drain was in flight.
-                    scheduleFlush()
+                val needsFlush = synchronized(bufferLock) {
+                    sparseFlushRequested || buffer.size >= FLUSH_THRESHOLD
                 }
+                if (needsFlush) scheduleFlush()
             }
         }
     }
+
+    private fun shouldRetryFlush(result: ModuleResult): Boolean =
+        result !is ModuleResult.Ok && buffer.isNotEmpty() && !scheduler.isShutdown()
 
     private fun toEntry(
         sensorType: AndroidSensorType,
@@ -679,17 +690,21 @@ public class SensorRuntimeController(
         val valueCount = SensorTypeMapping.valueCount(sensorType)
         val rawValues = values.toList()
         val axisValues = rawValues.take(valueCount)
+        val instant = timestamp.toInstant()
+        val zone = CaptureZones.sensorZone(instant.toEpochMilli())
         return SensorSampleEntry(
             id = UUID.randomUUID().toString(),
             sensorType = sensorType.name,
-            timestamp = timestamp.toString(),
-            timezone = ZoneId.systemDefault().id,
+            timestamp = OffsetDateTime.ofInstant(instant, zone).toString(),
+            timezone = zone.id,
             x = axisValues.getOrNull(0),
             y = axisValues.getOrNull(1),
             z = axisValues.getOrNull(2),
             w = axisValues.getOrNull(3),
             accuracy = accuracy,
-            valuesJson = rawValues.joinToString(prefix = "[", postfix = "]"),
+            valuesJson = rawValues.joinToString(prefix = "[", postfix = "]") {
+                if (it.isFinite()) it.toString() else "bits:" + it.toRawBits().toUInt().toString(16)
+            },
             serverCaptureStartMillis = captureClockEvidence?.serverTimes?.first,
             serverCaptureEndMillis = captureClockEvidence?.serverTimes?.last,
             captureClockEpoch = captureClockEvidence?.clockEpoch,
@@ -713,6 +728,7 @@ public class SensorRuntimeController(
         }
         catch (error: Exception) { result = ModuleResult.Failed(error, redactedMessage = "sensor validation unavailable") }
         lastFlushResult = result
+        if (shouldRetryFlush(result)) scheduleFlush(STORAGE_RETRY_DELAY_SECONDS)
         return result
     }
 
@@ -721,6 +737,7 @@ public class SensorRuntimeController(
         val drained = mutableListOf<SensorSampleEntry>()
         val generations = synchronized(bufferLock) {
             buffer.drainTo(drained)
+            sparseFlushRequested = false
             queuedIds.clear()
             inFlightIds.addAll(drained.map { it.id })
             discardGenerations.toMap()
@@ -734,10 +751,7 @@ public class SensorRuntimeController(
                 validated.getOrPut(origin) { origin.validate() }
             } == true
         }
-        if (drained.isEmpty()) {
-            lastFlushResult = ModuleResult.Ok(0)
-            return lastFlushResult
-        }
+        if (drained.isEmpty()) return ModuleResult.Ok(0)
 
         try {
         val gateDecisionBySensor = mutableMapOf<String, Boolean>()
@@ -749,12 +763,11 @@ public class SensorRuntimeController(
                 type != null && collectionGate(type)
             }
         }
-        if (paused.isNotEmpty()) requeueAfterFailedFlush(paused, isCurrent)
-        if (keep.isEmpty()) {
-            lastFlushResult = if (paused.isNotEmpty()) ModuleResult.Retry("accepted samples retained while collection is paused")
-                else ModuleResult.Skipped("observation authorization retired")
-            return lastFlushResult
+        val pausedResult = if (paused.isEmpty()) null else {
+            requeueAfterFailedFlush(paused, isCurrent)
+            ModuleResult.Retry("accepted samples retained while collection is paused")
         }
+        if (keep.isEmpty()) return pausedResult ?: ModuleResult.Skipped("observation authorization retired")
 
         Log.i(TAG, "Flushing ${keep.size} sensor samples to sensor_samples")
         val result = sink.writeCurrent(keep, isCurrent)
@@ -767,7 +780,11 @@ public class SensorRuntimeController(
                 val refused = keep.size - result.items
                 if (refused > 0) {
                     samplesDropped.addAndGet(refused.toLong())
-                    if (!zeroWrittenIsCountedLoss) reportLoss("COLLECTION_GATE_DROPPED", refused)
+                    if (!zeroWrittenIsCountedLoss) {
+                        // A partial sink result does not identify which rows were refused.
+                        if (result.items == 0) reportBySensor("COLLECTION_GATE_DROPPED", keep)
+                        else reportLoss("COLLECTION_GATE_DROPPED", refused, null)
+                    }
                 }
             }
             is ModuleResult.Failed -> {
@@ -781,8 +798,7 @@ public class SensorRuntimeController(
                 keep.filterNot(isCurrent).forEach { origins.remove(it.id) }
             }
         }
-        lastFlushResult = result
-        return result
+        return if (result is ModuleResult.Ok) pausedResult ?: result else result
         } catch (error: Exception) {
             // Ownership remains with this batch until validation and persistence finish.
             // Uncertain entries retry; only a known erasure generation may discard them.
@@ -797,14 +813,22 @@ public class SensorRuntimeController(
         }
     }
 
-    private fun countLoss(code: String, count: Long) {
-        pendingLoss.getOrPut(code) { AtomicLong() }.addAndGet(count)
+    private fun reportShutdownLoss() = reportBySensor("LOCAL_SHUTDOWN_DROPPED", buffer.toList())
+
+    private fun reportBySensor(code: String, rows: List<SensorSampleEntry>) {
+        rows.groupingBy { it.sensorType }.eachCount().forEach { (name, count) ->
+            reportLoss(code, count, AndroidSensorType.valueOf(name))
+        }
+    }
+
+    private fun countLoss(code: String, type: AndroidSensorType) {
+        pendingLoss.getOrPut(code to type) { AtomicLong() }.incrementAndGet()
     }
 
     private fun reportPendingLoss() {
-        pendingLoss.forEach { (code, counter) ->
+        pendingLoss.forEach { (key, counter) ->
             val count = counter.getAndSet(0L)
-            if (count > 0) reportLoss(code, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            if (count > 0) reportLoss(key.first, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), key.second)
         }
     }
 
@@ -821,7 +845,7 @@ public class SensorRuntimeController(
             if (queuedIds.add(entry.id) && !buffer.offer(entry)) {
                 queuedIds.remove(entry.id)
                 samplesDropped.incrementAndGet()
-                countLoss("LOCAL_REQUEUE_OVERFLOW", 1)
+                countLoss("LOCAL_REQUEUE_OVERFLOW", AndroidSensorType.valueOf(entry.sensorType))
                 origins.remove(entry.id)
             }
         } else origins.remove(entry.id)

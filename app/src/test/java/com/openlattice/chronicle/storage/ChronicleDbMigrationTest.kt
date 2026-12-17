@@ -14,6 +14,8 @@ import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.state.PendingCollectionAckRecord
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.serialization.JsonSerializer
+import com.openlattice.chronicle.services.upload.holdUnknownDecision
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -31,6 +33,54 @@ class ChronicleDbMigrationTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val largeQueueRows = 100_000
     private val version1Payload = ByteArray(256) { it.toByte() }
+
+    @Test fun sensorQueueUsesCaptureOrderAfterHoldsAndTypeExclusions() {
+        val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), "sensor-picker")
+        try {
+            CompletableFuture.runAsync {
+                val serverId = room.uploadServerDao().insert(UploadServerEntity(name = "test", url = "https://localhost",
+                    studyId = "11111111-1111-1111-1111-111111111111", participantId = "p1", sourceRandomDeviceId = "d1"))
+                val server = checkNotNull(room.uploadServerDao().getById(serverId))
+                room.lifecycleStateDao().upsert(LifecycleStateEntity(QUEUE_CAPTURE_VERSION_KEY, "3", 1L))
+                val sensors = room.sensorSampleDao()
+                fun row(id: String, type: String = "light") =
+                    SensorSampleEntry(id, type, "2026-01-01T00:00:00Z", "UTC", 1f, null, null, null, 3)
+                sensors.insertAll(listOf(row("legacy")))
+                val held = room.nextDecisionSeq()
+                room.recordDecisionDelivery(server, 3, held)
+                room.holdUnknownDecision(server, 3, held)
+                sensors.insertAll(listOf(row("held")))
+                val delivered = room.nextDecisionSeq()
+                room.recordDecisionDelivery(server, 3, delivered)
+                sensors.insertAll(listOf(row("excluded", "accelerometer"), row("z"), row("a"), row("m")))
+                room.nextDecisionSeq()
+                sensors.insertAll(listOf(row("pending")))
+                val excluded = listOf("accelerometer")
+                assertEquals(listOf("z", "a"), sensors.nextRowsWithSettings(2, excluded, true).map { it.id })
+                assertEquals(listOf("z", "a", "m"), sensors.nextRowsWithSettings(10, excluded, true).map { it.id })
+                assertEquals(listOf("legacy"), sensors.nextRowsWithSettings(10, excluded, false).map { it.id })
+                assertEquals(7, sensors.count())
+            }.get()
+        } finally {
+            room.close()
+        }
+    }
+
+    @Test fun versionNineHoldsKeepTheirPayloadAndDoNotInventReplayEvidence() {
+        val name = "backup-replay-upgrade"
+        migrations.createDatabase(name, 9).use { db ->
+            db.execSQL("INSERT INTO backup_payload VALUES('USAGE:old',',android_usage_events,',28,1,0,'t',5,4,X'0102')")
+            db.execSQL("INSERT INTO backup_copy VALUES('USAGE:old','one',1,'1:2','00000000/00000001')")
+        }
+        migrations.runMigrationsAndValidate(name, ChronicleDb.VERSION, true, *ChronicleDb.ALL_MIGRATIONS.toTypedArray()).use { db ->
+            db.query("""SELECT hex(payload),accepted FROM backup_payload JOIN backup_copy c USING(item)
+                WHERE c.queueKey IS NULL AND c.queuedByServerMillis IS NULL AND c.captureClockEpoch IS NULL""").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("0102", it.getString(0))
+                assertEquals("00000000/00000001", it.getString(1))
+            }
+        }
+    }
 
     @Test fun aPendingVersion4RowRetainsItsBytesAndHasNoInventedServerTime() {
         val name = "queued-clock-upgrade"
@@ -165,6 +215,7 @@ class ChronicleDbMigrationTest {
     @Test fun version1EvidenceAndDecisionsSurviveAndNewCapturesCarryTheDecisionSequence() {
         val name = "decision-seq"
         migrations.createDatabase(name, 1).use { db ->
+            db.execSQL("INSERT INTO sensor_samples (id, sensorType, timestamp, timezone) VALUES ('old', 'light', 't', 'UTC')")
             db.execSQL("INSERT INTO upload_queue_evidence (payloadType, rowId, settingsVersion, heldVersion) VALUES ('SENSOR', 'old', 3, 4)")
             db.execSQL("INSERT INTO collection_module_state VALUES ('usage_events', 1, 'ACCEPTED', 5, 0, 3, 'snapshot', 'hold_pending')")
         }
@@ -181,6 +232,13 @@ class ChronicleDbMigrationTest {
             val captured = CompletableFuture.supplyAsync {
                 assertEquals(1L, room.nextDecisionSeq())
                 room.sensorSampleDao().insertAll(listOf(SensorSampleEntry("new", "light", "t", "UTC", 1f, 2f, 3f, null, 3)))
+                val sensors = room.sensorSampleDao()
+                assertEquals(listOf("old"), sensors.nextRowsWithSettings(10, emptyList(), sequenced = false).map { it.id })
+                val serverId = room.uploadServerDao().insert(UploadServerEntity(name = "test", url = "https://localhost",
+                    studyId = "11111111-1111-1111-1111-111111111111", participantId = "p1", sourceRandomDeviceId = "d1"))
+                assertTrue(sensors.nextRowsWithSettings(10, emptyList(), sequenced = true).isEmpty())
+                room.recordDecisionDelivery(checkNotNull(room.uploadServerDao().getById(serverId)), 3, 1)
+                assertEquals(listOf("new"), sensors.nextRowsWithSettings(10, emptyList(), sequenced = true).map { it.id })
                 room.uploadQueueEvidenceDao().get(UploadQueueTable.SENSOR.name, listOf("new")).single().decisionSeq
             }.get()
             assertEquals(1L, captured)

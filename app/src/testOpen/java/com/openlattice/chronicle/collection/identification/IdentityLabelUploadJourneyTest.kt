@@ -19,6 +19,7 @@ import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.audit.citedRevision
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -120,13 +121,16 @@ class IdentityLabelUploadJourneyTest {
     /** Polls usage and uploads it through the production paths; returns the uploaded usage rows by package. */
     private fun pollAndUpload(): Map<String, ChronicleUsageEvent> {
         onPersistenceWorker { UsageModuleCollectionDelegate(app).execute() }
+        val owner = ChronicleDb.getInstance(app).uploadServerDao().getConfiguredServer()!!
         val sent = mutableListOf<ChronicleUsageEvent>()
         EnrollmentTestStores.installApi(studyApi { method, args ->
             check(method == "uploadAndroidUsageEventData") { method }
-            uploaded += uploadedBodyBytes(args!![3])
+            assertEquals(owner.studyId, args!![0].toString())
+            assertEquals(owner.participantId, args[1])
+            uploaded += uploadedBodyBytes(args[3])
             val rows = decodedUploadBody<ChronicleData>(args[3]).filterIsInstance<ChronicleUsageEvent>()
             sent += rows
-            UploadReceipt(rows.mapNotNullTo(linkedSetOf()) { it.clientEventId }, emptySet(), 1)
+            UploadReceipt(rows.mapNotNullTo(linkedSetOf()) { it.clientEventId }, emptySet(), citedRevision(args))
         }).use { assertEquals(0, onPersistenceWorker { UploadWorkerDelegate(app, ChronicleDb.getInstance(app)).execute() }) }
         return sent.filter { it.appPackageName.startsWith("example.") && it.interactionType == "Activity Resumed" }
             .associateBy { it.appPackageName }
@@ -149,11 +153,6 @@ class IdentityLabelUploadJourneyTest {
         assertEquals(expectedLabels, rows.mapValues { it.value.user })
         // in_app_activity_class is accepted: the platform poller keeps each event's own Activity class.
         assertEquals(expectedLabels.mapValues { "${it.key}.Main" }, rows.mapValues { it.value.activityClass })
-        val owner = ChronicleDb.getInstance(app).uploadServerDao().getConfiguredServer()!!
-        rows.values.forEach {
-            assertEquals(owner.studyId, it.studyId.toString())
-            assertEquals(owner.participantId, it.participantId)
-        }
         assertEquals("each event keeps the instant it happened", fed, rows.mapValues { it.value.timestamp.toInstant().toEpochMilli() })
         System.getenv("CHRONICLE_ANDROID_IDENTITY_DIR")?.let(::File)?.let { dir ->
             dir.mkdirs()

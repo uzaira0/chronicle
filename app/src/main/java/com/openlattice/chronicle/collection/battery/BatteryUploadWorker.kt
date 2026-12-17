@@ -14,6 +14,8 @@ import com.openlattice.chronicle.services.upload.CollectedUploadBody
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.QueueStream
+import com.openlattice.chronicle.services.upload.UuidReceipt
+import com.openlattice.chronicle.services.upload.retryRows
 import com.openlattice.chronicle.services.upload.QueueUpload
 import com.openlattice.chronicle.services.upload.UPLOAD_NETWORK_CONSTRAINT
 import com.openlattice.chronicle.services.upload.DistributionUploadPolicy
@@ -112,12 +114,13 @@ class BatteryUploadWorkerDelegate(
         val stream = object : QueueStream<BatterySampleEntry, BatterySample> {
             override val table = UploadQueueTable.BATTERY
             override val elementType: Type = BatterySample::class.java
-            override fun next(limit: Int) = dao.getOldest(limit)
+            override fun next(limit: Int) = dao.getOldestForUpload(limit)
+            override fun retryPage(ids: List<String>) = db.retryRows(table, ids, dao::getByIds, BatterySampleEntry::id)
             override fun rowId(item: BatterySampleEntry) = item.id
             override fun toWire(item: BatterySampleEntry) = item.toBatterySample()
             // The route answers per row; a row the participant's decisions refuse is discarded, never re-sent.
             override fun post(headers: Map<String, String>, body: CollectedUploadBody<BatterySample>) =
-                api.uploadAndroidBatteryData(studyId, server.participantId, headers, body)
+                UuidReceipt(api.uploadAndroidBatteryData(studyId, server.participantId, headers, body))
             override fun remove(done: List<BatterySampleEntry>, accepted: List<BatterySampleEntry>) = removeFinished(done)
             override fun wireId(row: BatterySample): UUID = UUID.fromString(row.id)
             override fun delivered(items: List<BatterySampleEntry>) =

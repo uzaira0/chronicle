@@ -148,24 +148,53 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
     ): Boolean {
         val dao = chronicleDb.lifecycleStateDao()
         val identity = UsageOccurrenceIdentity(dao, scopeKey)
+        val retry = UsageWriteRetry(chronicleDb, scopeKey, frame)
+        // Access or consent can change between the event and bucket reads. Retry the whole
+        // window rather than advancing its cursor on a refused second read.
+        val coverage = ResearchPersistenceGate.withReadLease {
+            val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+            if (scope?.key == scopeKey) outcome.usageCoverage(context) else null
+        } ?: return false
+        val events = ResearchPersistenceGate.withReadLease {
+            val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+            if (scope?.key != scopeKey) return@withReadLease null
+            val admitted = outcome.events.filterNot { it is ExtractedUsageEvent &&
+                scope.suspends(it.timestamp.toInstant().toEpochMilli()) }
+            chronicleDb.runInTransaction {
+                if (checkpoints.readPreviousPollTimestamp() != outcome.previousPollTimestamp ||
+                    checkpoints.clockSteppedDuringPoll()) throw UsageCursorMovedException()
+                retry.reserve(admitted, outcome.queriedFrom)
+            }
+            admitted
+        } ?: return false
         lateinit var poll: UsageIdentityPoll
         val persisted = UsageModulePersistence.persist(
             prepareEntries = {
-                val scope = checkNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS))
+                val scope = ResearchPersistenceGate.usageScopeForWrite(context)
                 check(scope.key == scopeKey)
                 poll = UsageIdentityPoll(identity.read(), frame, boot, outcome,
                     checkpoints.corroboratesCursor(outcome.previousPollTimestamp, outcome.currentPollTimestamp))
                 val activityScope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
-                val admitted = outcome.events.filterNot { it is ExtractedUsageEvent &&
-                    scope.suspends(it.timestamp.toInstant().toEpochMilli()) }
-                val identified = poll.assign(admitted, activityScope)
+                if (events.any { it is ExtractedUsageEvent && scope.suspends(it.timestamp.toInstant().toEpochMilli()) }) {
+                    throw UsageCursorMovedException("capture windows changed during usage persistence")
+                }
+                val identified = poll.assign(retry.unsaved(events), activityScope)
                 if (identified.isEmpty()) emptyList()
                 else buildUsageQueueEntries(identified, chronicleDb.nextQueueWriteTimestamp()) { rand.nextLong() }
             },
             currentPollTimestamp = outcome.currentPollTimestamp,
             sink = usageEventSink,
             commitCheckpoint = {
-                usageModule.commitCheckpoint(outcome)
+                if (retry.recovered(events)) {
+                    usageModule.commitCheckpoint(outcome)
+                    // An unsettled clock may intentionally leave the checkpoint behind for a reread.
+                    if (checkpoints.readPreviousPollTimestamp() == outcome.currentPollTimestamp) {
+                        val scope = ResearchPersistenceGate.usageScopeForWrite(context)
+                        check(scope.key == scopeKey)
+                        chronicleDb.recordUsageCoverage(scope, outcome, coverage)
+                    }
+                } else if (checkpoints.readPreviousPollTimestamp() != outcome.previousPollTimestamp ||
+                    checkpoints.clockSteppedDuringPoll()) throw UsageCursorMovedException()
                 poll.updatedState()?.let(identity::write)
             },
             transaction = { body -> chronicleDb.runInTransaction(body) },

@@ -174,6 +174,7 @@ class HealthMetricCollectionModuleTest {
         override fun insertAllUnchecked(samples: List<HealthMetricSampleEntry>) = insertAll(samples)
 
         override fun getByIds(ids: List<String>): List<HealthMetricSampleEntry> = emptyList()
+        override fun getOldestForUpload(limit: Int) = getOldest(limit)
         override fun getOldest(limit: Int): List<HealthMetricSampleEntry> = emptyList()
         override fun insertAll(samples: List<HealthMetricSampleEntry>) = Unit
         override fun deleteByIds(ids: List<String>) = Unit

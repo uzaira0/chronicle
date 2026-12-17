@@ -45,9 +45,33 @@ interface UploadQueueEvidenceDao {
     @Query("SELECT * FROM upload_queue_evidence WHERE payloadType = :type AND rowId IN (:ids)")
     fun get(type: String, ids: List<String>): List<UploadQueueEvidence>
 
+    // Plain queue retries require the same authorization as ordinary paging. A sensor
+    // with a burst identity may only be selected through the complete-burst loader.
+    @Query("""SELECT e.rowId FROM upload_queue_evidence e
+        WHERE e.payloadType=:type AND e.rowId IN (:ids) AND $SENDABLE_EVIDENCE
+        AND (e.payloadType!='SENSOR' OR NOT EXISTS(
+            SELECT 1 FROM capture_order WHERE queueKey='SENSOR:' || e.rowId AND burstSeq IS NOT NULL))""")
+    fun sendableIds(type: String, ids: List<String>): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun put(rows: List<UploadQueueEvidence>)
 }
+
+const val APPLIED_DECISION_PREFIX = "applied-decision:"
+const val DECISION_RECEIPT_PREFIX = "decision-receipt:"
+const val DELIVERED_DECISION_PREFIX = "delivered-decision:"
+const val SIZE_RETRY_PREFIX = "size:row:"
+const val UNKNOWN_DECISION_PREFIX = "unknown-decision:"
+
+// upload_servers has a single enrollment. Match its epoch and the two original capture headers before LIMIT.
+internal const val DECISION_HELD = """EXISTS(SELECT 1 FROM upload_servers u JOIN lifecycle_state l
+    ON l.key='$UNKNOWN_DECISION_PREFIX' || u.id || ':' || u.createdAt || ':' || e.decisionSeq)"""
+internal const val DECISION_DELIVERED = """EXISTS(SELECT 1 FROM upload_servers u JOIN lifecycle_state l
+    ON l.key='$DELIVERED_DECISION_PREFIX' || u.id || ':' || u.createdAt || ':' ||
+        COALESCE((SELECT value FROM lifecycle_state WHERE key='$APPLIED_DECISION_PREFIX' || u.id || ':' ||
+            u.createdAt || ':' || e.settingsVersion || ':' || e.decisionSeq), e.settingsVersion) || ':' || e.decisionSeq)"""
+internal const val SENDABLE_EVIDENCE = "e.settingsVersion>0 AND e.decisionSeq>0 AND $DECISION_DELIVERED AND NOT $DECISION_HELD"
+internal const val SENDABLE_SAMPLE = "SELECT 1 FROM upload_queue_evidence e WHERE e.rowId=s.id AND $SENDABLE_EVIDENCE"
 
 const val QUEUE_CAPTURE_VERSION_KEY = "queue_capture_settings_version"
 
@@ -68,6 +92,25 @@ val UPLOAD_EVIDENCE_CALLBACK = object : RoomDatabase.Callback() {
 }
 
 private fun installUploadEvidenceTriggers(db: SupportSQLiteDatabase) {
+    installBackupTriggers(db)
+    val eraseDelivered = """DELETE FROM lifecycle_state
+        WHERE instr(key, '$DELIVERED_DECISION_PREFIX' || OLD.id || ':' || OLD.createdAt || ':')=1
+        OR instr(key, '$DECISION_RECEIPT_PREFIX' || OLD.id || ':' || OLD.createdAt || ':')=1
+        OR instr(key, '$APPLIED_DECISION_PREFIX' || OLD.id || ':' || OLD.createdAt || ':')=1;"""
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_delivered_decisions AFTER DELETE ON upload_servers BEGIN $eraseDelivered END""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS reset_delivered_decisions AFTER UPDATE ON upload_servers
+        WHEN OLD.createdAt IS NOT NEW.createdAt OR OLD.url IS NOT NEW.url OR OLD.studyId IS NOT NEW.studyId
+        OR OLD.participantId IS NOT NEW.participantId OR OLD.sourceRandomDeviceId IS NOT NEW.sourceRandomDeviceId
+        OR OLD.enrollmentIssuedAtEpochMillis IS NOT NEW.enrollmentIssuedAtEpochMillis BEGIN $eraseDelivered END""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_sensor_cutoffs AFTER DELETE ON upload_servers BEGIN
+        DELETE FROM lifecycle_state WHERE key='sensor-cutoff:' || OLD.id || ':' || OLD.createdAt
+            OR instr(key, '$SENSOR_CUTOFF_HOLD' || OLD.id || ':' || OLD.createdAt || ':')=1; END""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_unknown_decisions AFTER DELETE ON upload_servers BEGIN
+        DELETE FROM lifecycle_state WHERE instr(key, '$UNKNOWN_DECISION_PREFIX' || OLD.id || ':' || OLD.createdAt || ':')=1; END""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_size_retry AFTER DELETE ON local_data_quarantine BEGIN
+        DELETE FROM lifecycle_state WHERE key='$SIZE_RETRY_PREFIX' || OLD.id AND observedAt>0; END""")
+    db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_size_wait AFTER DELETE ON upload_servers BEGIN
+        DELETE FROM lifecycle_state WHERE key GLOB 'size:*:' || OLD.id || ':' || OLD.createdAt || ':*'; END""")
     db.execSQL("""CREATE TRIGGER IF NOT EXISTS erase_quarantine_evidence AFTER DELETE ON local_data_quarantine BEGIN
         DELETE FROM upload_queue_evidence WHERE payloadType='QUARANTINE' AND rowId=OLD.id; END""")
     UploadQueueTable.entries.filter { it.uploaded }.forEach { type ->

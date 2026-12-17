@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.services.enrollment
 
+import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupResponse
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -116,11 +118,11 @@ private fun pollAndApply(context: Context): StatusPoll {
     }
     val generation = ResearchErasureFence(context).settingsGeneration()
     val sent = SystemClock.elapsedRealtime()
-    val response = try {
-        UploadWorker.getChronicleStudyApi(server.url).getDeviceParticipationStatus(
+    val (response, backup) = try {
+        BackupResponse.read { UploadWorker.getChronicleStudyApi(server.url).getDeviceParticipationStatus(
             studyId, participantId, server.sourceRandomDeviceId,
             requireNotNull(server.apiKey) { "API-key enrollment is missing its credential" },
-        )
+        ) }
     } catch (error: ChronicleCallException) {
         // The call adapter raises every HTTP refusal as this exception.
         endIfEnrollmentCancelled(context, server, generation, error)?.let { return pollResult(it) }
@@ -136,12 +138,21 @@ private fun pollAndApply(context: Context): StatusPoll {
         if (participationStatus in FLUSHED_STOPS &&
             settings.getParticipationStatus() == ParticipationStatus.ENROLLED &&
             ResearchPersistenceGate.applyCaptureWindows(context, server, generation, response.captureWindows,
-                response.hardStop)) {
+                response.hardStop, response.purgeCutoff)) {
             // The last poll reads usage up to the stop, the new window drops what came after it.
             collectUsage(context)
         }
         ResearchPersistenceGate.applyParticipationStatus(context, server, generation, participationStatus,
-            response.captureWindows, response.hardStop)
+            response.captureWindows, response.hardStop, response.purgeCutoff)
+    }
+    if (applied && participationStatus != ParticipationStatus.ERASED) {
+        val db = ChronicleDb.getInstance(context)
+        db.runInTransaction {
+            if (db.uploadServerDao().getById(server.id)?.createdAt == server.createdAt) {
+                val holds = BackupHolds(db, server)
+                if (holds.observe(backup, upload = false)) holds.settle()
+            }
+        }
     }
     Log.i(TAG, if (applied) "Updated participation status: $participationStatus" else "Status apply skipped; polling again")
     return pollResult(applied)

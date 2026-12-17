@@ -79,6 +79,15 @@ interface StorageQueue : BoundedQueueWriter {
     )
     fun getEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
 
+    // Room binds each cursor occurrence separately. Drive the ordered range scan from dataQueue
+    // so SQLite probes the evidence primary key once per candidate, even without ANALYZE statistics.
+    @Query("""SELECT q.* FROM dataQueue q CROSS JOIN upload_queue_evidence e
+        ON e.payloadType='USAGE' AND e.rowId=q.writeTimestamp || ':' || q.id
+        WHERE q.writeTimestamp >= :cursorTimestamp
+        AND (q.writeTimestamp > :cursorTimestamp OR q.id > :cursorId)
+        AND $SENDABLE_EVIDENCE ORDER BY q.writeTimestamp, q.id LIMIT :limit""")
+    fun getUploadEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
+
     /** Privacy-first fallback for untagged shared usage/lifecycle rows. */
     @Query("DELETE FROM dataQueue")
     fun deleteAll()

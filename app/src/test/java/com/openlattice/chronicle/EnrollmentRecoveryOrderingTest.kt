@@ -3,6 +3,7 @@ package com.openlattice.chronicle
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
+import com.openlattice.chronicle.preferences.getDevice
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -18,6 +19,9 @@ import com.openlattice.chronicle.collection.state.eraseResearchSourceState
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.data.HardStop
+import com.openlattice.chronicle.data.PurgeCutoff
+import com.openlattice.chronicle.services.upload.backupDestination
+import com.openlattice.chronicle.services.upload.sensorCutoffFloor
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.storage.UploadDiagnosticEntity
 import com.openlattice.chronicle.base.OK
@@ -88,6 +92,66 @@ class EnrollmentRecoveryOrderingTest {
 
     private fun pendingDeviceId() = requireNotNull(db.uploadServerDao().getRecoverablePendingEnrollment()).sourceRandomDeviceId
 
+    @Test fun issuedCutoffSurvivesPriorEnrollmentErasureBeforeFirstStatus() = installIssuedCutoff(false)
+
+    @Test fun issuedCutoffRecoversAfterActivationIsInterruptedWithoutAnotherEnrollmentCall() = installIssuedCutoff(true)
+
+    private fun installIssuedCutoff(interrupt: Boolean) {
+        val sql = db.openHelper.writableDatabase
+        val notice = PurgeCutoff(UUID.randomUUID(), OffsetDateTime.parse("2026-12-01T00:00:00.123456Z"))
+        val previous = LifecycleStateEntity("issued-cutoff:another-reservation", "unrelated", 0)
+        db.lifecycleStateDao().upsert(previous)
+        if (interrupt) sql.execSQL("""CREATE TRIGGER interrupt_install BEFORE INSERT ON lifecycle_state
+            WHEN NEW.key GLOB 'sensor-cutoff:*' BEGIN SELECT RAISE(ABORT,'interrupted'); END""")
+        var enrollments = 0
+        EnrollmentTestStores.installApi(studyApi { method, args ->
+            when (method) {
+                "enroll" -> {
+                    enrollments++
+                    EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String, purgeCutoff = notice)
+                }
+                "reportCollectionAck" -> OK()
+                else -> error(method)
+            }
+        }).use {
+            if (interrupt) {
+                assertEquals(EnrollmentRecoveryResult.RETRY_REQUIRED, EnrollmentRecoveryManager.resumeIfNeeded(context))
+                val issued = checkNotNull(db.uploadServerDao().getRecoverableIssuedEnrollment())
+                assertFalse(issued.enabled)
+                assertNull(db.sensorCutoffFloor(issued))
+                sql.query("SELECT key FROM lifecycle_state WHERE key GLOB 'issued-cutoff:*'").use { pending ->
+                    assertTrue(pending.moveToFirst())
+                    assertTrue(pending.getString(0).startsWith("issued-cutoff:${issued.reservationNonce}:"))
+                    assertFalse(pending.moveToNext())
+                }
+                sql.execSQL("DROP TRIGGER interrupt_install")
+                ResearchPersistenceGate.resetAfterLocalStoreRecovery()
+            }
+            assertEquals(EnrollmentRecoveryResult.COMPLETED, EnrollmentRecoveryManager.resumeIfNeeded(context))
+        }
+        assertEquals(1, enrollments)
+        val owner = checkNotNull(db.uploadServerDao().getConfiguredServer())
+        assertNotNull(db.sensorCutoffFloor(owner))
+        val saved = checkNotNull(db.lifecycleStateDao().get("sensor-cutoff:${owner.backupDestination}"))
+        assertTrue(saved.value.contains(notice.operationId.toString()))
+        assertTrue(saved.value.contains(notice.cutoffAt.toInstant().toString()))
+        sql.query("SELECT key FROM lifecycle_state WHERE key GLOB 'issued-cutoff:*'").use { assertFalse(it.moveToFirst()) }
+    }
+
+    @Test fun failedCutoffStagingLeavesOnlyTheOriginalPendingEnrollment() {
+        db.openHelper.writableDatabase.execSQL("""CREATE TRIGGER interrupt_issue BEFORE INSERT ON lifecycle_state
+            WHEN NEW.key GLOB 'issued-cutoff:*' BEGIN SELECT RAISE(ABORT,'interrupted'); END""")
+        EnrollmentTestStores.installApi(studyApi { method, args ->
+            check(method == "enroll")
+            EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String,
+                purgeCutoff = PurgeCutoff(UUID.randomUUID(), OffsetDateTime.now()))
+        }).use {
+            assertEquals(EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED, EnrollmentRecoveryManager.resumeIfNeeded(context))
+        }
+        assertNotNull(db.uploadServerDao().getRecoverablePendingEnrollment())
+        assertNull(db.uploadServerDao().getRecoverableIssuedEnrollment())
+    }
+
     @Test fun aStopAfterEnrollmentBeforeItsFirstPollClearsTheNewEnrollmentsDiagnostics() {
         for (published in listOf(7L, 8L)) {
             if (published == 8L) {
@@ -121,12 +185,27 @@ class EnrollmentRecoveryOrderingTest {
     }
 
     /** Every replay of one reservation sends the device id drawn for it, and that id is a random UUID. */
-    @Test fun aRetryOfTheSameReservationKeepsItsDeviceId() {
-        val reserved = pendingDeviceId()
+    @Test fun aRetryOfTheSameReservationKeepsItsDeviceId() = verifyReservationRetry(legacy = false)
+
+    @Test fun aRetryOfAnOldReservationKeepsItsIdentityAndRemovesBothBodyCopies() = verifyReservationRetry(legacy = true)
+
+    private fun verifyReservationRetry(legacy: Boolean) {
+        val dao = db.uploadServerDao()
+        val pending = requireNotNull(dao.getRecoverablePendingEnrollment())
+        val reserved = pending.sourceRandomDeviceId
+        val snapshot = requireNotNull(pending.pendingEnrollmentSourceDeviceJson)
+        assertEquals(encodePendingEnrollmentSourceDevice(getDevice()), snapshot)
+        assertFalse(snapshot.contains(reserved))
+        val expected = if (legacy) {
+            dao.update(pending.copy(pendingEnrollmentSourceDeviceJson = legacyDeviceSnapshot(getDevice(), reserved)))
+            getDevice().copy(device = "unknown")
+        } else getDevice()
         val sent = mutableListOf<String>()
         EnrollmentTestStores.installApi(studyApi { method, args ->
             assertEquals("enroll", method)
             sent += args!![2] as String
+            assertEquals(expected, args[3])
+            assertEquals(pending.pendingEnrollmentAttemptId, args[6])
             throw IOException("reply lost")
         }).use {
             repeat(2) { assertEquals(EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED, EnrollmentRecoveryManager.resumeIfNeeded(context)) }

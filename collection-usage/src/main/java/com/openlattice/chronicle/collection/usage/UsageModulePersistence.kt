@@ -5,6 +5,7 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.collection.state.CollectionPersistenceResult
 import com.openlattice.chronicle.storage.QueueEntry
+import java.io.IOException
 
 private const val TAG = "UsageModulePersistence"
 
@@ -70,7 +71,7 @@ public object UsageModulePersistence {
             // A temporary closure retains this window. Explicit erasure rotates its consent epoch.
             CollectionPersistenceResult.REFUSED -> false
             CollectionPersistenceResult.STORAGE_UNAVAILABLE ->
-                error("local storage temporarily unavailable")
+                throw IOException("Local storage temporarily unavailable for usage")
         }
     }
 }

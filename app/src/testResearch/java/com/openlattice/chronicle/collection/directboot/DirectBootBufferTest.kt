@@ -5,6 +5,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.os.UserManager
+import android.os.SystemClock
+import android.provider.Settings
+import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.data.CaptureWindow
+import com.openlattice.chronicle.data.HardStop
+import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.android.AndroidSensorSetting
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -15,6 +22,12 @@ import com.openlattice.chronicle.collection.state.SettingsApplicationOutcome
 import com.openlattice.chronicle.collection.state.ResearchErasureTestFixture
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
+import com.openlattice.chronicle.collection.state.stopCounts
+import com.openlattice.chronicle.collection.state.stopOnPersistenceWorker
+import com.openlattice.chronicle.services.upload.backupDestination
+import com.openlattice.chronicle.services.upload.holdUnknownDecision
+import com.openlattice.chronicle.services.upload.recordDeletions
+import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.preferences.DirectBootSensorSnapshot
 import com.openlattice.chronicle.preferences.SensorSettings
 import com.openlattice.chronicle.receivers.lifecycle.LockedBootReceiver
@@ -68,6 +81,135 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
             shadowOf(context.getSystemService(UserManager::class.java)).setUserUnlocked(true)
         }
         return starts
+    }
+
+    private fun declineRequiredUsage() {
+        val usage = AndroidCollectionSource.USAGE_EVENTS
+        stopOnPersistenceWorker {
+            db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(
+                usage.id, true, ParticipantDecision.ACCEPTED.name, 0, true, 1))
+        }
+        decide(usage, false)
+    }
+
+    private fun stoppedSamples() = db.openHelper.readableDatabase.query(
+        "SELECT COALESCE(sum(value),0) FROM lifecycle_state WHERE key GLOB ?",
+        arrayOf("deleted:${owner.backupDestination}:*:${module.id}:STOP")).use {
+        check(it.moveToFirst())
+        it.getInt(0)
+    }
+
+    private fun terminalCount() = db.runInTransaction<Map<String, Int>> {
+        db.stopCounts(owner, terminal = true, context = context)
+    }
+
+    @Test fun terminalInventoryAndDirectoryErasureBothRevokeOutstandingWriters() {
+        val file = collectWhileLocked("a")
+        val key = DirectBootSampleBuffer.ownerKey(owner)
+        val stale = DirectBootSampleBuffer(context, key)
+        DirectBootStop.beginTerminalStop(context)
+        assertEquals(0, lockedBootStarts())
+        assertEquals(ModuleResult.Ok(0), stale.append(listOf(sample("before-count"))))
+        val beforeCount = DirectBootSampleBuffer(context, key)
+        assertEquals(mapOf(module.id to 1), terminalCount())
+        assertEquals(ModuleResult.Ok(0), beforeCount.append(listOf(sample("after-count"))))
+        val beforeClear = DirectBootSampleBuffer(context, key)
+        assertTrue(clearDirectBootSensorBuffer(context))
+        assertEquals(ModuleResult.Ok(0), beforeClear.append(listOf(sample("after-clear"))))
+        assertFalse(file.exists())
+        val missing = DirectBootSampleBuffer(file, KeystoreDirectBootRecordCipher())
+        assertTrue(clearDirectBootSensorBuffer(context))
+        assertEquals(ModuleResult.Ok(0), missing.append(listOf(sample("no-owner"))))
+        assertFalse(file.exists())
+    }
+
+    @Test fun delayedDrainAfterClosedStopCountsOnlyDefiniteOldReadingsOnceAcrossPartialDrains() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 1)
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        ServerClock.of(context).measure(utc(now).toInstant(), elapsed, elapsed)
+        val start = utc(now - 50_000)
+        val window = CaptureWindow(start, utc(now - 30_000))
+        val partial = sample("partial").copy(timestamp = utc(now - 60_000).toString())
+        val old = partial.copy(id = "old")
+        val after = sample("after").copy(timestamp = utc(now - 10_000).toString())
+        val buffer = DirectBootSampleBuffer(context, DirectBootSampleBuffer.ownerKey(owner))
+        assertEquals(ModuleResult.Ok(3), buffer.append(listOf(partial, old, after)))
+        db.sensorSampleDao().insertAll(listOf(partial))
+        repeat(2) {
+            assertTrue(onPersistenceWorker {
+                ResearchPersistenceGate.applyParticipationStatus(context, owner, fence.settingsGeneration(),
+                    ParticipationStatus.ENROLLED, listOf(window), HardStop(1, start))
+            })
+            assertEquals(2, stoppedSamples())
+        }
+        assertEquals(mapOf(module.id to 1), terminalCount())
+        assertFalse(DirectBootStop.drain(context, db, owner, { _, _ -> }) { false })
+        assertTrue(onPersistenceWorker { DirectBootDrainWorker.drain(context) })
+        assertEquals(listOf("after"), db.sensorSampleDao().getOldest(10).map { it.id })
+        assertEquals(2, stoppedSamples())
+    }
+
+    @Test fun delayedDrainCannotRestoreReadingsAfterARequiredSiblingDecline() {
+        val file = collectWhileLocked("a")
+        val stale = DirectBootSampleBuffer(context, DirectBootSampleBuffer.ownerKey(owner))
+        assertTrue(file.exists())
+        declineRequiredUsage()
+        assertFalse(file.exists())
+        assertEquals(0, lockedBootStarts())
+        assertEquals(ModuleResult.Ok(0), stale.append(listOf(sample("late"))))
+        decide(AndroidCollectionSource.USAGE_EVENTS, true)
+        assertTrue(onPersistenceWorker { DirectBootDrainWorker.drain(context) })
+        assertEquals(0, db.sensorSampleDao().count())
+        assertEquals(1, stoppedSamples())
+    }
+
+    @Test fun interruptedDrainDeduplicatesBufferedAndRoomCopiesAndKeepsMissingConsentEvidence() {
+        val file = collectWhileLocked("held", "buffered", "buffered")
+        db.sensorSampleDao().insertAll(listOf(sample("held")))
+        db.holdUnknownDecision(owner, 1, 1)
+        assertEquals(mapOf(module.id to 2), terminalCount())
+        declineRequiredUsage()
+        assertFalse(file.exists())
+        assertEquals(1, stoppedSamples())
+        assertEquals(listOf("held"), db.sensorSampleDao().getByIds(listOf("held")).map { it.id })
+    }
+
+    @Test fun deathAfterRetirementBeforeCountingLeavesNoDrainableFileAndRetryCountsIt() {
+        val file = collectWhileLocked("a")
+        DirectBootStop.retire(context, owner)
+        assertFalse(file.exists())
+        assertTrue(onPersistenceWorker { DirectBootDrainWorker.drain(context) })
+        assertEquals(0, db.sensorSampleDao().count())
+        declineRequiredUsage()
+        assertEquals(1, stoppedSamples())
+        assertTrue(terminalCount().isEmpty())
+    }
+
+    @Test fun deathAfterCountBeforeUnlinkDoesNotCountTwiceOrAffectAnotherOwner() {
+        collectWhileLocked("a")
+        val other = DirectBootSampleBuffer(context, DirectBootSampleBuffer.ownerKey(owner.copy(id = owner.id + 1)))
+        assertEquals(ModuleResult.Ok(1), other.append(listOf(sample("b"))))
+        DirectBootStop.retire(context, owner)
+        db.runInTransaction {
+            val counts = db.stopCounts(owner, context = context)
+            db.recordDeletions(owner, counts.mapKeys { (source, _) -> source to "STOP" })
+        }
+        assertEquals(1, stoppedSamples())
+        declineRequiredUsage()
+        assertEquals(1, stoppedSamples())
+        assertFalse(other.isEmpty())
+        assertTrue(directBootBufferDir(context).listFiles().orEmpty().none { it.name.startsWith("stopped-") })
+    }
+
+    @Test fun unreadableSuffixMakesTerminalInventoryUnavailableButCannotPreventErasure() {
+        val file = collectWhileLocked("a")
+        file.appendBytes(byteArrayOf(0, 0, 0, 64, 1, 2, 3))
+        assertTrue(runCatching { terminalCount() }.isFailure)
+        declineRequiredUsage()
+        assertEquals(1, stoppedSamples())
+        assertFalse(file.exists())
+        assertTrue(directBootBufferDir(context).listFiles().orEmpty().none { it.name.startsWith("stopped-") })
     }
 
     @Test fun lockedBootThenUnlockQueuesTheBufferedRows() {

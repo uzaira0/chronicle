@@ -23,6 +23,9 @@ import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
 import com.openlattice.chronicle.data.ParticipationStatus
+import com.openlattice.chronicle.data.PurgeCutoff
+import com.openlattice.chronicle.services.upload.sensorCutoffFloor
+import java.util.UUID
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.serialization.ChronicleCallException
@@ -45,6 +48,19 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
 class ResearchEnrollmentReplayTest : ResearchErasureTestFixture() {
+    @Test fun backlogOnlyStatusesApplyAndRevokeTheAuthenticatedCutoff() {
+        val notice = PurgeCutoff(UUID.randomUUID(), utc(System.currentTimeMillis() - 60_000))
+        for (status in listOf(ParticipationStatus.PAUSED, ParticipationStatus.COLLECTION_COMPLETED)) {
+            for (published in listOf(notice, null)) {
+                assertTrue(onPersistenceWorker {
+                    ResearchPersistenceGate.applyParticipationStatus(context, owner, fence.settingsGeneration(),
+                        status, emptyList(), purgeCutoff = published)
+                })
+                assertEquals(published != null, db.sensorCutoffFloor(owner) != null)
+            }
+        }
+    }
+
     @Test fun offlineAcceptIsDeliveredBeforeNewerDeclineAndCannotReturnAfterward() {
         val module = AndroidCollectionSource.BATTERY
         val expected = owner.copy(disclosureVersion = "reviewed-v1", manifestDigest = "a".repeat(64))

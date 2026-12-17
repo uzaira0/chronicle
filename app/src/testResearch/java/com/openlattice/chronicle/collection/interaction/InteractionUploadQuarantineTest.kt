@@ -1,5 +1,9 @@
 package com.openlattice.chronicle.collection.interaction
 
+import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.storage.nextDecisionSeq
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
@@ -13,6 +17,9 @@ import com.openlattice.chronicle.storage.InteractionSampleEntry
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.interactionSampleDao
 import java.lang.reflect.Proxy
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.MockResponse
+import com.openlattice.chronicle.utils.Utils
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -29,12 +36,15 @@ class InteractionUploadQuarantineTest {
 
     @Before fun setUp() {
         db = EnrollmentTestStores.install(context)
+        db.nextDecisionSeq()
+        db.lifecycleStateDao().upsert(LifecycleStateEntity(QUEUE_CAPTURE_VERSION_KEY, "1", 0))
         EnrollmentTestStores.api = studyApi { method, _ -> error("Unexpected public study API call: $method") }
         val study = UUID.fromString("11111111-1111-1111-1111-111111111111")
         db.uploadServerDao().insert(UploadServerEntity(
             name = "test", url = "https://localhost", studyId = study.toString(),
             participantId = "p1", sourceRandomDeviceId = "d1", createdAt = "2026-09-01T00:00:00Z",
         ))
+        db.recordDecisionDelivery(checkNotNull(db.uploadServerDao().getConfiguredServer()), 1, 1)
     }
 
     @After fun tearDown() = db.close()
@@ -54,17 +64,20 @@ class InteractionUploadQuarantineTest {
     @Test fun nonFiniteRowIsQuarantinedWhileValidSiblingUploads() {
         db.interactionSampleDao().insertAll(listOf(sample("bad", Double.POSITIVE_INFINITY), sample("good", 0.5)))
         val uploadedIds = mutableListOf<String>()
-        val api = Proxy.newProxyInstance(RestrictedChronicleStudyApi::class.java.classLoader,
-            arrayOf(RestrictedChronicleStudyApi::class.java)) { _, method, args ->
-            check(method.name == "uploadAndroidInteractionData")
-            val events = decodedUploadBody<List<AndroidInteractionEvent>>(args[3])
-            uploadedIds += events.map { it.id }
-            1
-        } as RestrictedChronicleStudyApi
+        MockWebServer().use { mock ->
+            mock.enqueue(MockResponse().setBody("""{"acceptedIds":["good"],"settingsVersion":1}""")
+                .setHeader("X-Chronicle-System-ID", "17").setHeader("X-Chronicle-Timeline", "2")
+                .setHeader("X-Chronicle-Accepted-LSN", "1/FF"))
+            val target = Utils.createRetrofitAdapter(mock.url("/").toString()).create(RestrictedChronicleStudyApi::class.java)
+            val api = Proxy.newProxyInstance(RestrictedChronicleStudyApi::class.java.classLoader,
+                arrayOf(RestrictedChronicleStudyApi::class.java)) { _, method, args ->
+                check(method.name == "uploadAndroidInteractionData")
+                uploadedIds += decodedUploadBody<List<AndroidInteractionEvent>>(args[3]).map { it.id }
+                method.invoke(target, *args)
+            } as RestrictedChronicleStudyApi
 
-        val failures = InteractionUploadWorkerDelegate(context, db, restrictedStudyApiFor = { api }).execute()
-
-        assertEquals(0, failures)
+            assertEquals(0, InteractionUploadWorkerDelegate(context, db, restrictedStudyApiFor = { api }).execute())
+        }
         assertEquals(listOf("good"), uploadedIds)
         assertEquals(0, db.interactionSampleDao().count())
         val raw = db.localDataQuarantineDao().get("interaction_samples", "1:2026-09-01T00:00:00Z:bad")!!.rawData

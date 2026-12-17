@@ -28,9 +28,11 @@ import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.constants.TelemetryEvents
 import com.openlattice.chronicle.preferences.EnrollmentSettings
+import com.openlattice.chronicle.preferences.SecurePreferencesUnavailableException
 import com.openlattice.chronicle.preferences.getDevice
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.services.upload.UploadWorker
+import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.SingleEnrollmentConflictException
@@ -187,6 +189,17 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         executor.execute {
             try {
                 ChronicleDb.getInstance(applicationContext)
+                val withdrawal = try {
+                    WithdrawalStateStore(applicationContext)
+                } catch (_: SecurePreferencesUnavailableException) {
+                    // The optional summary must not block secure storage recovery.
+                    return@execute
+                }
+                postIfCurrent {
+                    withdrawal.states.observe(this@Enrollment) {
+                        form.showTerminalDeletedCount(withdrawal.terminalDeletedCount())
+                    }
+                }
             } catch (error: LocalStoreRecoveryRequiredException) {
                 postIfCurrent { showStorageRecovery(error) }
             }
@@ -538,7 +551,7 @@ internal fun reserveEnrollment(context: Context, submission: EnrollmentSubmissio
     val manifestJson = ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java).toJson(preview.manifest)
     val enrollmentAttemptId = UUID.randomUUID().toString()
     val proposedApiKey = generateProposedEnrollmentApiKey()
-    val sourceDeviceJson = encodePendingEnrollmentSourceDevice(getDevice(randomDeviceId))
+    val sourceDeviceJson = encodePendingEnrollmentSourceDevice(getDevice())
     ResearchPersistenceGate.enrollmentMutation(context) {
         ChronicleDb.getInstance(context).uploadServerDao().reserveSingleEnrollment(
             UploadServerEntity(

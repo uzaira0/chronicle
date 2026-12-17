@@ -43,6 +43,8 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.collection.state.eraseResearchSourceState
+import com.openlattice.chronicle.collection.directboot.DirectBootStop
+import com.openlattice.chronicle.collection.state.stopCounts
 import com.openlattice.chronicle.preferences.INVALID_STUDY_ID
 import java.net.HttpURLConnection
 import java.util.UUID
@@ -119,7 +121,9 @@ public class WithdrawalStateStore internal constructor(
      * withdrawal attempt will reuse. The ID is committed before WorkManager can run the first
      * network request.
      */
-    public fun beginWithdrawal(): String {
+    public fun beginWithdrawal(): String = beginWithdrawal(null)
+
+    internal fun beginWithdrawal(deletedCount: Long?): String {
         val currentState = state()
         if (currentState != WithdrawalState.NONE) {
             check(
@@ -132,17 +136,36 @@ public class WithdrawalStateStore internal constructor(
             "Cannot replace a withdrawal request identity before reenrollment commits"
         }
         val requestId = UUID.randomUUID().toString()
-        checkLocalStoreWrite(
-            prefs.edit()
-                .putString(KEY_STATE, WithdrawalState.PENDING.name)
-                .putString(KEY_WITHDRAWAL_REQUEST_ID, requestId)
-                .remove(KEY_ACKNOWLEDGED_SERVERS)
-                .remove(KEY_SERVER_DELETION_NEEDS_SUPPORT)
-                .commit(),
-        ) {
-            "Failed to persist participant withdrawal request"
+        fun pendingEditor() = prefs.edit().apply {
+            putString(KEY_STATE, WithdrawalState.PENDING.name)
+            putString(KEY_WITHDRAWAL_REQUEST_ID, requestId)
+            remove(KEY_ACKNOWLEDGED_SERVERS)
+            remove(KEY_SERVER_DELETION_NEEDS_SUPPORT)
+        }
+        // Commit the local summary with the request. If storage refuses the optional field,
+        // retry only the mandatory withdrawal intent, preserving the original request identity.
+        val savedWithCount = deletedCount != null && deletedCount >= 0 && try {
+            val editor = pendingEditor()
+            editor.putLong(KEY_DELETED_COUNT, deletedCount)
+            editor.commit()
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!savedWithCount) {
+            checkLocalStoreWrite(pendingEditor().remove(KEY_DELETED_COUNT).commit()) {
+                "Failed to persist participant withdrawal request"
+            }
         }
         return requestId
+    }
+
+    internal fun terminalDeletedCount(): Long? = try {
+        when (state()) {
+            WithdrawalState.COMPLETE, WithdrawalState.CANCELLED -> prefs.getLong(KEY_DELETED_COUNT, -1L).takeIf { it >= 0 }
+            else -> null
+        }
+    } catch (_: RuntimeException) {
+        null
     }
 
     /** Returns the same canonical lowercase UUID for every network retry and process restart. */
@@ -192,6 +215,7 @@ public class WithdrawalStateStore internal constructor(
         checkLocalStoreWrite(
             prefs.edit()
                 .remove(KEY_STATE)
+                .remove(KEY_DELETED_COUNT)
                 .remove(KEY_ACKNOWLEDGED_SERVERS)
                 .remove(KEY_SERVER_DELETION_NEEDS_SUPPORT)
                 .commit(),
@@ -214,6 +238,7 @@ public class WithdrawalStateStore internal constructor(
                 .putString(PARTICIPATION_STATUS, ParticipationStatus.ENROLLED.name)
                 .remove(INTERACTION_POLICY_SNAPSHOT_KEY)
                 .remove(KEY_STATE)
+                .remove(KEY_DELETED_COUNT)
                 .remove(KEY_ACKNOWLEDGED_SERVERS)
                 .remove(KEY_SERVER_DELETION_NEEDS_SUPPORT)
                 .remove(KEY_WITHDRAWAL_REQUEST_ID)
@@ -225,6 +250,7 @@ public class WithdrawalStateStore internal constructor(
 
     private companion object {
         private const val TAG = "WithdrawalStateStore"
+        private const val KEY_DELETED_COUNT = "participant_withdrawal_deleted_count"
         private const val KEY_STATE = "participant_withdrawal_state"
         private const val KEY_ACKNOWLEDGED_SERVERS = "participant_withdrawal_acknowledged_servers"
         private const val KEY_SERVER_DELETION_NEEDS_SUPPORT =
@@ -241,6 +267,18 @@ public class WithdrawalStateStore internal constructor(
 
 public object ParticipantWithdrawalManager {
     public const val WORK_NAME: String = "participant_withdrawal"
+
+    // Read once under the persistence stop, before the hard stop or identity erasure clears data.
+    private fun terminalCount(context: Context, expected: UploadServerEntity? = null): Long? = try {
+        DirectBootStop.beginTerminalStop(context)
+        val db = ChronicleDb.getInstance(context)
+        db.runInTransaction<Long?> {
+            val owner = expected ?: db.uploadServerDao().getConfiguredServer() ?: return@runInTransaction null
+            db.stopCounts(owner, terminal = true, context = context).values.sumOf { it.toLong() }
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     private data class RecoveryScope(val studyId: String, val participantId: String)
 
@@ -259,7 +297,7 @@ public object ParticipantWithdrawalManager {
                 fence.settingsGeneration() != responseGeneration) return@stop
             UploadQueueSingleFlight.withExclusiveMutation {
                 val stateStore = WithdrawalStateStore(appContext)
-                stateStore.beginWithdrawal()
+                stateStore.beginWithdrawal(terminalCount(appContext, expected))
                 stateStore.acknowledgeServer(expected.id)
                 enqueue(appContext, cancelExistingWork = false)
                 EnrollmentSettings(appContext).setParticipationStatus(ParticipationStatus.NOT_ENROLLED)
@@ -327,9 +365,10 @@ public object ParticipantWithdrawalManager {
         try {
             ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(ResearchPersistenceGate.PrivacyOperationKind.WITHDRAWAL)) {
                 if (stateStore.state() == WithdrawalState.NONE) {
+                    val deletedCount = terminalCount(appContext)
                     ResearchErasureFence(appContext)
                         .erase(AndroidCollectionSource.values().toSet(), durableIntent = false)
-                    stateStore.beginWithdrawal()
+                    stateStore.beginWithdrawal(deletedCount)
                     createdRequest = true
                 }
                 val settings = EnrollmentSettings(appContext)

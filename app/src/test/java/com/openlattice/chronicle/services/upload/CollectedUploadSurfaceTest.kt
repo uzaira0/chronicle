@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.upload
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
+import com.openlattice.chronicle.generated.ChronicleHeaders
 import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCodeRequest
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
@@ -47,7 +48,12 @@ class CollectedUploadSurfaceTest {
             if (bodies.isEmpty()) continue
             val type = bodies.single().parameterizedType
             // Enrollment, consent and form access are bounded control messages, not collected rows.
-            if (type is Class<*>) {
+            if (type == okhttp3.RequestBody::class.java) {
+                assertEquals(ChronicleStudyApi::class.java, method.declaringClass)
+                assertEquals(ChronicleStudyApi::restoreCollectionAck.name, method.name)
+                assertEquals(ChronicleHeaders.DECISION_RECEIPT_HEADER + ": restore-v1",
+                    method.getAnnotation(retrofit2.http.Headers::class.java)?.value?.single())
+            } else if (type is Class<*>) {
                 assertTrue("Unbudgeted body: $method", type in setOf(
                     SourceDevice::class.java, AndroidCollectionAcknowledgment::class.java, CreateParticipantFormAccessCodeRequest::class.java))
             } else {
@@ -70,6 +76,9 @@ class CollectedUploadSurfaceTest {
             posted = uploadedBodyBytes(chain.request().body)
             val reply = when (method.returnType.simpleName) {
                 "List" -> "[]"
+                "BurstReceipt" -> """{"accepted":[],"discarded":[],"settingsVersion":1}"""
+                "OperationalUploadReceipt" -> """{"acceptedIds":[],"discardedIds":[],"settingsVersion":0}"""
+                "DedicatedRowReceipt" -> """{"acceptedIds":[],"settingsVersion":1}"""
                 "UploadReceipt" -> "{\"acceptedIds\":[],\"discardedIds\":[],\"settingsVersion\":1}"
                 else -> "1"
             }

@@ -139,7 +139,7 @@ class SensorServiceBoundaryRegressionTest {
                 override fun write(samples: List<SensorSampleEntry>): ModuleResult = ModuleResult.Failed(IllegalStateException("disk full"),
                     "write failed")
             }, scheduler = ManualSensorRuntimeScheduler(executeImmediately = false), collectionGate = { true },
-            reportLoss = { _, _ -> ResearchPersistenceGate.withReadLease {} })
+            reportLoss = { _, _, _ -> ResearchPersistenceGate.withReadLease {} })
         repeat(SensorRuntimeController.MAX_BUFFERED_SAMPLES + 1) { runtime.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f), 3) }
         val startup = ScheduledThreadPoolExecutor(1)
         val service = ServiceController.of(HardwareSensorService(runtime, startup), null).create().get()

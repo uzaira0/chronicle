@@ -24,6 +24,7 @@ import com.openlattice.chronicle.services.notifications.notificationContext
 import com.openlattice.chronicle.services.reportCollectionServiceLoss
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.collection.directboot.DirectBootDrainWorker
+import com.openlattice.chronicle.collection.directboot.DIRECT_BOOT_BUFFER_LOCK
 import com.openlattice.chronicle.collection.directboot.DirectBootSampleBuffer
 import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
@@ -225,8 +226,13 @@ class HardwareSensorService @JvmOverloads constructor(
             executeStartup {
                 if (!directBootMode) return@executeStartup
                 val snapshot = DirectBootSensorSnapshot(applicationContext)
-                if (snapshot.isUsableFor(DirectBootSensorSnapshot.MAX_SNAPSHOT_AGE_MILLIS)) {
-                    controller = buildDirectBootController(snapshot)
+                // The same lock retires the snapshot and all writers admitted by it.
+                val lockedController = synchronized(DIRECT_BOOT_BUFFER_LOCK) {
+                    if (snapshot.isUsableFor(DirectBootSensorSnapshot.MAX_SNAPSHOT_AGE_MILLIS))
+                        buildDirectBootController(snapshot) else null
+                }
+                if (lockedController != null) {
+                    controller = lockedController
                     if (destroyed) return@executeStartup
                     try {
                         controller.start()
@@ -357,18 +363,18 @@ class HardwareSensorService @JvmOverloads constructor(
 
     private fun configuredController(): SensorRuntimeController {
         val expectedOwner = ResearchPersistenceGate.captureOwner(applicationContext)
-        return providedController ?: buildSensorController(applicationContext, { destroyed }) { code, count ->
-            reportSensorLoss(expectedOwner, code, count)
+        return providedController ?: buildSensorController(applicationContext, { destroyed }) { code, count, type ->
+            reportSensorLoss(expectedOwner, code, count, type)
         }
     }
 
-    private fun reportSensorLoss(expectedOwner: UploadServerEntity?, code: String, count: Int) {
+    private fun reportSensorLoss(expectedOwner: UploadServerEntity?, code: String, count: Int, type: AndroidSensorType?) {
         Log.w(TAG, "$count sensor sample(s) affected: $code")
         try {
             lossExecutor.execute {
                 recordForExpectedOwner(
                     applicationContext, expectedOwner, LocalUploadModuleFamily.SENSOR,
-                    LocalOperationalIssue.valueOf(code), count,
+                    LocalOperationalIssue.valueOf(code), count, sensor = type?.let { AndroidCollectionSource.forSensor(it) },
                 )
             }
         } catch (error: RejectedExecutionException) {
@@ -421,7 +427,7 @@ class HardwareSensorService @JvmOverloads constructor(
             sink = directBootSink(buffer),
             scheduler = WakingSensorRuntimeScheduler(applicationContext),
             collectionGate = { sensorType -> sensorType in collectable },
-            reportLoss = { code, count -> Log.w(TAG, "$count direct-boot sensor sample(s) affected: $code") },
+            reportLoss = { code, count, _ -> Log.w(TAG, "$count direct-boot sensor sample(s) affected: $code") },
             zeroWrittenIsCountedLoss = true,
         )
         return built
@@ -581,7 +587,7 @@ private fun sensorStartupExecutor(): ScheduledThreadPoolExecutor = ScheduledThre
  * into the controller's buffer — exactly the path the legacy `onSensorChanged` /
  * `recordSample` took.
  */
-private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolean, reportLoss: (String, Int) -> Unit): SensorRuntimeController {
+private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolean, reportLoss: (String, Int, AndroidSensorType?) -> Unit): SensorRuntimeController {
     val db = ChronicleDb.getInstance(appContext)
     val clock = ServerClock.of(appContext)
     lateinit var built: SensorRuntimeController

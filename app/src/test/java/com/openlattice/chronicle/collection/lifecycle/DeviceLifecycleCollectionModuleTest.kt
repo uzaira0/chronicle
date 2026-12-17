@@ -1,9 +1,11 @@
 package com.openlattice.chronicle.collection.lifecycle
 
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sink.FakeStorageQueue
 import com.openlattice.chronicle.collection.sink.LifecycleEventSink
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
+import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -78,6 +80,13 @@ class DeviceLifecycleCollectionModuleTest {
         // Batch write: both events land in ONE QueueEntry row (one ChronicleData), exactly
         // as the legacy recordNow built a single entry per call.
         assertEquals(1, dao.getSize())
+        val stored = JsonSerializer.deserializeQueueEntry(dao.rows.values.single().data)
+            .filterIsInstance<ExtractedUsageEvent>()
+        assertEquals(2, stored.mapNotNull { it.clientEventId }.distinct().size)
+        for (sample in stored) {
+            assertEquals(ANDROID_USAGE_IDENTITY_VERSION, sample.usageIdentityVersion)
+            assertEquals(false, sample.uncertainReread)
+        }
     }
 
     @Test

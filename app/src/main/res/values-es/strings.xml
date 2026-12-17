@@ -327,7 +327,9 @@
     <string name="uploads_counts_research">uso/ciclo de vida %1$d, sensores %2$d, batería %3$d</string>
     <string name="uploads_counts">uso/ciclo de vida %1$d, batería %2$d</string>
     <string name="uploads_remaining">%1$d\npendientes de envío</string>
-    <string name="uploads_held_captures">Registros retenidos en este dispositivo\nFalta el permiso original %1$d\nHora de captura incierta %2$d\nEnvío rechazado por el servidor %3$d\n\nEnviar ahora envía los registros pendientes. El equipo del estudio puede revisar estos recuentos. La revisión requiere el permiso original para compartir y evidencia fiable de que la captura ocurrió dentro del período permitido por el estudio.</string>
+    <string name="uploads_deleted_at_stop">Registros eliminados al detener la recopilación %1$d</string>
+    <string name="terminal_deleted_count">Registros eliminados de este dispositivo %1$d</string>
+    <string name="uploads_held_captures">Registros retenidos en este dispositivo\nFalta el permiso original %1$d\nHora de captura incierta %2$d\nEnvío rechazado por el servidor %3$d\nEn espera de la fecha límite de eliminación %4$d\n\nEnviar ahora envía los registros pendientes. El equipo del estudio puede revisar estos recuentos. La revisión requiere el permiso original para compartir y evidencia fiable de que la captura ocurrió dentro del período permitido por el estudio.</string>
     <string name="uploads_breakdown">Pendientes por origen\nUso/ciclo de vida %1$d\n%2$sBatería %3$d\n%4$sEstado de conectividad %5$d\n%6$sConfiguración del dispositivo %7$d\n\nEtiquetas locales de participantes %8$d (solo contexto; no corresponde a una cola de envío)</string>
     <string name="uploads_today">Hoy\nCorrectos: %1$s\nIntentos fallidos: %2$s</string>
     <string name="uploads_history_no_recent">No hay envíos recientes</string>
@@ -371,6 +373,7 @@
     <string name="uploads_issue_direct_boot_corrupt_record">registro previo al desbloqueo ilegible</string>
     <string name="uploads_issue_collection_paused_storage">recopilación en pausa por almacenamiento</string>
     <string name="uploads_issue_collection_access_missing">falta acceso para la recopilación</string>
+    <string name="uploads_issue_usage_history_expired">cobertura del historial de uso desconocida</string>
     <string name="uploads_issue_http_server_error">error del servidor</string>
     <string name="uploads_issue_http_client_error">solicitud rechazada</string>
     <string name="uploads_issue_timeout">se agotó el tiempo de conexión</string>

@@ -352,7 +352,9 @@
     <string name="uploads_counts_research">usage/lifecycle %1$d, sensors %2$d, battery %3$d</string>
     <string name="uploads_counts">usage/lifecycle %1$d, battery %2$d</string>
     <string name="uploads_remaining">%1$d\nremaining to upload</string>
-    <string name="uploads_held_captures">Held on this device\nOriginal sharing permission unavailable %1$d\nCapture time uncertain %2$d\nServer refused upload %3$d\n\nUpload Now sends pending records. The study team can review these counts. Review requires the original sharing permission and reliable evidence that capture was within the study window.</string>
+    <string name="uploads_deleted_at_stop">Records deleted when collection stopped %1$d</string>
+    <string name="terminal_deleted_count">Records deleted from this device %1$d</string>
+    <string name="uploads_held_captures">Held on this device\nOriginal sharing permission unavailable %1$d\nCapture time uncertain %2$d\nServer refused upload %3$d\nWaiting for the deletion cutoff %4$d\n\nUpload Now sends pending records. The study team can review these counts. Review requires the original sharing permission and reliable evidence that capture was within the study window.</string>
     <string name="uploads_breakdown">Pending by source\nUsage/lifecycle %1$d\n%2$sBattery %3$d\n%4$sConnectivity state %5$d\n%6$sDevice settings %7$d\n\nLocal participant labels %8$d (context only; not an upload queue)</string>
     <string name="uploads_today">Today\nSucceeded: %1$s\nFailed attempts: %2$s</string>
     <string name="uploads_history_no_recent">No recent uploads</string>
@@ -396,6 +398,7 @@
     <string name="uploads_issue_direct_boot_corrupt_record">before-unlock record unreadable</string>
     <string name="uploads_issue_collection_paused_storage">collection paused for storage</string>
     <string name="uploads_issue_collection_access_missing">collection access missing</string>
+    <string name="uploads_issue_usage_history_expired">usage history coverage unknown</string>
     <string name="uploads_issue_http_server_error">server error</string>
     <string name="uploads_issue_http_client_error">request rejected</string>
     <string name="uploads_issue_timeout">connection timed out</string>

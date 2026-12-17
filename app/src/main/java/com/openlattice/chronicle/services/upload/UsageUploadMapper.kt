@@ -3,22 +3,12 @@ package com.openlattice.chronicle.services.upload
 import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.android.ChronicleUsageEvent
 import com.openlattice.chronicle.models.ExtractedUsageEvent
-import java.util.UUID
 
-/**
- * Adds the study, participant and upload identity to each framework event. The phone's queue-write time is not
- * sent: the server records its own receipt time, and two clocks never meet in one row.
- */
-internal fun mapUsageSamplesForUpload(
-    data: List<ChronicleSample>,
-    studyId: UUID,
-    participantId: String,
-): List<ChronicleSample> =
+/** Keep the queued event identity and framework time. The route carries the study and participant. */
+internal fun mapUsageSamplesForUpload(data: List<ChronicleSample>): List<ChronicleSample> =
     data.mapNotNull { datum ->
         when (datum) {
             is ExtractedUsageEvent -> ChronicleUsageEvent(
-                studyId = studyId,
-                participantId = participantId,
                 appPackageName = datum.appPackageName,
                 interactionType = datum.interactionType,
                 eventType = datum.eventType,
@@ -30,6 +20,7 @@ internal fun mapUsageSamplesForUpload(
                 clientEventId = datum.clientEventId,
                 usageIdentityVersion = datum.usageIdentityVersion,
                 uncertainReread = datum.uncertainReread,
+                timezoneProvenance = datum.timezoneProvenance,
             )
             else -> null
         }

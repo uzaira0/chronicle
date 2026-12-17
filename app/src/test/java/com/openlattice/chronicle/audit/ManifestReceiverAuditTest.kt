@@ -32,6 +32,17 @@ class ManifestReceiverAuditTest {
         }
     }
 
+    @Test fun zoneReceiverIsPrivateAndGetsZoneAndClockCorrectionsEvenBeforeUnlock() {
+        val receivers = mergedMainManifest().getElementsByTagName("receiver")
+        val receiver = (0 until receivers.length).map { receivers.item(it) as Element }
+            .single { it.getAttributeNS(ANDROID_NS, "name").endsWith(".CaptureZoneReceiver") }
+        assertTrue(receiver.getAttributeNS(ANDROID_NS, "exported") == "false")
+        assertTrue(receiver.getAttributeNS(ANDROID_NS, "directBootAware") == "true")
+        val actions = receiver.getElementsByTagName("action")
+        val names = (0 until actions.length).map { (actions.item(it) as Element).getAttributeNS(ANDROID_NS, "name") }
+        assertTrue(names.toSet() == setOf("android.intent.action.TIMEZONE_CHANGED", "android.intent.action.TIME_SET"))
+    }
+
     @Test fun mergedManifestHasOnlyUsefulNotificationAndBootReceivers() {
         val receivers=mergedMainManifest().getElementsByTagName("receiver")
         val names=(0 until receivers.length).map{(receivers.item(it) as Element).getAttributeNS(

@@ -5,7 +5,7 @@
   "modules": [
     {
       "id": "android_usage_events",
-      "fields": ["studyId", "participantId", "appPackageName", "applicationLabel", "eventType", "interactionType", "timestamp", "timezone", "user"],
+      "fields": ["appPackageName", "applicationLabel", "eventType", "interactionType", "timestamp", "timezone", "user"],
       "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
@@ -23,7 +23,7 @@
     },
     {
       "id": "android_device_lifecycle",
-      "fields": ["studyId", "participantId", "appPackageName", "applicationLabel", "activityClass", "eventType", "interactionType", "timestamp", "timezone", "user"],
+      "fields": ["appPackageName", "applicationLabel", "activityClass", "eventType", "interactionType", "timestamp", "timezone", "user"],
       "permissions": ["android.permission.RECEIVE_BOOT_COMPLETED"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],

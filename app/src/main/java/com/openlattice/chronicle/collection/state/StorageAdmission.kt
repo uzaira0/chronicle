@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.collection.state
 
 import android.content.Context
+import com.openlattice.chronicle.services.upload.releasePage
+import com.openlattice.chronicle.storage.ChronicleDb
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
@@ -18,7 +20,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Persistent pause episode state; existing rows are never evicted to make room. */
+/** Persistent pause episode state; unaccepted rows are never evicted. */
 internal object StorageAdmission {
     private const val PAUSED = "collection_storage_paused"
     private const val SCOPE = "collection_storage_enrollment_scope"
@@ -50,7 +52,8 @@ internal object StorageAdmission {
         return prefs.getString(SCOPE, null) == scope && prefs.getBoolean(PAUSED, false)
     }
 
-    fun shouldPause(usableBytes: Long): Boolean = usableBytes < LOCAL_STORAGE_RESERVE_BYTES
+    fun shouldPause(usableBytes: Long, capacity: Long = Long.MAX_VALUE): Boolean =
+        usableBytes < minOf(LOCAL_STORAGE_RESERVE_BYTES, capacity / 20)
     fun beginsPauseEpisode(wasPaused: Boolean, usableBytes: Long): Boolean =
         !wasPaused && shouldPause(usableBytes)
 
@@ -86,11 +89,25 @@ internal object StorageAdmission {
         lastAllowed
     }
 
-    private fun refresh(context: Context): Boolean = allowed(context, context.filesDir.usableSpace)
+    private fun refresh(context: Context): Boolean {
+        val volume = context.filesDir
+        val capacity = volume.totalSpace.takeIf { it > 0 } ?: Long.MAX_VALUE
+        if (shouldPause(volume.usableSpace, capacity)) {
+            val db = ChronicleDb.getInstance(context)
+            val sql = db.openHelper.writableDatabase
+            while (shouldPause(volume.usableSpace, capacity)) {
+                var released = 0
+                db.runInTransaction { released = releasePage(sql, pressure = true) }
+                if (released == 0) break
+                sql.query("PRAGMA incremental_vacuum(512)").use { while (it.moveToNext()) { } }
+            }
+        }
+        return allowed(context, volume.usableSpace, capacity)
+    }
 
-    fun allowed(context: Context, usableBytes: Long): Boolean = safeDecision {
+    fun allowed(context: Context, usableBytes: Long, capacity: Long = Long.MAX_VALUE): Boolean = safeDecision {
         val prefs = EncryptedPrefsHelper.getEncryptedPrefs(context)
-        val paused = shouldPause(usableBytes)
+        val paused = shouldPause(usableBytes, capacity)
         val scope: String
         val generation: Long
         var pending: Pair<String, String>? = null

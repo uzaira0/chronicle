@@ -75,6 +75,9 @@ class FakeStorageQueue : StorageQueue {
         entries.forEach { deleteEntry(it) }
     }
 
+    override fun getUploadEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int) =
+        getEntriesAfter(cursorTimestamp, cursorId, limit)
+
     override fun getEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry> =
         rows.values
             .filter { it.writeTimestamp > cursorTimestamp || (it.writeTimestamp == cursorTimestamp && it.id > cursorId) }
@@ -110,6 +113,9 @@ class FakeSensorSampleDao : SensorSampleDao {
             rows.putIfAbsent(sample.id, sample)
         }
     }
+
+    override fun nextRowsWithSettings(limit: Int, excludedTypes: List<String>, sequenced: Boolean) =
+        if (sequenced) rows.values.filter { it.sensorType !in excludedTypes }.take(limit) else emptyList()
 
     override fun getOldestExcludingTypes(limit: Int, excludedTypes: List<String>): List<SensorSampleEntry> =
         rows.values.filter { it.sensorType !in excludedTypes }.sortedWith(compareBy({ it.timestamp }, { it.id })).take(limit)

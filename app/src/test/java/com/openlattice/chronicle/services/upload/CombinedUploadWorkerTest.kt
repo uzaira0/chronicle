@@ -9,6 +9,7 @@ import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.android.fromInteractionType
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
+import com.openlattice.chronicle.audit.citedRevision
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.battery.BATTERY_UPLOAD_WORK_NAME
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
@@ -58,8 +59,9 @@ class CombinedUploadWorkerTest {
                 method == "getDeviceParticipationStatus" ->
                     MobileParticipationStatus(ParticipationStatus.ENROLLED, OffsetDateTime.now(ZoneOffset.UTC), emptyList())
                 method in unavailable -> throw ChronicleCallException("POST", "request", "", unavailableStatus)
-                method == "uploadAndroidUsageEventData" -> acceptAll(args!![3], "clientEventId")
-                method == "uploadAndroidBatteryData" || method == "uploadAndroidUploadDiagnostics" -> acceptAll(args!![3], "id")
+                method == "uploadAndroidUsageEventData" -> acceptAll(args!![3], "clientEventId", citedRevision(args))
+                method == "uploadAndroidBatteryData" -> acceptAll(args!![3], "id", citedRevision(args))
+                method == "uploadAndroidUploadDiagnostics" -> acceptAll(args!![3], "id", 0)
                 else -> error("unexpected API $method")
             }
         }
@@ -91,10 +93,10 @@ class CombinedUploadWorkerTest {
     private fun queuedBattery() = onPersistenceWorker { db().batterySampleDao().getOldest(Int.MAX_VALUE).size }
     private fun todaysStats() = onPersistenceWorker { db().uploadStatsDao().getRecentStats(server().id, 1).single() }
 
-    private fun acceptAll(body: Any?, idField: String): UploadReceipt =
+    private fun acceptAll(body: Any?, idField: String, revision: Int): UploadReceipt =
         UploadReceipt(decodedUploadBody<List<Map<String, Any?>>>(body).mapTo(linkedSetOf()) {
             UUID.fromString(it.getValue(idField) as String)
-        }, emptySet(), 0)
+        }, emptySet(), revision)
 
     private fun worker() = onPersistenceWorker { CombinedUploadWorker(context, auditWorkerParameters()).doWork() }
 

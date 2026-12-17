@@ -15,6 +15,11 @@ interface SleepSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM sleep_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<SleepSampleEntry>
 
+    @Query("""SELECT s.* FROM sleep_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='SLEEP')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<SleepSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<SleepSampleEntry>) = insertAllUnchecked(
         boundedRows(

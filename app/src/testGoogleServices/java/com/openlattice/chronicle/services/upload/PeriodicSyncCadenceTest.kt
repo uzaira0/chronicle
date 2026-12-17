@@ -13,6 +13,7 @@ import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.api.RestrictedChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.audit.citedRevision
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -155,7 +156,7 @@ class PeriodicSyncCadenceTest {
             attemptedSensors += ids
             if (sensorFailure != null) throw sensorFailure
             accepted += ids
-            UploadReceipt(ids.toSet(), emptySet(), 0)
+            UploadReceipt(ids.toSet(), emptySet(), citedRevision(args))
         } as RestrictedChronicleStudyApi
         RestrictedApiShadow.transport = { sensorApi }
         EnrollmentTestStores.api = studyApi { method, args ->
@@ -166,7 +167,8 @@ class PeriodicSyncCadenceTest {
                     attemptedUsage += uploadIds(args!![3], "clientEventId")
                     throw ChronicleCallException("POST", "request", "", usageStatus)
                 }
-                "uploadAndroidBatteryData", "uploadAndroidUploadDiagnostics" ->
+                "uploadAndroidBatteryData" -> UploadReceipt(uploadIds(args!![3], "id").toSet(), emptySet(), citedRevision(args))
+                "uploadAndroidUploadDiagnostics" ->
                     UploadReceipt(uploadIds(args!![3], "id").toSet(), emptySet(), 0)
                 else -> error("Unexpected API call $method")
             }

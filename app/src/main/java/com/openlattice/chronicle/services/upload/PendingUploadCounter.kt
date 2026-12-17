@@ -4,6 +4,7 @@ import android.content.Context
 import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import java.time.LocalDate
@@ -83,6 +84,22 @@ object PendingUploadCounter {
             val server = exactActiveEnrollmentServer(context, db)
             uploadedToday(db, server, date)
         }
+
+    /** The same enrollment can resume, so its deletion total stays visible after a restart. */
+    internal fun deletedAtStop(context: Context, db: ChronicleDb): Long {
+        // A disabled upload destination still owns its local history.
+        fun destination() = EnrollmentSettings(context.applicationContext)
+            .configuredEnrollment(strictStorage = true)?.backupDestination
+        val owner = destination() ?: return 0L
+        val count = db.openHelper.readableDatabase.query(
+            "SELECT COALESCE(SUM(CAST(value AS INTEGER)), 0) FROM lifecycle_state WHERE key GLOB ?",
+            arrayOf("deleted:$owner:*:*:STOP"),
+        ).use { rows ->
+            check(rows.moveToFirst())
+            rows.getLong(0)
+        }
+        return if (destination() == owner) count else 0L
+    }
 
     internal fun heldCaptures(context: Context): Map<String, Int> {
         val db = ChronicleDb.getInstance(context.applicationContext)

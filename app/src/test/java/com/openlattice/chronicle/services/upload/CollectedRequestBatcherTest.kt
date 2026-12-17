@@ -34,7 +34,7 @@ class CollectedRequestBatcherTest {
     private val study = UUID.fromString("11111111-1111-1111-1111-111111111111")
     private val time = OffsetDateTime.parse("2026-10-01T00:00:00Z")
 
-    private fun usage(text: String) = ChronicleUsageEvent(study, "test", "example",
+    private fun usage(text: String) = ChronicleUsageEvent("example",
         "Activity Resumed", timestamp = time, timezone = "UTC", user = "test", applicationLabel = text,
         clientEventId = UUID(0, 1))
 
@@ -90,7 +90,7 @@ class CollectedRequestBatcherTest {
             assertTrue(chain.request().headers.byteCount() <= CollectedUploadBody.PROTOCOL_HEADROOM_BYTES)
             posted = uploadedBodyBytes(chain.request().body)
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"acceptedIds":[],"discardedIds":[],"settingsVersion":0}""".toResponseBody()).build()
+                .body("""{"acceptedIds":[],"discardedIds":[],"settingsVersion":1}""".toResponseBody()).build()
         }.build()
         val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
             .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi).withNullSerialization())

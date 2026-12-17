@@ -19,11 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Collected uploads go deflated, as the server's mobile filter accepts (`Content-Encoding: deflate`, inflated with
- * java.util.zip.InflaterInputStream, chronicle-server MobileApiSignatureFilter at f31869ab). The JSON the server reads is
- * the body's exact bytes.
- */
 class DeflateCollectedUploadsTest {
     private val server = MockWebServer().apply { start() }
     private val client = OkHttpClient.Builder().addInterceptor(DeflateCollectedUploads).build()
@@ -53,10 +48,46 @@ class DeflateCollectedUploadsTest {
         assertTrue("compressed ${wire.size} of ${inflated.size}", wire.size * 4 < inflated.size)
     }
 
+    @Test fun largeCollectedJsonRoundTrips() {
+        val body = checkNotNull(CollectedUploadBody.encodeSnapshot("a".repeat(49998), String::class.java))
+        post(body)
+        val received = server.takeRequest()
+        assertEquals("deflate", received.getHeader("Content-Encoding"))
+        val inflated = InflaterInputStream(received.body.inputStream()).use { it.readBytes() }
+        assertArrayEquals(body.json().toByteArray(), inflated)
+    }
+
+    @Test fun smallCollectedJsonStaysIdentity() {
+        val body = checkNotNull(CollectedUploadBody.encodeSnapshot("a".repeat(198), String::class.java))
+        post(body)
+        val received = server.takeRequest()
+        assertNull(received.getHeader("Content-Encoding"))
+        assertEquals(body.json(), received.body.readUtf8())
+    }
+
     @Test fun otherRequestBodiesAreSentAsTheyAre() {
         post("""{"enrollmentCode":"x"}""".toRequestBody("application/json".toMediaType()))
         val received = server.takeRequest()
         assertNull(received.getHeader("Content-Encoding"))
         assertEquals("""{"enrollmentCode":"x"}""", received.body.readUtf8())
+    }
+}
+
+class UploadCompressionBoundaryTest {
+    @Test fun compressionNeedsBothMinimumLengthAndStrictSavings() {
+        fun compress(bytes: ByteArray) = DeflateCollectedUploads.deflate(CollectedUploadBody.protobuf<Unit>(bytes))
+        assertNull(compress(ByteArray(1023)))
+        assertTrue(compress(ByteArray(1024)) != null)
+        val noise = ByteArray(2048).also { java.util.Random(296).nextBytes(it) }
+        assertNull(compress(noise))
+        // Find both exact savings with this runtime's zlib.
+        for (saving in listOf(64, 65)) {
+            val bytes = (900..1024).map { count -> noise.copyOf(count).copyOf(1024) }.first { input ->
+                val out = java.io.ByteArrayOutputStream()
+                java.util.zip.DeflaterOutputStream(out).use { it.write(input) }
+                input.size - out.size() == saving
+            }
+            assertEquals(saving > 64, compress(bytes) != null)
+        }
     }
 }

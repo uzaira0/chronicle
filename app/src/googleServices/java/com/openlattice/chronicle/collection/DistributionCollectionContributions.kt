@@ -124,7 +124,8 @@ internal object DistributionCollectionContributions {
                 servers,
                 source = DedicatedUploadSource(
                     elementType = AndroidAppNetworkUsageEvent::class.java,
-                    getOldest = { delegate.db.appNetworkUsageSampleDao().getOldest(it) },
+                    getOldest = { delegate.db.appNetworkUsageSampleDao().getOldestForUpload(it) },
+                    getByIds = { delegate.db.appNetworkUsageSampleDao().getByIds(it) },
                     idOf = { it.id },
                     toDto = { it.toAndroidAppNetworkUsageEvent() },
                     table = UploadQueueTable.APP_NETWORK_USAGE,

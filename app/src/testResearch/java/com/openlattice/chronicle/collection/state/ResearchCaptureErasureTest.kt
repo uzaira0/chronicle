@@ -138,6 +138,42 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
         assertEquals(3_000L, checkpoint.readPreviousPollTimestamp())
     }
 
+    @Test fun localRecoveryDuringAnAdmittedUsageWriteRollsBackTheCursor() {
+        val scope = checkNotNull(ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS))
+        val checkpoint = DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis)
+        val captured = ResearchPersistenceGate.usageSink(context)
+        val event = event(System.currentTimeMillis() - 1_000)
+        val observed = row(event)
+        val start = event.timestamp.toInstant().toEpochMilli()
+        val end = start + 1
+        checkpoint.commitPollTimestamp(start)
+
+        val attempt = runCatching {
+            UsageModulePersistence.persist(
+                prepareEntries = {
+                    // This nonblocking failure boundary can run while a writer holds the admission lease.
+                    ResearchPersistenceGate.closeForPersistenceFailure()
+                    listOf(observed)
+                },
+                currentPollTimestamp = end,
+                sink = captured,
+                commitCheckpoint = checkpoint::commitPollTimestamp,
+                transaction = { db.runInTransaction(it) },
+            )
+        }
+        assertEquals(0, db.queueEntryData().getSize())
+        assertEquals("The reader must be able to query this event again", start, checkpoint.readPreviousPollTimestamp())
+        assertTrue(ResearchPersistenceGate.isStorageFailure(checkNotNull(attempt.exceptionOrNull())))
+
+        ResearchPersistenceGate.resetAfterLocalStoreRecovery()
+        onPersistenceWorker { ResearchPersistenceGate.initialize(context) }
+        assertTrue(UsageModulePersistence.persist(listOf(observed), end, captured, checkpoint::commitPollTimestamp,
+            { db.runInTransaction(it) }))
+        assertEquals(end, checkpoint.readPreviousPollTimestamp())
+        val stored = db.queueEntryData().getNextEntries(10).flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
+        assertEquals(listOf(event.clientEventId), stored.filterIsInstance<ExtractedUsageEvent>().map { it.clientEventId })
+    }
+
     @Test fun finalUsageInsertionRedactsOptionalFieldsCapturedBeforeTheirErasure() {
         val captured = ResearchPersistenceGate.usageSink(context)
         val observed = row()

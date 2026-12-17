@@ -19,6 +19,7 @@ import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.services.sync.ChronicleSyncWorker
 import com.openlattice.chronicle.services.upload.decodedUploadBody
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
 import com.openlattice.chronicle.collection.sensors.SensorGateway
@@ -325,8 +326,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
             java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Pacific/Auckland"))
             val history = requireNotNull(SystemUsageEventPoller(context)
                 .poll(at - 1, at + 1, java.util.TreeMap())).filterIsInstance<ExtractedUsageEvent>().single()
-            val rows = mapUsageSamplesForUpload(listOf(history, live),
-                java.util.UUID(0, 1), "synthetic").filterIsInstance<ChronicleUsageEvent>()
+            val rows = mapUsageSamplesForUpload(listOf(history, live)).filterIsInstance<ChronicleUsageEvent>()
             assertEquals(listOf(at, at), rows.map { it.timestamp.toInstant().toEpochMilli() })
             assertEquals(listOf("Pacific/Auckland", "America/Santiago"), rows.map { it.timezone })
         } finally { java.util.TimeZone.setDefault(oldZone) }
@@ -409,12 +409,19 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
             when (method) {
                 "getDeviceParticipationStatus" -> polled(ParticipationStatus.PAUSED, listOf(CaptureWindow(utc(serverPause))),
                     serverTime = System.currentTimeMillis() - skew)
-                "uploadAndroidUsageEventData" -> decodedUploadBody<ChronicleData>(args!![3]).map { it as ChronicleUsageEvent }
-                    .also { events -> events.forEach { sent += it.activityClass!! } }
-                    .let { events -> UploadReceipt(events.mapTo(linkedSetOf()) { it.clientEventId!! }, emptySet(), events.size) }
+                "uploadAndroidUsageEventData" -> {
+                    val call = checkNotNull(args)
+                    val headers = call[2] as Map<*, *>
+                    val revision = headers[CollectionUploadEvidence.SETTINGS_VERSION_HEADER] as String
+                    val events = decodedUploadBody<ChronicleData>(call[3]).map { it as ChronicleUsageEvent }
+                    events.forEach { sent += it.activityClass!! }
+                    UploadReceipt(events.mapTo(linkedSetOf()) { it.clientEventId!! }, emptySet(), settingsVersion = revision.toInt())
+                }
                 else -> error(method)
             }
         }).use { onPersistenceWorker { ChronicleSyncWorker(context, auditWorkerParameters()).doWork() } }
-        assertEquals(setOf("before"), sent + queuedUsage())
+        val queued = queuedUsage()
+        assertEquals(setOf("before"), sent + queued)
+        assertTrue("An acknowledged event must leave the queue", sent.intersect(queued).isEmpty())
     }
 }

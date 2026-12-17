@@ -15,6 +15,11 @@ interface ActivityRecognitionSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM activity_recognition_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<ActivityRecognitionSampleEntry>
 
+    @Query("""SELECT s.* FROM activity_recognition_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='ACTIVITY_RECOGNITION')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<ActivityRecognitionSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<ActivityRecognitionSampleEntry>) = insertAllUnchecked(
         boundedRows(

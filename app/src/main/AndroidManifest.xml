@@ -129,6 +129,13 @@
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".receivers.lifecycle.CaptureZoneReceiver"
+            android:directBootAware="true" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
         <!-- Direct-boot bridge: starts sensor collection between reboot and first unlock,
              when BOOT_COMPLETED (and credential-encrypted storage) is still held back.
              Decision state lives in the device-protected DirectBootSensorSnapshot. -->

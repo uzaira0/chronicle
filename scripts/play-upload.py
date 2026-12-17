@@ -395,7 +395,7 @@ def record_uploaded_version(path: Path, version: int) -> None:
 def check_usage_upload_contract(metadata: dict[str, str]) -> None:
     test = ROOT.parent / "tests/security/android-usage-wire-contract.py"
     if not test.is_file():
-        raise ValueError("Play upload requires the platform checkout for the published-server usage contract test")
+        raise ValueError("Play upload requires the platform checkout for the usage contract test")
     pins = {}
     for key in SOURCE_METADATA.values():
         value = metadata.get(key)
@@ -404,7 +404,7 @@ def check_usage_upload_contract(metadata: dict[str, str]) -> None:
             raise ValueError(f"Signed Play base manifest lacks a full Git SHA for {key}")
         pins[key] = match[1]
     subprocess.run([
-        sys.executable, "-B", str(test), "--client-revision", pins["platform_commit"],
+        sys.executable, "-B", str(test), "--client-revision", pins["platform_commit"], "--server-revision", pins["platform_commit"],
         "--android-revision", pins["android_commit"], "--android-tree", pins["android_tree"],
         "--api-revision", pins["api_commit"], "--models-revision", pins["models_commit"],
     ], check=True)

@@ -24,6 +24,10 @@ import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.services.withdrawal.isPermanentWithdrawalRefusal
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.LifecycleStateEntity
+import com.openlattice.chronicle.data.PurgeCutoff
+import com.openlattice.chronicle.services.upload.applySensorCutoff
+import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.storage.SingleEnrollmentReservation
 import com.openlattice.chronicle.storage.UploadServerDao
 import com.openlattice.chronicle.storage.UploadServerEntity
@@ -218,7 +222,7 @@ private fun replayEnrollmentRequest(
     return response.fold(
         onSuccess = { issued ->
             if (issued.apiKey == request.proposedApiKey) {
-                promotePendingEnrollment(context, dao, row, recovery, request, issued.hardStopGeneration)
+                promotePendingEnrollment(context, dao, row, recovery, request, issued.hardStopGeneration, issued.purgeCutoff)
             } else {
                 cleanupPendingEnrollment(context, dao, request)
             }
@@ -239,6 +243,11 @@ private fun replayEnrollmentRequest(
     )
 }
 
+// This issued-response record belongs only to the reservation that won the credential CAS.
+// Preserve it through erasure of the preceding enrollment, then consume it before activation.
+private fun UploadServerEntity.pendingCutoffKey(): String =
+    "issued-cutoff:${checkNotNull(reservationNonce)}:${ResearchErasureFence.enrollmentKey(this)}:$url"
+
 private fun promotePendingEnrollment(
     context: Context,
     dao: UploadServerDao,
@@ -246,23 +255,36 @@ private fun promotePendingEnrollment(
     recovery: RecoveryState,
     request: PendingEnrollmentReplayRequest,
     hardStopGeneration: Long?,
+    purgeCutoff: PurgeCutoff?,
 ): EnrollmentRecoveryResult {
     val persisted = enrollmentAttempt {
         ResearchPersistenceGate.enrollmentMutation(context) {
             ResearchErasureFence(context).recordEnrollmentHardStop(request.ownerNonce, hardStopGeneration)
-            dao.persistIssuedEnrollment(
-                reservation = SingleEnrollmentReservation(request.serverId, provisional = true, ownerNonce = request.ownerNonce),
-                enrollmentAttemptId = request.attemptId,
-                server = row.copy(
-                    sourceRandomDeviceId = request.sourceRandomDeviceId,
-                    apiKey = request.proposedApiKey,
-                    manifestDigest = request.manifestDigest,
-                    pendingAcceptedModuleIds = encodePendingEnrollmentModules(recovery.accepted),
-                    pendingDeclinedModuleIds = encodePendingEnrollmentModules(recovery.declined),
-                    pendingUnavailableModuleIds = encodePendingEnrollmentModules(recovery.unavailable),
-                ),
-                issuedAtEpochMillis = System.currentTimeMillis(),
-            )
+            val db = ChronicleDb.getInstance(context)
+            db.runInTransaction<Int> {
+                val saved = dao.persistIssuedEnrollment(
+                    reservation = SingleEnrollmentReservation(request.serverId, provisional = true, ownerNonce = request.ownerNonce),
+                    enrollmentAttemptId = request.attemptId,
+                    server = row.copy(
+                        sourceRandomDeviceId = request.sourceRandomDeviceId,
+                        apiKey = request.proposedApiKey,
+                        manifestDigest = request.manifestDigest,
+                        pendingAcceptedModuleIds = encodePendingEnrollmentModules(recovery.accepted),
+                        pendingDeclinedModuleIds = encodePendingEnrollmentModules(recovery.declined),
+                        pendingUnavailableModuleIds = encodePendingEnrollmentModules(recovery.unavailable),
+                    ),
+                    issuedAtEpochMillis = System.currentTimeMillis(),
+                )
+                if (saved == 1 && purgeCutoff != null) {
+                    val issued = checkNotNull(dao.getById(request.serverId))
+                    check(issued.url == request.serverUrl && issued.apiKey == request.proposedApiKey &&
+                        issued.studyId == request.studyId && issued.participantId == request.participantId &&
+                        issued.sourceRandomDeviceId == request.sourceRandomDeviceId)
+                    db.lifecycleStateDao().upsert(LifecycleStateEntity(issued.pendingCutoffKey(),
+                        ChronicleJson.moshi.adapter(PurgeCutoff::class.java).toJson(purgeCutoff), System.currentTimeMillis()))
+                }
+                saved
+            }
         }
     }.getOrElse { error ->
         // Exact request state remains intact, including after remote success + local I/O failure.
@@ -310,9 +332,20 @@ private fun recoverIssuedEnrollment(
     val ownerNonce = requireNotNull(row.reservationNonce)
     ResearchPersistenceGate.stop {
         CollectionLoopCoordinator(context).replayPendingErasures()
-        if (ResearchErasureFence(context).installEnrollment(row)) {
-            eraseResearchSourceState(context)
+        val db = ChronicleDb.getInstance(context)
+        val pending = db.lifecycleStateDao().get(row.pendingCutoffKey())
+        // An interrupted install can have rotated the preference fence before Room was cleared.
+        if (ResearchErasureFence(context).installEnrollment(row) || pending != null) {
+            eraseResearchSourceState(context, pending?.key)
             CollectionAckRetryQueue.of(context).clearForWithdrawal()
+        }
+        if (pending != null) db.runInTransaction {
+            val current = checkNotNull(dao.getById(row.id))
+            check(current.pendingCutoffKey() == pending.key && current.apiKey == row.apiKey &&
+                db.lifecycleStateDao().get(pending.key) == pending)
+            val cutoff = checkNotNull(ChronicleJson.moshi.adapter(PurgeCutoff::class.java).fromJson(pending.value))
+            db.applySensorCutoff(current, cutoff, ServerClock.of(context))
+            db.lifecycleStateDao().delete(pending.key)
         }
         // Resolve the legacy preference while the previous enrollment identity is still
         // available. Ambiguous ownership is quarantined by the importer.

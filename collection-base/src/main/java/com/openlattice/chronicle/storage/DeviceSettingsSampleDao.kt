@@ -15,6 +15,11 @@ interface DeviceSettingsSampleDao : BoundedQueueWriter {
     @Query("SELECT * FROM device_settings_samples ORDER BY timestamp ASC LIMIT :limit")
     fun getOldest(limit: Int): List<DeviceSettingsSampleEntry>
 
+    @Query("""SELECT s.* FROM device_settings_samples s
+        WHERE EXISTS($SENDABLE_SAMPLE AND e.payloadType='DEVICE_SETTINGS')
+        ORDER BY timestamp ASC LIMIT :limit""")
+    fun getOldestForUpload(limit: Int): List<DeviceSettingsSampleEntry>
+
     @Transaction
     fun insertAll(samples: List<DeviceSettingsSampleEntry>) = insertAllUnchecked(
         boundedRows(

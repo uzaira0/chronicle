@@ -38,6 +38,13 @@ import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class UploadDiagnosticsSummaryTest {
+    @Test
+    fun unresolvedCutoffIsVisibleEvenWhenNoOtherCaptureIsHeld() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(context.getString(R.string.uploads_held_captures, 0, 0, 0, 1),
+            renderHeldCaptures(context, mapOf("CUTOFF_UNRESOLVED" to 1)))
+    }
+
     @get:Rule val workManagerRule = WorkManagerRule()
 
     @Test
@@ -193,6 +200,7 @@ class UploadDiagnosticsSummaryTest {
             LocalOperationalIssue.DIRECT_BOOT_CORRUPT_RECORD to R.string.uploads_issue_direct_boot_corrupt_record,
             LocalOperationalIssue.COLLECTION_PAUSED_STORAGE to R.string.uploads_issue_collection_paused_storage,
             LocalOperationalIssue.COLLECTION_ACCESS_MISSING to R.string.uploads_issue_collection_access_missing,
+            LocalOperationalIssue.USAGE_HISTORY_EXPIRED to R.string.uploads_issue_usage_history_expired,
             UploadFailureIssue.HTTP_SERVER_ERROR to R.string.uploads_issue_http_server_error,
             UploadFailureIssue.HTTP_CLIENT_ERROR to R.string.uploads_issue_http_client_error,
             UploadFailureIssue.TIMEOUT to R.string.uploads_issue_timeout,
@@ -240,7 +248,8 @@ class UploadDiagnosticsSummaryTest {
             val line = context.getString(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
             assertEquals(context.getString(R.string.uploads_issues_header, line), rendered)
             if (familyResource != R.string.uploads_issue_family_unknown && issueResource != R.string.uploads_issue_unknown) {
-                assertFalse(rendered.contains("unknown"))
+                assertFalse(rendered.contains(context.getString(R.string.uploads_issue_family_unknown)))
+                assertFalse(rendered.contains(context.getString(R.string.uploads_issue_unknown)))
             }
         }
     }

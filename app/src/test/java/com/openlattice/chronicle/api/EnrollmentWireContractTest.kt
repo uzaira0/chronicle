@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.api
 
 import android.app.Application
+import android.os.Build
 import com.openlattice.chronicle.EnrollmentRecoveryResult
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidSourceSetting
@@ -11,6 +12,7 @@ import com.openlattice.chronicle.enrollmentRefusal
 import com.openlattice.chronicle.generateProposedEnrollmentApiKey
 import com.openlattice.chronicle.preferences.getDevice
 import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.services.upload.BackupResponse
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.utils.Utils
 import java.io.File
@@ -23,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -77,7 +80,7 @@ class EnrollmentWireContractTest {
             .put("body", request.body.readUtf8()).toString(2))
     }
 
-    private fun enroll() = api.enroll(study, participant, device, getDevice(device), code, digest, attempt, proposed)
+    private fun enroll() = api.enroll(study, participant, device, getDevice(), code, digest, attempt, proposed)
 
     private fun encodedPath(suffix: String) =
         "/chronicle/v4/study/$study/participant/Se%C3%B1ora%20P%2F7%20%C3%B1$suffix"
@@ -130,7 +133,10 @@ class EnrollmentWireContractTest {
         assertEquals(proposed, request.getHeader("X-Chronicle-Proposed-Api-Key"))
         val body = JSONObject(request.body.clone().readUtf8())
         assertEquals("com.openlattice.chronicle.sources.AndroidDevice", body.getString("@class"))
-        assertEquals(device, body.getString("randomDeviceId"))
+        assertEquals(Build.DEVICE, body.getString("device"))
+        assertEquals(Build.VERSION.CODENAME, body.getString("codename"))
+        assertFalse(body.toString().contains(device))
+        assertFalse(listOf("studyId", "participantId", "randomDeviceId").any(body::has))
         assertTrue(listOf("device", "model", "codename", "brand", "osVersion", "sdkVersion", "product").all(body::has))
         assertEquals("the issued key is the proposed one", proposed, response.apiKey)
 
@@ -156,11 +162,16 @@ class EnrollmentWireContractTest {
             acknowledgedAt = OffsetDateTime.parse("2026-10-30T12:00:00-03:00"), settingsVersion = settingsVersion,
         ).toAcknowledgmentOrNull())
         respond(200, "{}")
-        api.reportCollectionAck(UUID.fromString(enrolled.studyId), enrolled.participantId, enrolled.sourceRandomDeviceId,
-            enrolled.apiKey, acknowledgment)
+        fun report(decision: com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment) =
+            BackupResponse.readDecision(decision) {
+                api.reportCollectionAck(UUID.fromString(enrolled.studyId), enrolled.participantId,
+                    enrolled.sourceRandomDeviceId, enrolled.apiKey, decision)
+            }.first
+        assertNull(report(acknowledgment))
 
         val ack = server.takeRequest()
         assertEquals("POST", ack.method)
+        assertNull(ack.getHeader("X-Chronicle-Decision-Receipt"))
         assertEquals(encodedPath("/android/collection-ack"), ack.path)
         assertEquals(device, ack.getHeader("X-Chronicle-Random-Device-Id"))
         assertEquals(proposed, ack.getHeader("X-Api-Key"))
@@ -180,6 +191,25 @@ class EnrollmentWireContractTest {
         assertTrue(sent.getString("appVersion").isNotBlank())
         export("enroll-request", request)
         export("collection-ack-request", ack)
+
+        val sequenced = acknowledgment.copy(decisionSeq = Long.MAX_VALUE)
+        val token = "v1." + "A_-Z".repeat(10)
+        val reply = """{"msg":"OK","settingsVersion":$settingsVersion,"decisionSeq":${Long.MAX_VALUE},"receipt":"$token"}"""
+        respond(200, reply)
+        assertEquals(token, report(sequenced))
+        assertEquals("v1", server.takeRequest().getHeader("X-Chronicle-Decision-Receipt"))
+        respond(200, """{"msg":"Recorded"}""")
+        assertNull(report(sequenced))
+        for (bad in listOf(reply.replace(Long.MAX_VALUE.toString(), "1"),
+            reply.replace("\"settingsVersion\":$settingsVersion", "\"settingsVersion\":0"),
+            reply.replace(Long.MAX_VALUE.toString(), "\"1\""), reply.replace(token, token + "="),
+            reply.replace(token, token + "AB"), reply.replace(token, token + "AAB"),
+            reply.replace("\"msg\":\"OK\",", ""), reply.replace("OK", ""),
+            reply.replace(token, "v1.AA"), reply.replace(token, "v2." + "A".repeat(40)),
+            """{"receipt":"$token"}""")) {
+            respond(200, bad)
+            assertTrue(runCatching { report(sequenced) }.isFailure)
+        }
     }
 
     @Test fun aResponseWithoutTheProposedKeyIsVisibleToTheCaller() {

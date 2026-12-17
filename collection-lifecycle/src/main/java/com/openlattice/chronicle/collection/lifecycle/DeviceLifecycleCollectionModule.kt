@@ -1,6 +1,7 @@
 package com.openlattice.chronicle.collection.lifecycle
 
 import android.util.Log
+import com.openlattice.chronicle.android.ANDROID_USAGE_IDENTITY_VERSION
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
@@ -136,7 +137,14 @@ public class DeviceLifecycleCollectionModule(
         val entry = QueueEntry(
             writeTimestamp = nextWriteTimestamp(now),
             id = ThreadLocalRandom.current().nextLong(),
-            data = serializeQueueEntry(ChronicleData(filtered.map { it.copy(clientEventId = UUID.randomUUID()) })),
+            data = serializeQueueEntry(ChronicleData(filtered.map {
+                // Broadcasts and state samples are new observations, never UsageStats rereads.
+                it.copy(
+                    clientEventId = UUID.randomUUID(),
+                    usageIdentityVersion = ANDROID_USAGE_IDENTITY_VERSION,
+                    uncertainReread = false,
+                )
+            })),
         )
 
         return when (val result = sink.write(listOf(entry))) {

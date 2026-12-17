@@ -19,6 +19,7 @@ class UsageEventCollectionTimestampTest {
             eventType = 1,
             timestamp = eventTime,
             timezone = "America/Chicago",
+            timezoneProvenance = "observed_change_log",
             user = "participant",
             applicationLabel = "Example",
             activityClass = "com.example.MainActivity",
@@ -27,22 +28,19 @@ class UsageEventCollectionTimestampTest {
             uncertainReread = true,
         )
 
-        val uploaded = mapUsageSamplesForUpload(
-            data = listOf(extracted),
-            studyId = UUID.randomUUID(),
-            participantId = "P001",
-        ).single() as ChronicleUsageEvent
+        val uploaded = mapUsageSamplesForUpload(listOf(extracted)).single() as ChronicleUsageEvent
 
         assertEquals(eventTime, uploaded.timestamp)
         // One clock: no phone queue-write time travels beside the event time.
-        assertEquals(setOf("studyId", "participantId", "appPackageName", "interactionType", "eventType", "timestamp",
+        assertEquals(setOf("appPackageName", "interactionType", "eventType", "timestamp",
             "timezone", "user", "applicationLabel", "activityClass", "clientEventId", "usageIdentityVersion",
-            "uncertainReread"),
+            "uncertainReread", "timezoneProvenance"),
             ChronicleUsageEvent::class.java.declaredFields.map { it.name }.filterNot { it.startsWith("$") }.toSet())
         assertEquals(extracted.eventType, uploaded.eventType)
         assertEquals(extracted.activityClass, uploaded.activityClass)
         assertEquals(extracted.clientEventId, uploaded.clientEventId)
         assertEquals(extracted.usageIdentityVersion, uploaded.usageIdentityVersion)
         assertEquals(extracted.uncertainReread, uploaded.uncertainReread)
+        assertEquals(extracted.timezoneProvenance, uploaded.timezoneProvenance)
     }
 }

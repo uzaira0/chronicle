@@ -39,7 +39,7 @@ class ChronicleJsonWireFormatTest {
     }
 
 
-    private val ackAdapter = ChronicleJson.moshi.adapter(AndroidCollectionAcknowledgment::class.java)
+    private val ackAdapter = ChronicleJson.wire.adapter(AndroidCollectionAcknowledgment::class.java)
     private val moduleIdAdapter = ChronicleJson.moshi.adapter(AndroidCollectionSource::class.java)
     private val batteryStateAdapter = ChronicleJson.moshi.adapter(BatteryChargingState::class.java)
 
@@ -59,11 +59,21 @@ class ChronicleJsonWireFormatTest {
 
         assertEquals(
             """{"flavour":"research","acknowledgedSources":["android_usage_events","android_sensor_accelerometer"],""" +
-                """"acknowledgedAt":"2026-07-15T00:00Z","declinedSources":["android_battery"],""" +
+                """"acknowledgedAt":"2026-07-15T00:00:00Z","declinedSources":["android_battery"],""" +
                 """"unavailableSources":["android_sensor_gyroscope"],"trigger":"ENROLLMENT","settingsVersion":4,""" +
                 """"decisionSeq":2}""",
             json,
         )
+    }
+
+    @Test
+    fun wireSecondsPreserveStoredDatesAndNanoseconds() {
+        val wire = ChronicleJson.wire.adapter(OffsetDateTime::class.java)
+        val midnight = OffsetDateTime.parse("2026-07-15T00:00:00Z")
+        assertEquals("\"2026-07-15T00:00:00Z\"", wire.toJson(midnight))
+        assertEquals("\"2026-07-15T00:00Z\"", ChronicleJson.moshi.adapter(OffsetDateTime::class.java).toJson(midnight))
+        val precise = OffsetDateTime.parse("2026-07-15T00:00:00.123456789+05:45")
+        assertEquals(precise, wire.fromJson(wire.toJson(precise)))
     }
 
     @Test

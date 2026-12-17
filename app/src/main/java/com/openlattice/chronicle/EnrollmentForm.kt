@@ -82,6 +82,12 @@ internal class EnrollmentForm(
         serverUrlText.setText(link.serverUrl)
     }
 
+    fun showTerminalDeletedCount(count: Long?) {
+        val summary = activity.findViewById<TextView>(R.id.terminalDeletedCount)
+        summary.text = count?.let { activity.getString(R.string.terminal_deleted_count, it) }.orEmpty()
+        summary.visibility = if (count == null) View.GONE else View.VISIBLE
+    }
+
     fun render(state: EnrollmentScreen) {
         val result = state is EnrollmentScreen.Result
         val blocked = state is EnrollmentScreen.Blocked

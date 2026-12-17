@@ -10,6 +10,7 @@ internal fun directBootBufferDir(context: Context): File =
 
 /** Erases every pre-unlock sample file; withdrawal, recovery and module erasure call this. */
 fun clearDirectBootSensorBuffer(context: Context): Boolean = synchronized(DIRECT_BOOT_BUFFER_LOCK) {
+    DirectBootStop.revokeWriters()
     val dir = directBootBufferDir(context)
     !dir.exists() || dir.deleteRecursively()
 }

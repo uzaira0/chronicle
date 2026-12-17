@@ -13,6 +13,8 @@ import java.util.WeakHashMap
 @Database(
     entities = [
         UploadServerEntity::class,
+        UploadQueueEvidence::class,
+        LifecycleStateEntity::class,
         LocalDataQuarantineEntity::class,
         InteractionSampleEntry::class,
         AudioActivitySampleEntry::class,
