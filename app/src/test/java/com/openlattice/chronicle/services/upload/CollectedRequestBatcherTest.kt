@@ -35,7 +35,7 @@ class CollectedRequestBatcherTest {
     private val time = OffsetDateTime.parse("2026-10-01T00:00:00Z")
 
     private fun usage(text: String) = ChronicleUsageEvent("example",
-        "Activity Resumed", timestamp = time, timezone = "UTC", user = "test", applicationLabel = text,
+        "Activity Resumed", timestamp = time, timezone = "UTC", applicationLabel = text,
         clientEventId = UUID(0, 1))
 
     @Test fun callerElementTypePreservesPolymorphicRows() {

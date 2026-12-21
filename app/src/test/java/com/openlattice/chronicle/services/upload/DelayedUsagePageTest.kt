@@ -54,8 +54,8 @@ class DelayedUsagePageTest : UsageUploadFixture() {
         db.runInTransaction {
             holds.observe(mark, true)
             for (i in 0L..10L) {
-                holds.save("USAGE:${java.util.UUID(0, i)}", "USAGE:${1000L + i}:$i", 0,
-                    listOf(AndroidCollectionSource.USAGE_EVENTS), "2026-09-24T10:00:00Z", validEntry(i).data, 1, 1, mark)
+                holds.save(BackupRow("USAGE:${java.util.UUID(0, i)}", "USAGE:${1000L + i}:$i", 0,
+                    listOf(AndroidCollectionSource.USAGE_EVENTS)), "2026-09-24T10:00:00Z", validEntry(i).data, 1, 1, mark)
             }
             val next = mark.copy(lineage = "17:3")
             holds.observe(next.copy(accepted = null), false)

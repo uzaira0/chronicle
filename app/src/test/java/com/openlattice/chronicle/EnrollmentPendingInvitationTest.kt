@@ -7,11 +7,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import androidx.core.view.children
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.core.app.ApplicationProvider
+import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
@@ -120,6 +123,7 @@ class EnrollmentPendingInvitationTest {
         val disclosure = shadowOf(activity).nextStartedActivityForResult.intent
         shadowOf(activity).receiveResult(disclosure, Activity.RESULT_OK, null)
         shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(EnrollmentTestStores.answerSharedDeviceQuestion())
         assertTrue(wizard(activity).submissionState.value is EnrollmentScreen.Submitting)
         screen.newIntent(link(second, secondCode))
         shadowOf(Looper.getMainLooper()).idle()
@@ -165,7 +169,7 @@ class EnrollmentPendingInvitationTest {
         val notice = status(activity)
         assertTrue(notice.contains("Interaction Events"))
         assertTrue(notice.contains("not available on this device"))
-        assertTrue(notice.contains("cannot enroll at this time"))
+        assertTrue(notice.contains("cannot enroll with this device at this time"))
         assertTrue(notice.contains(preview.manifest.participantPolicy.researchContact))
         assertEquals(null, shadowOf(activity).peekNextStartedActivityForResult())
         assertTrue(db.uploadServerDao().getAll().isEmpty())
@@ -191,11 +195,25 @@ class EnrollmentPendingInvitationTest {
         assertPrefilled(activity, second, secondCode, message = R.string.enrollment_server_incompatible)
     }
 
+    @Test fun replacingAnInvitationWithACodelessLinkRestoresTheInstruction() {
+        val screen = launch(link(first, firstCode))
+        settle()
+        assertPrefilled(screen.get(), first, firstCode)
+        screen.newIntent(link(second, ""))
+        settle()
+        assertEquals(second, field(screen.get(), R.id.participantIdText))
+        assertEquals(View.VISIBLE, screen.get().findViewById<View>(R.id.enrollmentInstruction).visibility)
+        assertEquals(View.GONE, screen.get().findViewById<View>(R.id.statusMessage).visibility)
+    }
+
     @Test fun withoutAnInvitationTheStartScreenAsksForTheLink() {
         val activity = launch(Intent(Intent.ACTION_MAIN)).get()
         settle()
-        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.statusMessage).visibility)
-        assertEquals(activity.getString(R.string.enrollment_link_required), status(activity))
+        val instruction = activity.findViewById<ViewGroup>(R.id.enrollmentInstruction)
+        assertEquals(View.VISIBLE, instruction.visibility)
+        assertEquals(activity.getString(R.string.enrollment_link_required),
+            instruction.children.filterIsInstance<TextView>().single().text.toString())
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.statusMessage).visibility)
     }
 
     @Test fun aRunningCancellationIsRetainedAndAReplacementLinkIsRefused() {
@@ -220,8 +238,18 @@ class EnrollmentPendingInvitationTest {
         assertPrefilled(activity, first, firstCode)
     }
 
-    private fun reservePendingAttempt(code: String) = onPersistenceWorker {
-        val preview = EnrollmentTestStores.enrollmentPreview()
+    @Test fun reservationKeepsTheEntireUnicodeStudyTitle() {
+        // The former 30-unit cut split the microscope's surrogate pair. Use the server's full title limit.
+        val title = ("A".repeat(29) + "🔬 Estudio de sueño").padEnd(2000, 'ñ')
+        val base = EnrollmentTestStores.enrollmentPreview()
+        reservePendingAttempt(firstCode, base.copy(manifest = base.manifest.copy(studyTitle = title)))
+        assertEquals(title, db.uploadServerDao().getAll().single().name)
+    }
+
+    private fun reservePendingAttempt(
+        code: String,
+        preview: EnrollmentPreviewResponse = EnrollmentTestStores.enrollmentPreview(),
+    ) = onPersistenceWorker {
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(preview,
             validateEnrollmentModulePartition(settings, settings.effectiveEnabledSources(), emptySet(), emptySet()),
@@ -232,6 +260,7 @@ class EnrollmentPendingInvitationTest {
         assertEquals(participant, field(activity, R.id.participantIdText))
         assertEquals(EnrollmentTestStores.enrollmentPreview().manifest.studyId.toString(), field(activity, R.id.studyIdText))
         assertEquals(code, (wizard(activity).step as WizardStep.Invited).accessCode)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.enrollmentInstruction).visibility)
         assertNotEquals(refusal(), status(activity))
         if (message != null) assertEquals(activity.getString(message), status(activity))
         assertTrue(activity.findViewById<View>(R.id.button).isEnabled)

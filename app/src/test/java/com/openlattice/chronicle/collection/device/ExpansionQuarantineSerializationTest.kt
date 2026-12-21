@@ -58,7 +58,7 @@ class ExpansionQuarantineSerializationTest : UsageUploadFixture() {
                 api.uploadAndroidDeviceSettingsData(study, destination.participantId, headers, body)
             },
         )
-        return DedicatedUploadBatch(context, db, server, source)
+        return DedicatedUploadBatch(context, db, server, source, DeviceSettingsSampleEntry::class.java)
     }
 
     @Test fun incompleteReceiptKeepsTheEntireBatchForRetry() {

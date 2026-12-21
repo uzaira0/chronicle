@@ -16,8 +16,7 @@ data class SensorSampleTypeCount(
     val count: Int,
 )
 
-@Dao
-interface SensorSampleDao : BoundedQueueWriter {
+interface SensorSampleQueries {
     @Query("SELECT * FROM sensor_samples WHERE id IN (:ids)")
     fun getByIds(ids: List<String>): List<SensorSampleEntry>
 
@@ -45,6 +44,15 @@ interface SensorSampleDao : BoundedQueueWriter {
         AND s.sensorType NOT IN (:excludedTypes) ORDER BY c.seq LIMIT :limit""")
     fun nextRowsWithSettings(limit: Int, excludedTypes: List<String>, sequenced: Boolean): List<SensorSampleEntry>
 
+    @Query("SELECT COUNT(*) FROM sensor_samples")
+    fun count(): Int
+
+    @Query("SELECT sensorType, COUNT(*) AS count FROM sensor_samples GROUP BY sensorType ORDER BY count DESC, sensorType ASC")
+    fun countBySensorType(): List<SensorSampleTypeCount>
+}
+
+@Dao
+interface SensorSampleDao : BoundedQueueWriter, SensorSampleQueries {
     @Transaction
     fun insertAll(samples: List<SensorSampleEntry>) = insertAllUnchecked(
         boundedRows(
@@ -60,12 +68,6 @@ interface SensorSampleDao : BoundedQueueWriter {
 
     @Query("DELETE FROM sensor_samples")
     fun deleteAll(): Int
-
-    @Query("SELECT COUNT(*) FROM sensor_samples")
-    fun count(): Int
-
-    @Query("SELECT sensorType, COUNT(*) AS count FROM sensor_samples GROUP BY sensorType ORDER BY count DESC, sensorType ASC")
-    fun countBySensorType(): List<SensorSampleTypeCount>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertDeadLetters(deadLetters: List<SensorSampleDeadLetterEntity>)

@@ -15,10 +15,7 @@
     <color name="eq_primary_ink">#FFFFFF</color>
     <color name="eq_focus">#5433D6</color>
     <color name="eq_danger">#C0243C</color>
-    <!-- Allowed state on an access button: white on this green is 5.3:1, in either theme. -->
     <color name="eq_success">#1E7B3A</color>
-    <color name="eq_success_ink">#FFFFFF</color>
-    <color name="eq_danger_bg">#FBE3E7</color>
 
     <!-- Ripples: Material buttons/nav use these as-is, so they carry their own alpha
          (white over the purple fill, purple over light surfaces). -->
@@ -28,7 +25,6 @@
     <color name="colorPrimary">@color/eq_primary</color>
     <color name="colorPrimaryDark">@color/eq_focus</color>
     <color name="colorAccent">@color/eq_focus</color>
-    <color name="neutral">#56565A</color>
     <color name="chronicle_bg">@color/eq_bg</color>
     <color name="chronicle_surface">@color/eq_surface</color>
     <color name="chronicle_surface_high">@color/eq_surface_muted</color>
@@ -36,4 +32,8 @@
     <color name="chronicle_text_primary">@color/eq_ink</color>
     <color name="chronicle_text_secondary">@color/eq_muted</color>
     <color name="colorOnPrimary">@color/eq_primary_ink</color>
+    <color name="eq_ok_bg">#E7F4EA</color>
+    <color name="eq_ok_border">#BCDFC6</color>
+    <color name="eq_warn_bg">#FCE9EC</color>
+    <color name="eq_warn_border">#F1BFC8</color>
 </resources>

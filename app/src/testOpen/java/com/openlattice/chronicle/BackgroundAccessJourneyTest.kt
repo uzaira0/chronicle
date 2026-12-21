@@ -61,7 +61,10 @@ class BackgroundAccessJourneyTest {
     private fun resolvable(intent: Intent, owner: String = "com.android.settings") {
         val target = ComponentName(owner, "$owner.Target")
         packageManager.addActivityIfNotPresent(target)
-        packageManager.addIntentFilterForActivity(target, IntentFilter(intent.action).apply { addCategory(Intent.CATEGORY_DEFAULT) })
+        packageManager.addIntentFilterForActivity(target, IntentFilter(intent.action).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            intent.scheme?.let { addDataScheme(it) }
+        })
     }
 
     /** Presses [button] of the open dialog and returns the one screen that press started. */
@@ -70,6 +73,25 @@ class BackgroundAccessJourneyTest {
         dialog().second.getButton(button).performClick()
         shadowOf(Looper.getMainLooper()).idle()
         return shadowOf(get()).nextStartedActivity.also { assertNull("one screen per press", shadowOf(get()).nextStartedActivity) }
+    }
+
+    @Test fun disablingUnusedAppManagementAdvancesToBackgroundData() {
+        AuditStores.install(app, enrolled = true)
+        shadowOf(app.getSystemService(PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, true)
+        shadowOf(app.getSystemService(ConnectivityManager::class.java))
+            .setRestrictBackgroundStatus(ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+        packageManager.setAutoRevokeWhitelisted(false)
+        resolvable(Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, android.net.Uri.parse("package:${app.packageName}")))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            controller.awaitDialog("hibernationExemption")
+            assertEquals(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, controller.press(AlertDialog.BUTTON_POSITIVE)?.action)
+            packageManager.setAutoRevokeWhitelisted(true)
+            controller.returnFromSettings()
+            controller.awaitDialog("backgroundDataRestricted")
+            assertNull(controller.get().supportFragmentManager.findFragmentByTag("hibernationExemption"))
+            assertEquals("backgroundDataRestricted", controller.dialog().first)
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test fun everyRestrictionIsOfferedInTurnAndEachSettingsButtonLandsOnAResolvableScreen() {

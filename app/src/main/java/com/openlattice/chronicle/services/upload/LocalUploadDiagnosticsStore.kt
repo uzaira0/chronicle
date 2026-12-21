@@ -9,6 +9,7 @@ import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.serializeMalformedRow
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.collection.SharedDevicePromptOutcome
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
 import com.openlattice.chronicle.collection.state.CollectionHardStop
@@ -23,6 +24,7 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
 import com.openlattice.chronicle.storage.QuarantinedQueueRow
 import com.openlattice.chronicle.storage.DiagnosticDeliveryState
+import com.openlattice.chronicle.storage.DiagnosticDetail
 import com.openlattice.chronicle.storage.UploadDiagnosticEntity
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
@@ -47,7 +49,7 @@ private const val DIAGNOSTICS_TAG = "LocalUploadDiagnostics"
 enum class LocalUploadModuleFamily {
     USAGE_LIFECYCLE, BATTERY, DEVICE_TELEMETRY, SENSOR, APP_RUNTIME,
     INTERACTION, AUDIO_ACTIVITY, AUDIO_CONTENT, NOTIFICATION, SLEEP,
-    ACTIVITY_RECOGNITION, HEALTH, CONNECTIVITY, APP_NETWORK, DEVICE_SETTINGS, LOCAL_STORE;
+    ACTIVITY_RECOGNITION, HEALTH, CONNECTIVITY, APP_NETWORK, DEVICE_SETTINGS, LOCAL_STORE, SHARED_DEVICE_USE;
 
     val uploadLabel: String
         get() = UploadQueueTable.entries.singleOrNull { it.uploaded && uploadFamily(it) == this }?.name ?: name
@@ -70,7 +72,30 @@ enum class LocalOperationalIssue {
     MODULE_POLICY_ERASED,
     DIRECT_BOOT_CAPACITY_DROPPED, DIRECT_BOOT_CORRUPT_RECORD,
     COLLECTION_PAUSED_STORAGE, COLLECTION_ACCESS_MISSING, USAGE_HISTORY_EXPIRED,
+    // Chronicle Diagnostics occurrences (19 Dec); each carries its fields in DiagnosticDetail.
+    /** A process exit for any reason other than the three above; DiagnosticDetail.exitReason names it. */
+    PROCESS_EXIT,
+    /** Chronicle was updated since the last check; DiagnosticDetail names the versions before and after. */
+    CHRONICLE_UPDATED,
+    /** One read of the usage log: its window and how many rows Android returned. */
+    USAGE_LOG_READ,
+    /** Android moved Chronicle itself to another standby bucket. */
+    CHRONICLE_STANDBY_BUCKET,
+    /** The participant turned Chronicle's background restriction on or off. */
+    CHRONICLE_BACKGROUND_RESTRICTION,
+    /** A Shared Device Use prompt was shown, answered, dismissed or replaced unanswered. */
+    SHARED_DEVICE_PROMPT,
 }
+
+/**
+ * Occurrences that describe what happened rather than a loss or a failure. They upload as Chronicle Diagnostics but stay
+ * out of the participant's daily problem summary, where a usage-log read every poll would bury the problems. Kept
+ * outside the enum body so the contract drift check reads only the enum's entries.
+ */
+val RECORD_ONLY_ISSUES: Set<String> = setOf(LocalOperationalIssue.PROCESS_EXIT, LocalOperationalIssue.CHRONICLE_UPDATED,
+    LocalOperationalIssue.USAGE_LOG_READ, LocalOperationalIssue.CHRONICLE_STANDBY_BUCKET,
+    LocalOperationalIssue.CHRONICLE_BACKGROUND_RESTRICTION, LocalOperationalIssue.SHARED_DEVICE_PROMPT)
+    .mapTo(mutableSetOf()) { it.name }
 
 /** Count non-replayable sink refusals and failed writes. */
 fun countAbandonedGateBatch(result: ModuleResult, records: Int,
@@ -123,6 +148,7 @@ data class LocalUploadIssueBucket(
     val httpStatus: Int? = null,
     val errorType: String? = null,
     val deliveryState: DiagnosticDeliveryState = DiagnosticDeliveryState.PENDING,
+    val detail: DiagnosticDetail? = null,
 ) {
     fun settled(outcome: DiagnosticDeliveryState) = copy(deliveryState = outcome.asOutcome())
 }
@@ -190,17 +216,16 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
         issue: LocalOperationalIssue,
         occurredAt: OffsetDateTime,
         ownerScope: String? = null,
+        detail: DiagnosticDetail? = null,
     ) = withMutationLease {
         val day = occurredAt.atZoneSameInstant(ZoneId.systemDefault()).toLocalDate().toString()
+        val bucket = LocalUploadIssueBucket(day, moduleFamily.name, issue.name, 1, id = id,
+            firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString(), detail = detail)
         if (persistence is RoomUploadDiagnosticsPersistence) {
-            persistence.recordOnce(LocalUploadIssueBucket(day, moduleFamily.name, issue.name, 1, id = id,
-                firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString()), ownerScope)
+            persistence.recordOnce(bucket, ownerScope)
         } else {
             val old = persistence.load()
-            if (old.none { it.id == id }) persistence.save(old + LocalUploadIssueBucket(
-                day, moduleFamily.name, issue.name, 1, id = id,
-                firstOccurredAt = occurredAt.toString(), lastOccurredAt = occurredAt.toString(),
-            ))
+            if (old.none { it.id == id }) persistence.save(old + bucket)
         }
     }
 
@@ -224,7 +249,8 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
                 .sortedWith(compareByDescending<LocalUploadIssueBucket> { it.day }.thenBy { it.moduleFamily }.thenBy { it.issue }
                     .thenBy { it.firstOccurredAt })
         }
-        return occurrences.groupBy { listOf(it.day, it.moduleFamily, it.issue, it.httpStatus, it.errorType) }.values
+        return occurrences.filter { it.issue !in RECORD_ONLY_ISSUES }
+            .groupBy { listOf(it.day, it.moduleFamily, it.issue, it.httpStatus, it.errorType) }.values
             .map { day ->
                 day.first().copy(count = day.sumOf { it.count }, lastOccurredAt = day.maxBy(::occurrenceInstant).lastOccurredAt)
             }
@@ -293,6 +319,16 @@ class LocalUploadDiagnosticsStore(private val persistence: LocalUploadDiagnostic
                     firstOccurredAt = OffsetDateTime.parse(bucket.firstOccurredAt),
                     lastOccurredAt = OffsetDateTime.parse(bucket.lastOccurredAt),
                     httpStatus = bucket.httpStatus, errorType = bucket.errorType, captureHoldReason = holdReason,
+                    exitReason = bucket.detail?.exitReason,
+                    appVersionBefore = bucket.detail?.appVersionBefore,
+                    appVersionAfter = bucket.detail?.appVersionAfter,
+                    readWindowStart = bucket.detail?.readWindowStart?.let(OffsetDateTime::parse),
+                    readWindowEnd = bucket.detail?.readWindowEnd?.let(OffsetDateTime::parse),
+                    rowsReturned = bucket.detail?.rowsReturned,
+                    standbyBucket = bucket.detail?.standbyBucket,
+                    backgroundRestricted = bucket.detail?.backgroundRestricted,
+                    promptId = bucket.detail?.promptId,
+                    promptOutcome = bucket.detail?.promptOutcome?.let(SharedDevicePromptOutcome::valueOf),
                 )
             }.onFailure { Log.w(DIAGNOSTICS_TAG, "Malformed upload diagnostic remains in local history ${bucket.id}", it) }.getOrNull()
         }
@@ -330,6 +366,9 @@ internal fun uploadFamily(table: UploadQueueTable): LocalUploadModuleFamily = wh
     UploadQueueTable.AUDIO_CONTENT -> LocalUploadModuleFamily.AUDIO_CONTENT
     UploadQueueTable.NOTIFICATION_ACTIVITY -> LocalUploadModuleFamily.NOTIFICATION
     UploadQueueTable.HEALTH_CONNECT -> LocalUploadModuleFamily.HEALTH
+    UploadQueueTable.SYSTEM_EVENTS, UploadQueueTable.IN_APP_SECTIONS -> LocalUploadModuleFamily.USAGE_LIFECYCLE
+    UploadQueueTable.NOTIFICATIONS -> LocalUploadModuleFamily.NOTIFICATION
+    UploadQueueTable.SHARED_DEVICE_USE -> LocalUploadModuleFamily.SHARED_DEVICE_USE
     UploadQueueTable.DIAGNOSTICS, UploadQueueTable.QUARANTINE -> error("${table.name} is not uploaded as a queue")
 }
 
@@ -405,6 +444,9 @@ private const val UNRECOGNIZED_REFUSAL = "UNRECOGNIZED"
  */
 internal val REFUSALS_KEPT_ASIDE = listOf("$UPLOAD_REJECTED_REASON:BEFORE_ERASURE_CUTOFF")
 
+private fun UploadServerEntity.enrolledAs(study: String?, participant: String?): Boolean =
+    studyId == study && participantId == participant && sourceRandomDeviceId.isNotBlank()
+
 private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDiagnosticsPersistence {
     private val context = context.applicationContext
     private val prefs: SharedPreferences = EncryptedPrefsHelper.getEncryptedPrefs(context)
@@ -416,8 +458,7 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
         val server = expectedServer
         val study = prefs.getString(STUDY_ID, null)
         val participant = prefs.getString(PARTICIPANT_ID, null)
-        if (server != null && server.studyId == study && server.participantId == participant &&
-            server.sourceRandomDeviceId.isNotBlank()) {
+        if (server != null && server.enrolledAs(study, participant)) {
             Owner(server.studyId, server.participantId, server.sourceRandomDeviceId, "${server.id}:${server.createdAt}")
         } else if (!study.isNullOrBlank() && !participant.isNullOrBlank()) {
             // Keep unattributed failures locally; never upload them as a later device.
@@ -462,21 +503,25 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
             UploadSizeRejection.PERSISTED_ROW_EXCEEDS_PAYLOAD_BUDGET.name)
     }
 
+    private fun ownerStillEnrolled(): Boolean =
+        owner?.study == prefs.getString(STUDY_ID, null) && owner?.participant == prefs.getString(PARTICIPANT_ID, null)
+
+    /** The configured server is still the one this store was opened for, or there is still none. */
+    private fun serverStillExpected(current: UploadServerEntity?): Boolean {
+        val expected = expectedServer ?: return current == null
+        if (current == null) return false
+        val sameRow = current.id == expected.id && current.createdAt == expected.createdAt
+        val sameEnrollment = current.studyId == expected.studyId && current.participantId == expected.participantId
+        return sameRow && sameEnrollment && current.sourceRandomDeviceId == expected.sourceRandomDeviceId
+    }
+
     private fun writeIfCurrentOwner(action: () -> Unit) {
         // Acquire on the caller so an existing lease can re-enter ahead of a queued stop.
         ResearchPersistenceGate.withReadLease {
             onIo {
                 // A hard stop cleared this queue; nothing recorded after it may wait to upload.
-                if (CollectionHardStop.applies(context) ||
-                    owner?.study != prefs.getString(STUDY_ID, null) ||
-                    owner?.participant != prefs.getString(PARTICIPANT_ID, null)) return@onIo
-                val current = db.uploadServerDao().getConfiguredServer()
-                val expected = expectedServer
-                if (expected == null) {
-                    if (current != null) return@onIo
-                } else if (current == null || current.id != expected.id || current.createdAt != expected.createdAt ||
-                    current.studyId != expected.studyId || current.participantId != expected.participantId ||
-                    current.sourceRandomDeviceId != expected.sourceRandomDeviceId) return@onIo
+                if (!db.diagnosticsAllowed() || CollectionHardStop.applies(context) || !ownerStillEnrolled()) return@onIo
+                if (!serverStillExpected(db.uploadServerDao().getConfiguredServer())) return@onIo
                 action()
             }
         }
@@ -497,7 +542,7 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
                     db.uploadDiagnosticDao().byIds(delivered).forEach { row ->
                         check(row.enrollmentEpoch == scope.epoch)
                         val key = "DIAGNOSTICS:${row.id}"
-                        holds.save(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+                        holds.save(BackupRow(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS)),
                             row.firstOccurredAt, serializeMalformedRow(row),
                             null, null, checkNotNull(backup))
                     }
@@ -514,8 +559,7 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
         val scope = owner ?: return@onIo
         db.runInTransaction {
             db.uploadDiagnosticDao().byIds(ids).forEach { row ->
-                if (row.studyId != scope.study || row.participantId != scope.participant ||
-                    row.randomDeviceId != scope.device || row.enrollmentEpoch != scope.epoch) return@forEach
+                if (!scope.owns(row)) return@forEach
                 val now = OffsetDateTime.now()
                 val inserted = db.localDataQuarantineDao().insert(LocalDataQuarantineEntity(
                     id = "upload_diagnostics:${row.id}", sourceTable = "upload_diagnostics",
@@ -572,13 +616,18 @@ private class RoomUploadDiagnosticsPersistence(context: Context) : LocalUploadDi
     private inline fun <T> onIo(crossinline action: () -> T): T =
         if (db.inTransaction()) action()
         else runBlocking(Dispatchers.IO) { action() }
-    private data class Owner(val study: String, val participant: String, val device: String, val epoch: String)
+    private data class Owner(val study: String, val participant: String, val device: String, val epoch: String) {
+        fun owns(row: UploadDiagnosticEntity): Boolean {
+            val sameEnrollment = row.studyId == study && row.participantId == participant
+            return sameEnrollment && row.randomDeviceId == device && row.enrollmentEpoch == epoch
+        }
+    }
     private fun LocalUploadIssueBucket.toEntity(scope: Owner) = UploadDiagnosticEntity(
         id, scope.study, scope.participant, scope.device, scope.epoch, day, moduleFamily,
-        issue, count, firstOccurredAt, lastOccurredAt, httpStatus, errorType, deliveryState,
+        issue, count, firstOccurredAt, lastOccurredAt, httpStatus, errorType, deliveryState, detail = detail,
     )
     private fun UploadDiagnosticEntity.toBucket() = LocalUploadIssueBucket(
         day, moduleFamily, issueCode, count, id, firstOccurredAt, lastOccurredAt,
-        httpStatus, errorType, deliveryState,
+        httpStatus, errorType, deliveryState, detail,
     )
 }

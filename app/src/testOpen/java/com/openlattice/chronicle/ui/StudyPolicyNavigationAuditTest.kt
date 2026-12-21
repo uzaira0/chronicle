@@ -49,9 +49,10 @@ class StudyPolicyNavigationAuditTest {
         val preview=ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java).fromJson(javaClass.getResource(
             "/enrollment-preview.json")!!.readText())!!
         val intent=StudyDisclosureActivity.intent(context,preview)
-        assertEquals(preview.manifest.participantPolicy.withdrawalUrl,intent.getStringExtra("study_withdrawal_url"))
-        assertTrue(intent.getStringExtra("study_disclosure_body")!!.contains("Policy effective date"))
         val disclosure=Robolectric.buildActivity(StudyDisclosureActivity::class.java,intent).setup()
+        val footer = disclosure.get().findViewById<android.widget.TextView>(R.id.disclosureVersion)
+        assertTrue(footer.text.contains(context.getString(R.string.study_policy_effective_at,
+            Utils.formatPolicyDate(preview.manifest.participantPolicy.effectiveAt))))
         val buttonId=context.resources.getIdentifier("studyWithdrawalButton","id",context.packageName)
         assertTrue(disclosure.get().findViewById<View>(buttonId).performClick())
         assertEquals(preview.manifest.participantPolicy.withdrawalUrl,shadowOf(disclosure.get()).nextStartedActivity.dataString)

@@ -32,7 +32,7 @@ internal fun recordPolicyErasureCountInTransaction(
     issue: LocalOperationalIssue,
     eventId: String = UUID.randomUUID().toString(),
 ) {
-    if (count <= 0) return
+    if (count <= 0 || !db.diagnosticsAllowed()) return
     val server = db.uploadServerDao().getConfiguredServer()
     val now = OffsetDateTime.now()
     var remaining = count

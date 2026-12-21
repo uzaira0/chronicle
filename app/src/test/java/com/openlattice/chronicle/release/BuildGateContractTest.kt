@@ -14,11 +14,12 @@ class BuildGateContractTest {
         assertTrue(rules.contains("-keep class com.openlattice.chronicle.android.UploadReceipt { *; }"))
         assertTrue(appGradle.contains("def distributionFlavors = ['amazon', 'research', 'open']"))
         val gates = appGradle.substringAfter("distributionFlavors.each { flavor ->", missingDelimiterValue = "")
-        assertTrue(gates.contains("verify\${capitalized}ReleaseWireDtoNames"))
-        assertTrue(gates.contains("dependsOn \"minify\${capitalized}ReleaseWithR8\""))
+        assertTrue(gates.contains("['Release', 'ReleaseMinified'].each { buildType ->"))
+        assertTrue(gates.contains("verify\${capitalized}\${buildType}WireDtoNames"))
+        assertTrue(gates.contains("dependsOn \"minify\${capitalized}\${buildType}WithR8\""))
         assertTrue(gates.contains("scripts/verify-wire-dto-names.sh"))
-        assertTrue(gates.contains("outputs/mapping/\${flavor}Release/mapping.txt"))
-        assertTrue(gates.contains("it.name == \"assemble\${capitalized}Release\" || it.name == \"bundle\${capitalized}Release\""))
+        assertTrue(gates.contains("outputs/mapping/\${flavor}\${buildType}/mapping.txt"))
+        assertTrue(gates.contains("it.name == \"assemble\${capitalized}\${buildType}\" || it.name == \"bundle\${capitalized}\${buildType}\""))
         assertTrue(gates.contains("dependsOn(wireNamesTask)"))
     }
 

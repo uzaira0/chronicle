@@ -45,7 +45,8 @@ data class CapturePolicy(val moduleId: String, val revision: Int, val required: 
 
 internal val BACKUP_MIGRATION = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL("CREATE TABLE capture_order (seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, queueKey TEXT NOT NULL, burstSeq INTEGER, burstSize INTEGER, producer BLOB)")
+        db.execSQL("CREATE TABLE capture_order (seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+            "queueKey TEXT NOT NULL, burstSeq INTEGER, burstSize INTEGER, producer BLOB)")
         db.execSQL("CREATE UNIQUE INDEX index_capture_order_queueKey ON capture_order(queueKey)")
         db.execSQL("""CREATE TABLE backup_payload (item TEXT NOT NULL PRIMARY KEY, sources TEXT NOT NULL, rank INTEGER NOT NULL,
             seq INTEGER NOT NULL, position INTEGER NOT NULL, captured TEXT NOT NULL, settingsVersion INTEGER, decisionSeq INTEGER,
@@ -63,7 +64,8 @@ internal val BACKUP_MIGRATION = object : Migration(8, 9) {
         db.execSQL("""CREATE TABLE capture_policy (moduleId TEXT NOT NULL, revision INTEGER NOT NULL, required INTEGER NOT NULL,
             PRIMARY KEY(moduleId,revision))""")
         db.execSQL("INSERT INTO capture_order(queueKey) SELECT payloadType || ':' || rowId FROM upload_queue_evidence ORDER BY rowid")
-        db.execSQL("INSERT INTO capture_order(queueKey) SELECT 'DIAGNOSTICS:' || id FROM upload_diagnostics WHERE deliveryState='PENDING' ORDER BY rowid")
+        db.execSQL("INSERT INTO capture_order(queueKey) SELECT 'DIAGNOSTICS:' || id " +
+            "FROM upload_diagnostics WHERE deliveryState='PENDING' ORDER BY rowid")
         db.execSQL("INSERT INTO capture_order(queueKey) SELECT 'ACK:' || stableKey FROM pending_collection_acks ORDER BY sequence")
         db.execSQL("INSERT INTO capture_policy SELECT moduleId, appliedVersion, requiredApplied OR NOT serverEnabled FROM collection_module_state")
     }

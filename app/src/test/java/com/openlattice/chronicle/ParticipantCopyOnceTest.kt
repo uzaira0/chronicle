@@ -23,6 +23,22 @@ import org.robolectric.RobolectricTestRunner
 class ParticipantCopyOnceTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "es-rCL")
+    fun disclosureUsesCurrentLanguageEvenWhenInvitationStartedInEnglish() {
+        val english = context.createConfigurationContext(android.content.res.Configuration(context.resources.configuration)
+            .apply { setLocale(java.util.Locale.ENGLISH) })
+        val intent = StudyDisclosureActivity.intent(english, EnrollmentTestStores.enrollmentPreview())
+        val controller = Robolectric.buildActivity(StudyDisclosureActivity::class.java, intent).setup()
+        try {
+            val shown = visibleTexts(controller.get().findViewById(android.R.id.content))
+            assertTrue(context.getString(R.string.disclosure_purpose) in shown)
+            assertFalse(english.getString(R.string.disclosure_purpose) in shown)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun studyInformationScreenHasOneTitle() {
         val controller = Robolectric.buildActivity(StudyDisclosureActivity::class.java,
             StudyDisclosureActivity.intent(context, EnrollmentTestStores.enrollmentPreview())).setup()
@@ -31,7 +47,7 @@ class ParticipantCopyOnceTest {
             val title = activity.getString(R.string.disclosure_before_you_join)
             assertEquals(title, activity.title.toString())
             val shown = visibleTexts(activity.findViewById(android.R.id.content))
-            assertFalse("screen title repeated in the page: $shown", shown.any { it == title })
+            assertEquals("One in-page title without an action bar: $shown", 1, shown.count { it == title })
             assertFalse("second screen title: $shown", (shown + activity.title.toString()).any { it == "Study information" })
         } finally {
             controller.pause().stop().destroy()
@@ -46,7 +62,8 @@ class ParticipantCopyOnceTest {
     }
 
     @Test fun enrollmentCompleteNamesEachPlaceOnceByItsOnScreenName() {
-        val message = context.getString(R.string.device_enroll_success)
+        val message = listOf(R.string.device_enroll_success, R.string.enrolled_sync, R.string.enrolled_sharing,
+            R.string.enrolled_withdrawal, R.string.enrolled_help).joinToString(" ") { context.getString(it) }
         assertEquals(message, 1, Regex("Settings").findAll(message).count())
         assertTrue(message, message.contains(context.getString(R.string.nav_data_sharing)))
         assertTrue(message, message.contains(context.getString(R.string.server_delete)))

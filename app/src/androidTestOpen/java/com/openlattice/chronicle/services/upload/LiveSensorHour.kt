@@ -12,7 +12,9 @@ import com.openlattice.chronicle.reserveEnrollment
 import com.openlattice.chronicle.security.InvitedServerCa
 import com.openlattice.chronicle.security.parseInvitedCa
 import com.openlattice.chronicle.utils.Utils
+import com.openlattice.chronicle.utils.recoverCallFailure
 import org.json.JSONObject
+import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.AndroidSensorType
 import com.openlattice.chronicle.api.CollectedUploadHeaders
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -21,11 +23,13 @@ import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.SensorSettings
+import com.openlattice.chronicle.sensor.SensorBurst
 import com.openlattice.chronicle.sensor.SensorUpload
 import com.openlattice.chronicle.services.sensors.SensorBursts
 import com.openlattice.chronicle.services.sensors.toAndroidSensorSample
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.serializeMalformedRow
 import java.io.File
@@ -77,7 +81,8 @@ internal class LiveSensorHour(private val context: Context, args: Bundle) {
         check(output.mkdir())
         receipts = File(output, "receipts.tsv")
         records = File(output, "records.tsv")
-        receipts.writeText("file\tsource\tcapture_seq\tsettings_version\tdecision_seq\tgeneration\tlineage\taccepted_lsn\tzone\toffset_seconds\treadings\tsha256\n")
+        receipts.writeText(listOf("file", "source", "capture_seq", "settings_version", "decision_seq", "generation",
+            "lineage", "accepted_lsn", "zone", "offset_seconds", "readings", "sha256").joinToString("\t", postfix = "\n"))
         records.writeText("file\tposition\tqueue_id\texpected_sample_id\ttimestamp\taccuracy\n")
     }
 
@@ -182,9 +187,34 @@ internal class LiveSensorHour(private val context: Context, args: Bundle) {
 
     private fun send(stem: String, source: AndroidCollectionSource, rows: List<SensorSampleEntry>): ByteArray {
         val ids = rows.map { it.id }
-        val dao = db.sensorSampleDao()
-        val stored = dao.getByIds(ids).associateBy { it.id }
+        val stored = db.sensorSampleDao().getByIds(ids).associateBy { it.id }
         val evidence = db.uploadQueueEvidenceDao().get("SENSOR", ids).associateBy { it.rowId }
+        val (revision, decision) = authorizedDecision(ids, evidence)
+        val encoder = SensorBursts(db)
+        val body = encoder.encode(ids.map { stored.getValue(it).toAndroidSensorSample(true) })
+        val wire = Buffer().also(body::writeTo).readByteArray()
+        val burst = SensorUpload.parseFrom(wire).burstsList.single()
+        check(burst.captureSeq > previousSequence)
+        val headers = CollectedUploadHeaders(owner.sourceRandomDeviceId, owner.apiKey, revision, decision).toMap()
+        val (receipt, mark) = submit(headers, body, revision, decision)
+        check(mark != null && mark.lineage == lineage && mark.accepted != null && mark.release == false)
+        val entry = receipt.accepted.single()
+        check(receipt.settingsVersion == revision && receipt.discarded.isEmpty() && entry.trimmed == 0)
+        check(entry.source == source.id && entry.captureSeq == burst.captureSeq)
+        check(encoder.receipt(receipt).acceptedIds == ids.map(UUID::fromString).toSet())
+        keepAccepted(source, ids, stored, evidence, revision to decision, mark)
+        previousSequence = burst.captureSeq
+        val generation = ResearchErasureFence(context).generation(source)
+        val digest = MessageDigest.getInstance("SHA-256").digest(wire).joinToString("") { "%02x".format(it) }
+        receipts.appendText(listOf("$stem.pb", entry.source, entry.captureSeq, receipt.settingsVersion, decision,
+            generation, lineage, mark.accepted, burst.timezone, burst.offsetSeconds, ids.size, digest).joinToString("\t") + "\n")
+        records.appendText(sampleRecords(stem, ids, stored, burst, entry.captureSeq))
+        accepted++
+        return wire
+    }
+
+    /** The one decision every row was captured under: delivered, not held, and the same for the whole hour. */
+    private fun authorizedDecision(ids: List<String>, evidence: Map<String, UploadQueueEvidence>): Pair<Int, Long> {
         val (revision, decision) = ids.map { id ->
             val row = evidence.getValue(id)
             checkNotNull(row.settingsVersion) to checkNotNull(row.decisionSeq)
@@ -196,13 +226,15 @@ internal class LiveSensorHour(private val context: Context, args: Bundle) {
             authorization = revision to decision
         }
         check(authorization == (revision to decision)) { "Consent or settings changed during capture" }
-        val encoder = SensorBursts(db)
-        val body = encoder.encode(ids.map { stored.getValue(it).toAndroidSensorSample(true) })
-        val wire = Buffer().also(body::writeTo).readByteArray()
-        val burst = SensorUpload.parseFrom(wire).burstsList.single()
-        check(burst.captureSeq > previousSequence)
-        val headers = CollectedUploadHeaders(owner.sourceRandomDeviceId, owner.apiKey, revision, decision).toMap()
-        val (receipt, mark) = try {
+        return revision to decision
+    }
+
+    /**
+     * Sends the burst; a refused decision the server does not know is held. Any call failure fails the hour, after
+     * exactly one retry of the frozen body and original sequence under the same lease when the transport failed.
+     */
+    private fun submit(headers: Map<String, String>, body: CollectedUploadBody<AndroidSensorSample>, revision: Int, decision: Long) =
+        recoverCallFailure({
             val api = RestrictedUploadApiFactory.get(owner.url)
             fun submit() = BackupResponse.read {
                 api.uploadSensorBursts(study, owner.participantId, headers, body)
@@ -210,49 +242,52 @@ internal class LiveSensorHour(private val context: Context, args: Bundle) {
             try {
                 submit()
             } catch (_: UncheckedIOException) {
-                // Exactly one retry of the frozen body and original sequence under the same lease.
                 submit()
             }
-        } catch (failure: Exception) {
+        }) { failure ->
             val status = uploadHttpStatus(failure)
             if (status == 400 && isDecisionUnknown(status, serverErrorBody(failure))) {
                 db.holdUnknownDecision(owner, revision, decision)
             }
             error("Live burst refused (HTTP $status)")
         }
-        check(mark != null && mark.lineage == lineage && mark.accepted != null && mark.release == false)
-        val entry = receipt.accepted.single()
-        check(receipt.settingsVersion == revision && receipt.discarded.isEmpty() && entry.trimmed == 0)
-        check(entry.source == source.id && entry.captureSeq == burst.captureSeq)
-        check(encoder.receipt(receipt).acceptedIds == ids.map(UUID::fromString).toSet())
-        db.runInTransaction {
-            val holds = BackupHolds(db, owner)
-            check(holds.observe(mark, upload = true) && !db.decisionHeld(owner, revision, decision))
-            for (id in ids) {
-                val row = stored.getValue(id)
-                val key = "SENSOR:$id"
-                holds.save(key, key, 0, listOf(source), row.timestamp, serializeMalformedRow(row),
-                    revision, decision, mark, evidence.getValue(id))
-            }
-            // Only the accepted test rows leave the pending queue. Normal backup coverage owns release.
-            dao.deleteByIds(ids)
+
+    /** Moves the accepted rows from the pending queue into backup holds; normal backup coverage owns release. */
+    private fun keepAccepted(
+        source: AndroidCollectionSource,
+        ids: List<String>,
+        stored: Map<String, SensorSampleEntry>,
+        evidence: Map<String, UploadQueueEvidence>,
+        authorized: Pair<Int, Long>,
+        mark: BackupResponse,
+    ) = db.runInTransaction {
+        val (revision, decision) = authorized
+        val holds = BackupHolds(db, owner)
+        check(holds.observe(mark, upload = true) && !db.decisionHeld(owner, revision, decision))
+        for (id in ids) {
+            val row = stored.getValue(id)
+            val key = "SENSOR:$id"
+            holds.save(BackupRow(key, key, 0, listOf(source)), row.timestamp, serializeMalformedRow(row),
+                revision, decision, mark, evidence.getValue(id))
         }
-        previousSequence = burst.captureSeq
-        val generation = ResearchErasureFence(context).generation(source)
-        val digest = MessageDigest.getInstance("SHA-256").digest(wire).joinToString("") { "%02x".format(it) }
-        receipts.appendText(listOf("$stem.pb", entry.source, entry.captureSeq, receipt.settingsVersion, decision,
-            generation, lineage, mark.accepted, burst.timezone, burst.offsetSeconds, ids.size, digest).joinToString("\t") + "\n")
-        records.appendText(buildString {
-            for ((position, id) in ids.withIndex()) {
-                // SensorExportReading.sampleId uses big-endian UUID, source, capture sequence and zero-based position.
-                val key = ByteBuffer.allocate(32).putLong(device.mostSignificantBits).putLong(device.leastSignificantBits)
-                    .putInt(burst.sourceValue).putLong(entry.captureSeq).putInt(position)
-                appendLine(listOf("$stem.pb", position, id, UUID.nameUUIDFromBytes(key.array()),
-                    stored.getValue(id).timestamp, burst.getAccuracy(position)).joinToString("\t"))
-            }
-        })
-        accepted++
-        return wire
+        // Only the accepted test rows leave the pending queue. Normal backup coverage owns release.
+        db.sensorSampleDao().deleteByIds(ids)
+    }
+
+    private fun sampleRecords(
+        stem: String,
+        ids: List<String>,
+        stored: Map<String, SensorSampleEntry>,
+        burst: SensorBurst,
+        captureSeq: Long,
+    ) = buildString {
+        for ((position, id) in ids.withIndex()) {
+            // SensorExportReading.sampleId uses big-endian UUID, source, capture sequence and zero-based position.
+            val key = ByteBuffer.allocate(32).putLong(device.mostSignificantBits).putLong(device.leastSignificantBits)
+                .putInt(burst.sourceValue).putLong(captureSeq).putInt(position)
+            appendLine(listOf("$stem.pb", position, id, UUID.nameUUIDFromBytes(key.array()),
+                stored.getValue(id).timestamp, burst.getAccuracy(position)).joinToString("\t"))
+        }
     }
 
     fun complete(bursts: Int, elapsedNs: Long) {

@@ -45,8 +45,20 @@ class LocalizedDatesTest {
 
     @Test fun policyEffectiveDateIsALocalizedLongDate() {
         assertEquals("1 de octubre de 2026", Utils.formatPolicyDate(OffsetDateTime.parse("2026-10-01T09:00:00-03:00")))
-        // The researcher's calendar day, not the phone's: midnight UTC on 1 October stays 1 October in Santiago.
-        assertEquals("1 de octubre de 2026", Utils.formatPolicyDate(OffsetDateTime.parse("2026-10-01T00:00:00Z")))
+        assertEquals("30 de septiembre de 2026", Utils.formatPolicyDate(OffsetDateTime.parse("2026-10-01T00:00:00Z")))
+    }
+
+    @Test fun policyEffectiveDateChangesAtSantiagoMidnight() {
+        val midnight = OffsetDateTime.parse("2026-12-21T03:00:00Z")
+        assertEquals("20 de diciembre de 2026", Utils.formatPolicyDate(midnight.minusSeconds(1)))
+        assertEquals("21 de diciembre de 2026", Utils.formatPolicyDate(midnight))
+    }
+
+    @Test fun policyDateUsesThePhoneZoneIndependentlyOfTheSpanishLocale() {
+        val effectiveAt = OffsetDateTime.parse("2026-12-21T04:19:00Z")
+        assertEquals("21 de diciembre de 2026", Utils.formatPolicyDate(effectiveAt))
+        TimeZone.setDefault(TimeZone.getTimeZone("America/Chicago"))
+        assertEquals("20 de diciembre de 2026", Utils.formatPolicyDate(effectiveAt))
     }
 
     @Test fun uploadHistoryDayFollowsTheLocaleOrder() {

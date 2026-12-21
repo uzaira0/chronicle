@@ -47,6 +47,13 @@ def quoteBuildConfigString = { String value ->
     "\"${value.replace('\\', '\\\\').replace('"', '\\"')}\""
 }
 
+// The oldest server release this build works with. The app sends it on every request and holds its uploads while
+// the enrolled server names an older release; scripts/play-upload.py reads the same file before a Play upload.
+def minServerRelease = file('min-server-release.txt').text.trim()
+if (!(minServerRelease ==~ /(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)/)) {
+    throw new GradleException("app/min-server-release.txt must name one server release such as 2026.12.19: '${minServerRelease}'")
+}
+
 def approvedModuleRegistries = ['AMAZON', 'OPEN'].collectEntries { distribution ->
     def registry = file("src/${distribution.toLowerCase(Locale.ROOT)}/assets/approved-module-registry.json")
     if (!registry.isFile()) {
@@ -136,8 +143,8 @@ android {
         applicationId "com.bcm.chronicle"
         minSdk = 26
         targetSdk = 36
-        versionCode 103
-        versionName "2026.12.16-internal.open.1"
+        versionCode 107
+        versionName "2026.12.20-internal.open.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
@@ -152,8 +159,8 @@ android {
         // HTTPS Chronicle server. The controlled research flavor remains allowlist-pinned.
         buildConfigField "boolean", "ALLOW_ANY_SERVER", "false"
         buildConfigField "boolean", "HAS_APP_NETWORK_USAGE", "false"
-        buildConfigField "boolean", "ALLOW_PARTICIPANT_FORM_REMINDERS", "true"
         buildConfigField "String", "RELEASE_CANDIDATE_ID", quoteBuildConfigString(releaseCandidateId)
+        buildConfigField "String", "MIN_SERVER_RELEASE", quoteBuildConfigString(minServerRelease)
         buildConfigField "String", "APPROVED_MODULE_REGISTRY_SHA256", quoteBuildConfigString(approvedModuleRegistries.AMAZON.sha256)
         buildConfigField "String", "AMAZON_APPROVED_MODULE_IDS", quoteBuildConfigString(approvedModuleRegistries.AMAZON.ids)
         buildConfigField "String", "DISTRIBUTION_APPROVED_MODULE_IDS", quoteBuildConfigString(approvedModuleRegistries.AMAZON.ids)
@@ -171,7 +178,6 @@ android {
             buildConfigField "boolean", "HAS_HEALTH_CONNECT", "false"
             buildConfigField "boolean", "ALLOW_RESTRICTED_RESEARCH_PERMISSIONS", "false"
             buildConfigField "boolean", "DIRECT_BATTERY_EXEMPTION_REQUEST", "false"
-            buildConfigField "boolean", "ALLOW_PARTICIPANT_FORM_REMINDERS", "false"
             buildConfigField "boolean", "ALLOW_ANY_SERVER", "true"
             buildConfigField "String", "CHRONICLE_PRODUCTION_HOST", '""'
         }
@@ -743,15 +749,17 @@ tasks.register('generateRuntimeSbom') {
 // inventory travels with the artifact that is uploaded or archived.
 distributionFlavors.each { flavor ->
     def capitalized = flavor.capitalize()
-    def wireNamesTask = tasks.register("verify${capitalized}ReleaseWireDtoNames", Exec) {
-        group = 'verification'
-        description = "Verifies reflective wire DTO names in the ${flavor} release mapping."
-        dependsOn "minify${capitalized}ReleaseWithR8"
-        commandLine 'bash', rootProject.file('scripts/verify-wire-dto-names.sh'),
-            layout.buildDirectory.file("outputs/mapping/${flavor}Release/mapping.txt").get().asFile
+    ['Release', 'ReleaseMinified'].each { buildType ->
+        def wireNamesTask = tasks.register("verify${capitalized}${buildType}WireDtoNames", Exec) {
+            group = 'verification'
+            description = "Verifies reflective wire DTO names in the ${flavor}${buildType} mapping."
+            dependsOn "minify${capitalized}${buildType}WithR8"
+            commandLine 'bash', rootProject.file('scripts/verify-wire-dto-names.sh'),
+                layout.buildDirectory.file("outputs/mapping/${flavor}${buildType}/mapping.txt").get().asFile
+        }
+        tasks.matching { it.name == "assemble${capitalized}${buildType}" || it.name == "bundle${capitalized}${buildType}" }
+            .configureEach { dependsOn(wireNamesTask) }
     }
-    tasks.matching { it.name == "assemble${capitalized}Release" || it.name == "bundle${capitalized}Release" }
-        .configureEach { dependsOn(wireNamesTask) }
     def sbomTask = tasks.register("generate${capitalized}ReleaseSbom") {
         group = 'verification'
         description = "Writes the CycloneDX SBOM for the ${flavor} release beside its bundle."

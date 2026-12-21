@@ -15,4 +15,19 @@ internal val dedicatedModuleTables = mapOf(
     AndroidCollectionSource.CONNECTIVITY to UploadQueueTable.CONNECTIVITY_STATE,
     AndroidCollectionSource.APP_NETWORK_USAGE to UploadQueueTable.APP_NETWORK_USAGE,
     AndroidCollectionSource.DEVICE_SETTINGS to UploadQueueTable.DEVICE_SETTINGS,
+    AndroidCollectionSource.DEVICE_LIFECYCLE to UploadQueueTable.SYSTEM_EVENTS,
+    AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS to UploadQueueTable.IN_APP_SECTIONS,
+    AndroidCollectionSource.NOTIFICATIONS to UploadQueueTable.NOTIFICATIONS,
+    AndroidCollectionSource.USER_IDENTIFICATION to UploadQueueTable.SHARED_DEVICE_USE,
 )
+
+/**
+ * The data type whose rows [this] queue holds. `dataQueue` holds App Usage only since the 19 Dec separation; the
+ * sensor table is shared by the hardware sensors and is resolved per row by its sensor type instead.
+ */
+internal fun UploadQueueTable.queueSource(): AndroidCollectionSource = when (this) {
+    UploadQueueTable.USAGE -> AndroidCollectionSource.USAGE_EVENTS
+    UploadQueueTable.DIAGNOSTICS -> AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+    UploadQueueTable.SENSOR, UploadQueueTable.QUARANTINE -> error("$this holds rows of several data types")
+    else -> dedicatedModuleTables.entries.single { it.value == this }.key
+}

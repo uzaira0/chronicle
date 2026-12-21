@@ -68,13 +68,14 @@ class EnrolledWorkBootTest {
     /**
      * The periodic work a pilot enrollment needs after boot, written out here rather than read from [EnrolledWork], so
      * a schedule dropped from that registry fails: usage sync and upload, battery sampling and its upload, the status
-     * monitor, the settings sync and (where the build has them) the survey reminders.
+     * monitor, the settings sync and the survey reminders.
      */
     companion object {
         val PILOT_PERIODIC_WORK = mapOf(
             "chronicle_sync" to 15L, "battery_telemetry" to 15L, "battery_telemetry_upload" to 15L,
             "enrollment_monitor" to 15L, "collection_settings_sync_periodic" to 60L,
-        ) + (if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) mapOf("notifications" to 15L) else emptyMap()) +
+            "notifications" to 15L,
+        ) +
             if (BuildConfig.DISTRIBUTION_CHANNEL == "RESEARCH") mapOf("interaction_events_upload" to 15L) else emptyMap()
         val RETIRED_SPLIT_WORK = listOf("usage", "combined_upload")
     }

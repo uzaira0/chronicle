@@ -18,6 +18,7 @@ import com.openlattice.chronicle.collection.directboot.KeystoreDirectBootRecordC
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sink.ActivityRecognitionSampleSink
 import com.openlattice.chronicle.collection.sink.AppNetworkUsageSampleSink
@@ -129,8 +130,10 @@ class StorageRefusalPersistenceTest {
             ResearchPersistenceGate.guard(context, AndroidCollectionSource.SENSOR_ACCELEROMETER)),
         scheduler = ManualSensorRuntimeScheduler(executeImmediately = false),
         collectionGate = { true },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(context,
-            AndroidCollectionSource.forSensor(it)) },
+        persistence = SensorPersistence(
+            observationAdmission = { ResearchPersistenceGate.captureObservation(context,
+                AndroidCollectionSource.forSensor(it)) },
+        ),
         reportLoss = { code, count, _ -> losses += code to count },
     ).also { controller ->
         repeat(3) { controller.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f, 2f, 3f), 3) }
@@ -212,6 +215,8 @@ class StorageRefusalPersistenceTest {
     }
 
     @Test fun abandonedSnapshotStorageRetriesRecordExactLossesForOriginalOwner() {
+        // Losses are recorded only while the participant collects Upload Diagnostics (diagnosticsAllowed).
+        consent(ParticipantDecision.ACCEPTED, AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
         val owner = ResearchPersistenceGate.captureOwner(context)!!
         listOf(LocalUploadModuleFamily.BATTERY, LocalUploadModuleFamily.CONNECTIVITY,
             LocalUploadModuleFamily.DEVICE_SETTINGS).forEach { family ->

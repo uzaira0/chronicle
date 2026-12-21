@@ -4,12 +4,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_ACCELEROMETER
 import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_LIGHT
 import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS
 import com.openlattice.chronicle.services.sensors.SensorBursts
 import com.openlattice.chronicle.services.sensors.toAndroidSensorSample
 import com.openlattice.chronicle.sensor.SensorUpload
+import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.serializeMalformedRow
 import com.openlattice.chronicle.android.fromInteractionType
@@ -71,10 +73,31 @@ class BackupHoldDeviceTest {
         it.getInt(0)
     }
 
+    private fun ChronicleDb.interruptPressureRelease(mark: BackupResponse) {
+        runInTransaction {
+            val holds = BackupHolds(this, server)
+            val covered = mark.copy(boundary = "00000000/00000100")
+            holds.observe(mark.copy(boundary = mark.accepted), upload = false)
+            holds.settle()
+            assertEquals(2, number("SELECT count(*) FROM backup_copy"))
+            holds.observe(covered, upload = false)
+            holds.settle()
+            assertEquals(1, number("SELECT count(*) FROM backup_payload"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runInTransaction {
+                assertEquals(1, releasePage(pressure = true))
+                error("interrupt before commit")
+            }
+        }
+    }
+
     @Test fun encryptedQueuePreservesAcceptanceAndAccountsForPressureAcrossReopens() {
         val mark = BackupResponse("12:3", "00000000/000000FF", null, false)
         val rows = listOf(100L, 50L, 200L).map { QueueEntry(it, it, "synthetic-$it".toByteArray()) }
         open {
+            collectionModuleStateDao().upsert(CollectionModuleStateEntity(
+                AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id, true, "ACCEPTED", null, false, 1))
             openHelper.readableDatabase.query("PRAGMA cipher_version").use {
                 assertTrue(it.moveToFirst() && it.getString(0).isNotBlank())
             }
@@ -87,7 +110,7 @@ class BackupHoldDeviceTest {
                 captured.take(2).forEachIndexed { index, row ->
                     val receipt = if (index == 0) mark else mark.copy(accepted = "00000000/00000101")
                     assertTrue(holds.observe(receipt, upload = true))
-                    holds.save("USAGE:${row.id}", "USAGE:${row.queueKey}", 0, listOf(USAGE_EVENTS),
+                    holds.save(BackupRow("USAGE:${row.id}", "USAGE:${row.queueKey}", 0, listOf(USAGE_EVENTS)),
                         "2026-01-01T00:00:10Z", row.data, 1, 2, receipt)
                     queue.deleteEntry(row)
                 }
@@ -95,22 +118,7 @@ class BackupHoldDeviceTest {
             }
         }
         open {
-            runInTransaction {
-                val holds = BackupHolds(this, server)
-                val covered = mark.copy(boundary = "00000000/00000100")
-                holds.observe(mark.copy(boundary = mark.accepted), upload = false)
-                holds.settle()
-                assertEquals(2, number("SELECT count(*) FROM backup_copy"))
-                holds.observe(covered, upload = false)
-                holds.settle()
-                assertEquals(1, number("SELECT count(*) FROM backup_payload"))
-            }
-            assertThrows(IllegalStateException::class.java) {
-                runInTransaction {
-                    assertEquals(1, releasePage(openHelper.writableDatabase, pressure = true))
-                    error("interrupt before commit")
-                }
-            }
+            interruptPressureRelease(mark)
         }
         open {
             assertEquals(0, number("SELECT count(*) FROM release_span"))
@@ -119,7 +127,7 @@ class BackupHoldDeviceTest {
                 assertTrue(it.moveToFirst())
                 assertArrayEquals(rows[1].data, it.getBlob(0))
             }
-            runInTransaction { assertEquals(1, releasePage(openHelper.writableDatabase, pressure = true)) }
+            runInTransaction { assertEquals(1, releasePage(pressure = true)) }
         }
         open {
             assertEquals(0, number("SELECT count(*) FROM backup_payload"))
@@ -137,7 +145,7 @@ class BackupHoldDeviceTest {
             runInTransaction {
                 val holds = BackupHolds(this, server)
                 holds.observe(mark, upload = true)
-                holds.save("USAGE:1", "USAGE:1", 0, listOf(USAGE_EVENTS), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, mark)
+                holds.save(BackupRow("USAGE:1", "USAGE:1", 0, listOf(USAGE_EVENTS)), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, mark)
             }
             holdUnknownDecision(server, 1, 2)
         }
@@ -149,7 +157,7 @@ class BackupHoldDeviceTest {
                 val holds = BackupHolds(this, server)
                 holds.observe(mark.copy(boundary = "00000000/00000100"), upload = false)
                 holds.settle()
-                assertEquals(0, releasePage(openHelper.writableDatabase, pressure = true))
+                assertEquals(0, releasePage(pressure = true))
                 assertEquals(1, number("SELECT count(*) FROM backup_payload WHERE payload=X'01'"))
                 assertEquals(1, number("SELECT count(*) FROM backup_copy"))
             }
@@ -162,7 +170,7 @@ class BackupHoldDeviceTest {
             runInTransaction {
                 val holds = BackupHolds(this, server)
                 holds.observe(mark, upload = true)
-                holds.save("USAGE:1", "USAGE:1", 0, listOf(USAGE_EVENTS), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, mark)
+                holds.save(BackupRow("USAGE:1", "USAGE:1", 0, listOf(USAGE_EVENTS)), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, mark)
             }
         }
         open {
@@ -177,7 +185,7 @@ class BackupHoldDeviceTest {
                 val holds = BackupHolds(this, server)
                 assertFalse(holds.observe(mark.copy(boundary = "00000000/00000100"), upload = false))
                 holds.settle()
-                assertEquals(0, releasePage(openHelper.writableDatabase, pressure = true))
+                assertEquals(0, releasePage(pressure = true))
                 assertEquals(1, number("SELECT count(*) FROM backup_payload WHERE payload=X'01'"))
                 assertEquals(0, number("SELECT count(*) FROM release_count"))
             }
@@ -223,36 +231,8 @@ class BackupHoldDeviceTest {
         }
     }
 
-    @Test fun encryptedBurstSpansPagesAfterAPolicyHoldAndPreservesEveryFloatWord() {
-        val start = OffsetDateTime.parse("2026-09-24T10:00:00.001Z")
-        val light = SensorSampleEntry(UUID.randomUUID().toString(), "light", start.minusNanos(1).toString(),
-            "UTC", 2f, null, null, null, 1, "[2.0]")
-        // Positive and negative zero-sensitive and non-finite words must survive without JSON rounding.
-        val special = listOf(0x80000000, 0x7fc00001, 0x7fc01234, 0xffc05678, 0x7f800000,
-            0xff800000, 0x00000001, 0x80000001, 0x15ae43fd, 0x95ae43fd).map { it.toInt() }
-        val axes = (0..500).map { index ->
-            listOf(Float.fromBits(special.getOrNull(index) ?: (0x3f800000 + index)),
-                Float.fromBits(index + 1), Float.fromBits(0xbf800000.toInt() + index))
-        }
-        fun hex(value: Float) = value.toRawBits().toUInt().toString(16).padStart(8, '0')
-        val export = InstrumentationRegistry.getArguments().getString("exportSyntheticWords") == "true"
-        if (export) {
-            check(context.packageName == "com.bcm.chronicle.queueproof1213")
-            File(context.filesDir, "words-oracle.tsv").writeText(axes.joinToString("\n", postfix = "\n") { row ->
-                row.joinToString("\t") { hex(it) }
-            })
-        }
-        val readings = axes.mapIndexed { index, values ->
-            SensorSampleEntry(UUID.randomUUID().toString(), "accelerometer",
-                start.plusNanos(index * 10_000_000L).toString(), "UTC", values[0], values[1], values[2], null,
-                3, values.joinToString(prefix = "[", postfix = "]") {
-                    if (it.isFinite()) it.toString() else "bits:" + hex(it)
-                })
-        }
-        val words = (0..2).flatMap { axis -> axes.map { it[axis].toRawBits() } }
-        val accepted = BackupResponse("12:3", "00000000/000000FF", null, false, protobuf = true)
+    private fun burstApi(words: List<Int>, sent: MutableList<ByteArray>): RestrictedChronicleStudyApi {
         // Capture Retrofit's request before any DNS or socket access. No server or credential is involved.
-        val sent = mutableListOf<ByteArray>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val bytes = Buffer().also { checkNotNull(request.body).writeTo(it) }.readByteArray()
@@ -264,9 +244,49 @@ class BackupHoldDeviceTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(reply.toResponseBody()).build()
         }.build()
-        val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
+        return Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
             .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi))
             .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
+    }
+
+    private fun syntheticAxes(): List<List<Float>> {
+        // Positive and negative zero-sensitive and non-finite words must survive without JSON rounding.
+        val special = listOf(0x80000000, 0x7fc00001, 0x7fc01234, 0xffc05678, 0x7f800000,
+            0xff800000, 0x00000001, 0x80000001, 0x15ae43fd, 0x95ae43fd).map { it.toInt() }
+        return (0..500).map { index ->
+            listOf(Float.fromBits(special.getOrNull(index) ?: (0x3f800000 + index)),
+                Float.fromBits(index + 1), Float.fromBits(0xbf800000.toInt() + index))
+        }
+    }
+
+    private fun syntheticReadings(axes: List<List<Float>>, start: OffsetDateTime, export: Boolean): List<SensorSampleEntry> {
+        fun hex(value: Float) = value.toRawBits().toUInt().toString(16).padStart(8, '0')
+        if (export) {
+            check(context.packageName == "com.bcm.chronicle.queueproof1213")
+            File(context.filesDir, "words-oracle.tsv").writeText(axes.joinToString("\n", postfix = "\n") { row ->
+                row.joinToString("\t") { hex(it) }
+            })
+        }
+        return axes.mapIndexed { index, values ->
+            SensorSampleEntry(UUID.randomUUID().toString(), "accelerometer",
+                start.plusNanos(index * 10_000_000L).toString(), "UTC", values[0], values[1], values[2], null,
+                3, values.joinToString(prefix = "[", postfix = "]") {
+                    if (it.isFinite()) it.toString() else "bits:" + hex(it)
+                })
+        }
+    }
+
+    @Test fun encryptedBurstSpansPagesAfterAPolicyHoldAndPreservesEveryFloatWord() {
+        val start = OffsetDateTime.parse("2026-09-24T10:00:00.001Z")
+        val light = SensorSampleEntry(UUID.randomUUID().toString(), "light", start.minusNanos(1).toString(),
+            "UTC", 2f, null, null, null, 1, "[2.0]")
+        val axes = syntheticAxes()
+        val export = InstrumentationRegistry.getArguments().getString("exportSyntheticWords") == "true"
+        val readings = syntheticReadings(axes, start, export)
+        val words = (0..2).flatMap { axis -> axes.map { it[axis].toRawBits() } }
+        val accepted = BackupResponse("12:3", "00000000/000000FF", null, false, protobuf = true)
+        val sent = mutableListOf<ByteArray>()
+        val api = burstApi(words, sent)
         val study = UUID.randomUUID()
         fun ChronicleDb.encode(rows: List<SensorSampleEntry>, label: String? = null): ByteArray {
             val encoder = SensorBursts(this)
@@ -299,7 +319,7 @@ class BackupHoldDeviceTest {
                 for (row in listOf(light) + captured) {
                     val key = "SENSOR:${row.id}"
                     val module = if (row == light) SENSOR_LIGHT else SENSOR_ACCELEROMETER
-                    holds.save(key, key, 0, listOf(module), row.timestamp, serializeMalformedRow(row),
+                    holds.save(BackupRow(key, key, 0, listOf(module)), row.timestamp, serializeMalformedRow(row),
                         if (row == light) 2 else 3, if (row == light) 3 else 4, accepted)
                 }
                 sensorSampleDao().deleteByIds(listOf(light.id) + captured.map { it.id })
@@ -322,7 +342,7 @@ class BackupHoldDeviceTest {
             assertTrue(replay.all { it.burstSize == 501 && it.evidence.settingsVersion == 3 })
             assertArrayEquals(original, encode(replay.map { it.row as SensorSampleEntry }, "replay"))
             assertEquals(2, sent.size)
-            runInTransaction { assertEquals(0, releasePage(openHelper.writableDatabase, true)) }
+            runInTransaction { assertEquals(0, releasePage(true)) }
             assertEquals(502, number("SELECT count(*) FROM backup_copy WHERE lineage='12:3'"))
         }
     }
@@ -390,17 +410,7 @@ class BackupHoldDeviceTest {
         }
     }
 
-    @Test fun encryptedReplayKeepsTheOriginalCaptureAndWaitsForEveryDestination() {
-        val owner = server.copy(studyId = UUID.randomUUID().toString())
-        val id = UUID.randomUUID()
-        val sample = ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
-            appPackageName = "example.invalid", interactionType = "Activity Resumed",
-            timestamp = OffsetDateTime.parse("2026-09-24T10:00:00Z"), timezone = "UTC",
-            user = "fixture", applicationLabel = "fixture", clientEventId = id,
-            usageIdentityVersion = 2, uncertainReread = false)
-        val row = QueueEntry(1001L, 1L, JsonSerializer.serializeQueueEntry(listOf(sample)))
-        val evidence = UploadQueueEvidence("USAGE", row.queueKey, 5, 7, 1234, 1000, 1001, "original")
-        val bodies = mutableListOf<String>()
+    private fun usageApi(id: UUID, bodies: MutableList<String>): ChronicleStudyApi {
         // The terminal interceptor synthesizes the response without proceeding to any network transport.
         val client = OkHttpClient.Builder().addInterceptor(BackupResponse.interceptor).addInterceptor { chain ->
             val request = chain.request()
@@ -414,9 +424,23 @@ class BackupHoldDeviceTest {
                 .apply { if (bodies.size != 2) header("X-Chronicle-Accepted-LSN", "0/FF") }
                 .body(receipt.toResponseBody()).build()
         }.build()
-        val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
+        return Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
             .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi))
             .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(ChronicleStudyApi::class.java)
+    }
+
+    @Test fun encryptedReplayKeepsTheOriginalCaptureAndWaitsForEveryDestination() {
+        val owner = server.copy(studyId = UUID.randomUUID().toString())
+        val id = UUID.randomUUID()
+        val sample = ExtractedUsageEvent(eventType = fromInteractionType("Activity Resumed"),
+            appPackageName = "example.invalid", interactionType = "Activity Resumed",
+            timestamp = OffsetDateTime.parse("2026-09-24T10:00:00Z"), timezone = "UTC",
+            user = "fixture", applicationLabel = "fixture", clientEventId = id,
+            usageIdentityVersion = 2, uncertainReread = false)
+        val row = QueueEntry(1001L, 1L, JsonSerializer.serializeQueueEntry(listOf(sample)))
+        val evidence = UploadQueueEvidence("USAGE", row.queueKey, 5, 7, 1234, 1000, 1001, "original")
+        val bodies = mutableListOf<String>()
+        val api = usageApi(id, bodies)
         fun ChronicleDb.upload() = UploadExecutor(context, this) { api }.uploadForServer(owner, { false }) { }
         open {
             uploadServerDao().insert(owner)
@@ -437,7 +461,7 @@ class BackupHoldDeviceTest {
             assertEquals(evidence, page("original").single().evidence)
             assertTrue(page("reboot").isEmpty())
             assertEquals(1, upload())
-            runInTransaction { assertEquals(0, releasePage(openHelper.writableDatabase, true)) }
+            runInTransaction { assertEquals(0, releasePage(true)) }
         }
         open {
             assertEquals(0, upload())
@@ -446,7 +470,7 @@ class BackupHoldDeviceTest {
             assertEquals(1, number("SELECT sum(usageEventsUploaded) FROM upload_stats"))
             assertEquals(1, number("SELECT count(*) FROM backup_copy WHERE lineage='12:4'"))
             runInTransaction {
-                assertEquals(0, releasePage(openHelper.writableDatabase, true))
+                assertEquals(0, releasePage(true))
                 BackupHolds(this, owner).apply {
                     observe(BackupResponse("12:4", null, "00000000/00000100", false), false)
                     settle()

@@ -88,8 +88,17 @@ class UserIdentificationRowStateTest {
         } finally { controller.pause().stop().destroy() }
     }
 
-    private fun assertRowStatus(identify: Boolean, notifications: Boolean, status: String, blocked: Boolean = false) {
+    @Test fun requiredIdentificationKeepsAnswersAvailableEvenWithLocalPreferenceOff() {
+        assertRowStatus(false, true, app.getString(R.string.ds_status_required_collecting), required = true)
+    }
+
+    private fun assertRowStatus(identify: Boolean, notifications: Boolean, status: String, blocked: Boolean = false,
+        required: Boolean = false) {
         AuditStores.install(app, enrolled = true)
+        if (required) onPersistenceWorker {
+            val store = CollectionLoopStore.of(app)
+            store.save(listOf(store.loadAll().getValue(AndroidCollectionSource.USER_IDENTIFICATION).copy(requiredApplied = true)))
+        }
         // The channels Chronicle creates before its first prompt (reminder worker or first post).
         Utils.createNotificationChannel(app)
         onPersistenceWorker { EncryptedPrefsHelper.getEncryptedPrefs(app).edit().putBoolean(IDENTIFY_USER, identify).commit() }
@@ -120,11 +129,19 @@ class UserIdentificationRowStateTest {
             val toggleInSettings = host.findViewById<MaterialSwitch>(R.id.identifyUserSwitch)
             val settingsStatus = host.findViewById<TextView>(R.id.identifyUserStatus)
             val expectedSettingsStatus = when {
-                !identify -> R.string.identify_user_status_off
+                !identify && !required -> R.string.identify_user_status_off
                 !notifications -> R.string.identify_user_status_notification_recovery
                 else -> R.string.identify_user_status_active
             }
-            awaitDashboardUi(attempts = 1000) { settingsStatus.text == app.getString(expectedSettingsStatus) }
+            awaitDashboardUi(attempts = 1000) { settingsStatus.text.toString() == app.getString(expectedSettingsStatus) }
+            assertEquals(!required, toggleInSettings.isEnabled)
+            if (required) {
+                assertFalse(toggle.isEnabled)
+                for (id in listOf(R.id.deviceUserParticipant, R.id.deviceUserSomeoneElse, R.id.deviceUserUnset)) {
+                    val answer = host.findViewById<View>(id)
+                    assertTrue(answer.isShown && answer.isEnabled)
+                }
+            }
             if (blocked) assertFalse(toggleInSettings.isChecked) else assertTrue(toggleInSettings.isChecked)
         } finally { controller.pause().stop().destroy() }
     }

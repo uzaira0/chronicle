@@ -1,5 +1,6 @@
 package com.openlattice.chronicle
 
+
 import android.os.Bundle
 import android.content.Context
 import android.widget.Button
@@ -14,14 +15,14 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
 import com.openlattice.chronicle.preferences.EnrollmentSettings
+import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcomes
 import com.openlattice.chronicle.ui.storageFailureHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class UserIdentificationActivity : AppCompatActivity() {
-    private lateinit var participantUserBtn: Button
-    private lateinit var someoneElseUserBtn: Button
+    private lateinit var answerButtons: Map<Button, DeviceUser>
 
     private val saveState: SaveState by viewModels()
 
@@ -40,7 +41,10 @@ class UserIdentificationActivity : AppCompatActivity() {
             viewModelScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching {
                     TargetUserRouter.setTargetUser(appContext, user).also {
-                        if (it is ModuleResult.Ok) EnrolledWork.rescheduleSync(appContext)
+                        if (it is ModuleResult.Ok) {
+                            SharedDevicePromptOutcomes.of(appContext).answered()
+                            EnrolledWork.rescheduleSync(appContext)
+                        }
                     }
                 } }
                 saving = false
@@ -53,20 +57,19 @@ class UserIdentificationActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_user_identification)
 
-        participantUserBtn = findViewById(R.id.participant_user_btn)
-        someoneElseUserBtn = findViewById(R.id.someone_else_user_btn)
-        participantUserBtn.isEnabled = false
-        someoneElseUserBtn.isEnabled = false
+        answerButtons = linkedMapOf(
+            findViewById<Button>(R.id.participant_user_btn) to DeviceUser.STUDY_PARTICIPANT,
+            findViewById<Button>(R.id.someone_else_user_btn) to DeviceUser.SOMEONE_ELSE,
+        )
+        setAnswersEnabled(false)
         lifecycleScope.launch(storageFailureHandler()) {
             withContext(Dispatchers.IO) { EnrollmentSettings(applicationContext) }
-            participantUserBtn.isEnabled = !saveState.saving
-            someoneElseUserBtn.isEnabled = !saveState.saving
+            setAnswersEnabled(!saveState.saving)
         }
         saveState.outcome.observe(this) { outcome ->
             if (outcome == null) return@observe
             saveState.outcome.value = null
-            participantUserBtn.isEnabled = true
-            someoneElseUserBtn.isEnabled = true
+            setAnswersEnabled(true)
             lifecycleScope.launch(storageFailureHandler()) {
                 val result = outcome.getOrThrow()
                 if (result is ModuleResult.Ok) {
@@ -80,21 +83,13 @@ class UserIdentificationActivity : AppCompatActivity() {
             }
         }
 
-        // listeners
-        someoneElseUserBtn.setOnClickListener {
-            handleOnSave(it.id)
-        }
-
-        participantUserBtn.setOnClickListener {
-            handleOnSave(it.id)
+        answerButtons.forEach { (button, user) ->
+            button.setOnClickListener {
+                setAnswersEnabled(false)
+                saveState.save(applicationContext, user)
+            }
         }
     }
 
-    private fun handleOnSave(buttonId: Int) {
-        val targetUser = if (buttonId == R.id.someone_else_user_btn) DeviceUser.SOMEONE_ELSE else DeviceUser.STUDY_PARTICIPANT
-        participantUserBtn.isEnabled = false
-        someoneElseUserBtn.isEnabled = false
-
-        saveState.save(applicationContext, targetUser)
-    }
+    private fun setAnswersEnabled(enabled: Boolean) = answerButtons.keys.forEach { it.isEnabled = enabled }
 }

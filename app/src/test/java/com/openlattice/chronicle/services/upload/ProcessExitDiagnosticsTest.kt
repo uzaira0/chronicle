@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import android.app.ApplicationExitInfo
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
+import com.openlattice.chronicle.storage.DiagnosticDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,9 +37,13 @@ class ProcessExitDiagnosticsTest {
 
         assertEquals(now - 500, watermark)
         val byIssue = store.pending().groupBy { it.issue }
-        assertEquals(setOf("APP_CRASH", "APP_CRASH_NATIVE", "APP_ANR"), byIssue.keys)
+        assertEquals(setOf("APP_CRASH", "APP_CRASH_NATIVE", "APP_ANR", "PROCESS_EXIT"), byIssue.keys)
         assertEquals(2, byIssue.getValue("APP_CRASH").sumOf { it.count })
         assertEquals(1, byIssue.getValue("APP_ANR").sumOf { it.count })
+        // Every other reason is kept too, under its platform name.
+        assertEquals("USER_REQUESTED", byIssue.getValue("PROCESS_EXIT").single().detail?.exitReason)
+        // The contract sets exitReason on PROCESS_EXIT only; the named codes already say their reason.
+        assertNull(byIssue.getValue("APP_CRASH").first().detail?.exitReason)
         byIssue.values.flatten().forEach { bucket ->
             assertEquals("APP_RUNTIME", bucket.moduleFamily)
             assertNull(bucket.errorType)
@@ -48,6 +53,36 @@ class ProcessExitDiagnosticsTest {
         // A second pass with the advanced watermark adds nothing.
         recordProcessExits(store, exits, watermark)
         assertEquals(2, store.pending().filter { it.issue == "APP_CRASH" }.sumOf { it.count })
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34])
+    fun everyPlatformExitReasonHasItsNameAndALaterReasonKeepsItsNumber() {
+        val reasons = ApplicationExitInfo::class.java.fields.filter { it.name.startsWith("REASON_") }
+        reasons.forEach { assertEquals(it.name.removePrefix("REASON_"), exitReasonName(it.getInt(null))) }
+        assertEquals("REASON_99", exitReasonName(99))
+    }
+
+    /** Records upload with their detail but stay out of the participant's daily problem summary. */
+    @Test
+    fun recordOnlyOccurrencesKeepTheirDetailAndStayOutOfTheParticipantSummary() {
+        val store = LocalUploadDiagnosticsStore(MemoryPersistence())
+        val at = java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+        val detail = DiagnosticDetail(
+            readWindowStart = "2026-12-19T10:00:00Z",
+            readWindowEnd = "2026-12-19T10:15:00Z",
+            rowsReturned = 12,
+        )
+        val id = java.util.UUID.randomUUID().toString()
+        store.recordOperationalOnce(id, LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.USAGE_LOG_READ, at,
+            detail = detail)
+        store.recordOperationalOnce(id, LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.USAGE_LOG_READ, at,
+            detail = detail)
+        store.recordOperational(LocalUploadModuleFamily.USAGE_LIFECYCLE, LocalOperationalIssue.LOCAL_WRITE_FAILED, occurredAt = at)
+        assertEquals(detail, store.pending().single { it.issue == "USAGE_LOG_READ" }.detail)
+        assertEquals(2, store.pending().size)
+        assertEquals(listOf("LOCAL_WRITE_FAILED"), store.recent().map { it.issue })
+        assertEquals(setOf("USAGE_LOG_READ", "LOCAL_WRITE_FAILED"), store.toWireEvents(store.pending()).map { it.issueCode }.toSet())
     }
 
     @Test
@@ -87,6 +122,18 @@ class ProcessExitDiagnosticsTest {
         assertEquals(1, store.pending().single().count)
     }
 
+    @Test fun preRCrashDoesNotRecordWithoutConsent() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.createDeviceProtectedStorageContext()
+            .getSharedPreferences(PROCESS_EXIT_PREFS, android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        var chained = false
+        CrashTimestampHandler(prefs, { _, _ -> chained = true }) { false }
+            .uncaughtException(Thread.currentThread(), IllegalStateException())
+        assertTrue(chained)
+        assertTrue(prefs.all.isEmpty())
+    }
+
     @Test fun everyPreRCrashBeforeImportIsKept() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val prefs = context.createDeviceProtectedStorageContext()
@@ -95,7 +142,7 @@ class ProcessExitDiagnosticsTest {
         val original = Thread.getDefaultUncaughtExceptionHandler()
         try {
             Thread.setDefaultUncaughtExceptionHandler { _, _ -> }
-            installPreAndroid11CrashHandler(context)
+            Thread.setDefaultUncaughtExceptionHandler(CrashTimestampHandler(prefs, Thread.getDefaultUncaughtExceptionHandler()) { true })
             val handler = Thread.getDefaultUncaughtExceptionHandler()!!
             handler.uncaughtException(Thread.currentThread(), IllegalStateException("first"))
             Thread.sleep(2)
@@ -124,7 +171,7 @@ class ProcessExitDiagnosticsTest {
         val original = Thread.getDefaultUncaughtExceptionHandler()
         try {
             Thread.setDefaultUncaughtExceptionHandler(previous)
-            installPreAndroid11CrashHandler(context)
+            Thread.setDefaultUncaughtExceptionHandler(CrashTimestampHandler(prefs, Thread.getDefaultUncaughtExceptionHandler()) { true })
             Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(Thread.currentThread(), failure)
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(original)

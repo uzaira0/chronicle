@@ -33,7 +33,6 @@ import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
 import com.openlattice.chronicle.collection.AndroidCollectionSource.DEVICE_LIFECYCLE
 import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
-import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_AVAILABILITY
 import com.openlattice.chronicle.collection.AndroidCollectionSource.UPLOAD_DIAGNOSTICS
 import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS
 import com.openlattice.chronicle.collection.AndroidCollectionSource.USER_IDENTIFICATION
@@ -71,10 +70,10 @@ class PilotConsentJourneyTest {
     @get:Rule val workManagerRule = WorkManagerRule()
     private val context: Context = ApplicationProvider.getApplicationContext()
 
-    /** The pilot study's modules. Upload telemetry and sensor availability are operational: no consent step. */
+    /** The pilot study's modules; each has a consent step. */
     private val pilot = listOf(USAGE_EVENTS, USAGE_EVENTS_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION,
-        UPLOAD_DIAGNOSTICS, SENSOR_AVAILABILITY, BATTERY)
-    private val consentSteps = setOf(USAGE_EVENTS, USAGE_EVENTS_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION, BATTERY)
+        UPLOAD_DIAGNOSTICS, BATTERY)
+    private val consentSteps = setOf(USAGE_EVENTS, USAGE_EVENTS_ACTIVITY_CLASS, DEVICE_LIFECYCLE, USER_IDENTIFICATION, UPLOAD_DIAGNOSTICS, BATTERY)
     private val acks = Collections.synchronizedList(mutableListOf<AndroidCollectionAcknowledgment>())
     private var enrollCalls = 0
 
@@ -128,6 +127,7 @@ class PilotConsentJourneyTest {
                 assertEquals(CollectionOrientationActivity::class.java.name, wizard.component!!.className)
                 orientation(enrollment, wizard)
                 shadowOf(Looper.getMainLooper()).idle()
+                EnrollmentTestStores.answerSharedDeviceQuestion(context)
                 verify(db)
             } finally {
                 controller.pause().stop().destroy()

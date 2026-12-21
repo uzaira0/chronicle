@@ -46,6 +46,8 @@ import com.openlattice.chronicle.collection.state.eraseResearchSourceState
 import com.openlattice.chronicle.collection.directboot.DirectBootStop
 import com.openlattice.chronicle.collection.state.stopCounts
 import com.openlattice.chronicle.preferences.INVALID_STUDY_ID
+import com.openlattice.chronicle.utils.recoverCallFailure
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import java.net.HttpURLConnection
 import java.util.UUID
 
@@ -94,18 +96,22 @@ public class WithdrawalStateStore internal constructor(
         }
     }
 
-    public fun state(): WithdrawalState = try {
-        WithdrawalState.valueOf(prefs.getString(KEY_STATE, WithdrawalState.NONE.name).orEmpty())
-    } catch (error: RuntimeException) {
+    public fun state(): WithdrawalState = recoverLocalFailure({
+        try {
+            stateOrThrow()
+        } catch (error: ClassCastException) {
+            Log.e(TAG, "Invalid withdrawal state type", error)
+            WithdrawalState.NEEDS_SUPPORT
+        }
+    }) { error ->
         Log.e(TAG, "Invalid participant withdrawal state; requiring study support", error)
         WithdrawalState.NEEDS_SUPPORT
     }
 
     /** Used by persistence writers so a prefs read error remains retryable. */
-    public fun stateOrThrow(): WithdrawalState = try {
-        WithdrawalState.valueOf(prefs.getString(KEY_STATE, WithdrawalState.NONE.name).orEmpty())
-    } catch (error: IllegalArgumentException) {
-        WithdrawalState.NEEDS_SUPPORT
+    public fun stateOrThrow(): WithdrawalState {
+        val stored = prefs.getString(KEY_STATE, WithdrawalState.NONE.name)
+        return WithdrawalState.entries.firstOrNull { it.name == stored } ?: WithdrawalState.NEEDS_SUPPORT
     }
 
     public fun setState(state: WithdrawalState) {
@@ -185,8 +191,11 @@ public class WithdrawalStateStore internal constructor(
         return generated
     }
 
-    internal fun persistedWithdrawalRequestId(): String? =
+    internal fun persistedWithdrawalRequestId(): String? = try {
         prefs.getString(KEY_WITHDRAWAL_REQUEST_ID, null)
+    } catch (error: ClassCastException) {
+        throw IllegalStateException("Invalid withdrawal request identity type", error)
+    }
 
     public fun acknowledgedServerIds(): Set<Long> =
         prefs.getStringSet(KEY_ACKNOWLEDGED_SERVERS, emptySet()).orEmpty().mapNotNull(String::toLongOrNull).toSet()
@@ -362,7 +371,7 @@ public object ParticipantWithdrawalManager {
         val appContext = context.applicationContext
         val stateStore = WithdrawalStateStore(appContext)
         var createdRequest = false
-        try {
+        recoverLocalFailure({
             ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(ResearchPersistenceGate.PrivacyOperationKind.WITHDRAWAL)) {
                 if (stateStore.state() == WithdrawalState.NONE) {
                     val deletedCount = terminalCount(appContext)
@@ -377,7 +386,7 @@ public object ParticipantWithdrawalManager {
                 }
                 CollectionAckRetryQueue.of(appContext).clearForWithdrawal()
             }
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Unable to persist the withdrawal request", error)
             return false
         }
@@ -441,9 +450,9 @@ public class ParticipantWithdrawalWorker(
     override fun doWork(): Result {
         if (WithdrawalStateStore(applicationContext).state() != WithdrawalState.PENDING) return Result.success()
         ParticipantWithdrawalManager.enforceCollectionStopped(applicationContext)
-        val diagnostics = try {
+        val diagnostics = recoverLocalFailure({
             LocalUploadDiagnosticsStore.of(applicationContext)
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Unable to prepare withdrawal diagnostics erasure", error)
             return Result.retry()
         }
@@ -460,9 +469,9 @@ public class ParticipantWithdrawalWorker(
         var needsSupport = servers.isEmpty() && acknowledged.isEmpty()
         var ended = WithdrawalState.COMPLETE
         if (needsSupport) stateStore.requireServerDeletionSupport()
-        val withdrawalRequestId = try {
+        val withdrawalRequestId = recoverLocalFailure({
             stateStore.withdrawalRequestIdForRetry()
-        } catch (error: RuntimeException) {
+        }) { error ->
             Log.e(TAG, "Failed to persist the withdrawal request identity", error)
             return null
         }
@@ -470,12 +479,9 @@ public class ParticipantWithdrawalWorker(
         for (server in servers) {
             if (server.id in acknowledged) continue
             val apiKey = server.apiKey
-            if (apiKey.isNullOrBlank()) {
-                needsSupport = true
-                stateStore.requireServerDeletionSupport()
-                continue
-            }
-            when (requestWithdrawal(server, apiKey, withdrawalRequestId, stateStore) ?: return null) {
+            val result = if (apiKey.isNullOrBlank()) WithdrawalState.NEEDS_SUPPORT
+                else requestWithdrawal(server, apiKey, withdrawalRequestId, stateStore) ?: return null
+            when (result) {
                 WithdrawalState.NEEDS_SUPPORT -> {
                     needsSupport = true
                     stateStore.requireServerDeletionSupport()
@@ -494,11 +500,11 @@ public class ParticipantWithdrawalWorker(
      * for good); null: retried with the same request id.
      */
     private fun requestWithdrawal(server: UploadServerEntity, apiKey: String, requestId: String,
-                                  stateStore: WithdrawalStateStore): WithdrawalState? = try {
+                                  stateStore: WithdrawalStateStore): WithdrawalState? = recoverCallFailure({
         UploadWorker.getChronicleStudyApi(server.url).withdrawCurrentEnrollment(server.sourceRandomDeviceId, apiKey, requestId)
         stateStore.acknowledgeServer(server.id)
         WithdrawalState.COMPLETE
-    } catch (error: Exception) {
+    }) { error ->
         when {
             isEnrollmentCancelledRefusal(error) -> WithdrawalState.CANCELLED
                 .also { Log.w(TAG, "The study team cancelled this enrollment attempt; ending it") }
@@ -517,14 +523,14 @@ public class ParticipantWithdrawalWorker(
         val acknowledged = UploadQueueSingleFlight.withExclusiveMutation { requestWithdrawalAcknowledgments() }
             ?: return if (WithdrawalStateStore(applicationContext).state() == WithdrawalState.PENDING) Result.retry() else Result.success()
         var result: Result = Result.retry()
-        return try {
+        return recoverLocalFailure({
             ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(ResearchPersistenceGate.PrivacyOperationKind.WITHDRAWAL)) {
                 result = UploadQueueSingleFlight.withExclusiveMutation {
                     finishAcknowledgedWithdrawal(diagnostics, acknowledged)
                 }
             }
             result
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Acknowledged withdrawal cleanup will retry", error)
             Result.retry()
         }
@@ -539,11 +545,11 @@ public class ParticipantWithdrawalWorker(
         if (db.uploadServerDao().getConfiguredServer()?.let {
                 ResearchErasureFence.enrollmentKey(it)
             } != servers.singleOrNull()?.let(ResearchErasureFence::enrollmentKey)) return Result.retry()
-        return try {
+        return recoverLocalFailure({
             ParticipantWithdrawalManager.clearLocalEnrollment(appContext, diagnostics, servers, acknowledged.needsSupport,
                 acknowledged.ended)
             Result.success()
-        } catch (error: RuntimeException) {
+        }) { error ->
             Log.e(TAG, "Failed to clear local data or persist final withdrawal state", error)
             Result.retry()
         }

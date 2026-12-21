@@ -50,8 +50,8 @@ import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
 /**
- * The shared-phone prompt an unlock posts is tapped and answered through the real
- * Activity, labels the usage that follows it in the bytes the phone uploads. With CHRONICLE_ANDROID_IDENTITY_DIR set,
+ * The shared-phone prompt an unlock posts is tapped and answered through the real Activity; each answer is stored as a
+ * Shared Device Use span covering the usage that follows it, and the uploaded usage rows carry no answer. With CHRONICLE_ANDROID_IDENTITY_DIR set,
  * the uploaded bodies are written there for the backend ingestion/export half.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -108,12 +108,16 @@ class IdentityLabelUploadJourneyTest {
 
     /** One foreground app at the current instant, strictly after whatever came before. */
     private fun use(app: String): Long {
+        // The usage poll reads the host wall clock, which advancing SystemClock does not move: real time must pass so
+        // the row is after what came before and before the poll's exclusive end.
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        Thread.sleep(2)
         val at = System.currentTimeMillis()
         shadowOf(this.app.getSystemService(UsageStatsManager::class.java)).addEvent(ShadowUsageStatsManager.EventBuilder
             .buildEvent().setPackage(app).setClass("$app.Main").setEventType(UsageEvents.Event.ACTIVITY_RESUMED)
             .setTimeStamp(at).build())
         ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        Thread.sleep(2)
         fed[app] = at
         return at
     }
@@ -136,7 +140,7 @@ class IdentityLabelUploadJourneyTest {
             .associateBy { it.appPackageName }
     }
 
-    @Test fun eachAnswerLabelsTheUsageAfterItInTheUploadedBytes() {
+    @Test fun eachAnswerIsASpanCoveringTheUsageAfterIt() {
         unlockAndAnswer(R.id.participant_user_btn)
         use("example.participant")
         unlockAndAnswer(R.id.someone_else_user_btn)
@@ -148,11 +152,22 @@ class IdentityLabelUploadJourneyTest {
 
         val rows = pollAndUpload()
 
-        val expectedLabels = mapOf("example.participant" to "Study participant", "example.other" to "Someone else",
-            "example.back" to "Study participant", "example.unanswered" to "")
-        assertEquals(expectedLabels, rows.mapValues { it.value.user })
-        // in_app_activity_class is accepted: the platform poller keeps each event's own Activity class.
-        assertEquals(expectedLabels.mapValues { "${it.key}.Main" }, rows.mapValues { it.value.activityClass })
+        // Contract section 2: usage rows carry no answer and no activity class; each answer is its own Shared Device
+        // Use row, a span from the answer until the screen turned off or the next answer.
+        assertEquals(fed.keys, rows.keys)
+        uploaded.forEach { body -> org.junit.Assert.assertFalse(String(body).contains("\"user\"")) }
+        org.junit.Assert.assertTrue(rows.values.all { it.serviceClass == null })
+        val spans = ChronicleDb.getInstance(app).openHelper.readableDatabase
+            .query("SELECT answer, appliesFrom, appliesUntil FROM shared_device_use_samples ORDER BY answeredAt").use { cursor ->
+                generateSequence { if (cursor.moveToNext()) Triple(cursor.getString(0), cursor.getString(1), cursor.getString(2)) else null }.toList()
+            }
+        assertEquals(listOf("Study Participant", "Someone Else", "Study Participant"), spans.map { it.first })
+        spans.forEach { (_, from, until) -> org.junit.Assert.assertTrue("$from < $until", Instant.parse(from) < Instant.parse(until)) }
+        // Each package was used inside the span of the answer given just before it.
+        listOf("example.participant", "example.other", "example.back").forEachIndexed { index, pkg ->
+            val at = Instant.ofEpochMilli(fed.getValue(pkg))
+            org.junit.Assert.assertTrue(pkg, Instant.parse(spans[index].second) <= at && at < Instant.parse(spans[index].third))
+        }
         assertEquals("each event keeps the instant it happened", fed, rows.mapValues { it.value.timestamp.toInstant().toEpochMilli() })
         System.getenv("CHRONICLE_ANDROID_IDENTITY_DIR")?.let(::File)?.let { dir ->
             dir.mkdirs()

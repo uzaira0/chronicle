@@ -48,17 +48,17 @@ import org.robolectric.Shadows.shadowOf
 import com.openlattice.chronicle.collection.settings.androidSettings
 
 /** Locked-boot collection: snapshot-gated start, one encrypted file, consent-gated drain at unlock. */
-class DirectBootBufferTest : ResearchErasureTestFixture() {
-    private val module = AndroidCollectionSource.SENSOR_ACCELEROMETER
+abstract class DirectBootBufferFixture : ResearchErasureTestFixture() {
+    protected val module = AndroidCollectionSource.SENSOR_ACCELEROMETER
 
-    private fun sample(id: String, type: AndroidSensorType = AndroidSensorType.accelerometer) = SensorSampleEntry(id, type.name,
+    protected fun sample(id: String, type: AndroidSensorType = AndroidSensorType.accelerometer) = SensorSampleEntry(id, type.name,
         "2026-07-15T18:18:09.282Z", "UTC", 0.1f, -9.8f, 0.02f, null, 3)
 
-    private fun quarantined(): List<File> = directBootBufferDir(context).listFiles().orEmpty()
+    protected fun quarantined(): List<File> = directBootBufferDir(context).listFiles().orEmpty()
         .filter { it.name.startsWith("corrupt-") }
 
     /** Unlocked refresh, then a locked runtime write through the service's direct-boot sink. */
-    private fun collectWhileLocked(vararg ids: String): File {
+    protected fun collectWhileLocked(vararg ids: String): File {
         SensorSettings(context).applyResolvedSensors(mapOf(AndroidSensorType.accelerometer to
             AndroidSensorSetting(sensors = setOf(AndroidSensorType.accelerometer))))
         DirectBootSnapshotWriter.refresh(context)
@@ -68,7 +68,7 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
         return File(directBootBufferDir(context), "buffer-$owner.bin").also { assertTrue(it.length() > 0) }
     }
 
-    private fun lockedBootStarts(): Int {
+    protected fun lockedBootStarts(): Int {
         shadowOf(context.getSystemService(UserManager::class.java)).setUserUnlocked(false)
         var starts = 0
         val counting = object : ContextWrapper(context) {
@@ -82,7 +82,9 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
         }
         return starts
     }
+}
 
+class DirectBootRetirementTest : DirectBootBufferFixture() {
     private fun declineRequiredUsage() {
         val usage = AndroidCollectionSource.USAGE_EVENTS
         stopOnPersistenceWorker {
@@ -211,7 +213,9 @@ class DirectBootBufferTest : ResearchErasureTestFixture() {
         assertFalse(file.exists())
         assertTrue(directBootBufferDir(context).listFiles().orEmpty().none { it.name.startsWith("stopped-") })
     }
+}
 
+class DirectBootBufferTest : DirectBootBufferFixture() {
     @Test fun lockedBootThenUnlockQueuesTheBufferedRows() {
         val file = collectWhileLocked("a", "b")
         assertEquals(1, lockedBootStarts())

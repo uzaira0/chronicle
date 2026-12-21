@@ -4,7 +4,9 @@ import com.openlattice.chronicle.security.CallDeadline
 import com.openlattice.chronicle.security.InvitedServerCa
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
+import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionAckRetryQueue
@@ -15,6 +17,7 @@ import com.openlattice.chronicle.collection.state.eraseResearchSourceState
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
 import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.services.upload.EnrollmentConsentWait
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.UNPROCESSABLE_PAYLOAD_STATUS
 import com.openlattice.chronicle.services.upload.UploadWorker
@@ -33,6 +36,7 @@ import com.openlattice.chronicle.storage.UploadServerDao
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.hasRecoverableIssuedEnrollment
 import com.openlattice.chronicle.utils.Utils
+import com.openlattice.chronicle.utils.recoverCallFailure
 import java.net.HttpURLConnection
 import java.util.UUID
 
@@ -51,6 +55,8 @@ internal enum class EnrollmentRecoveryResult {
     STUDY_CHANGED,
 
     PARTICIPANT_DEVICE_ALREADY_ENROLLED,
+    /** The study already has as many participants as its limit allows; the participant contacts the study team. */
+    PARTICIPANT_LIMIT_REACHED,
     /** The server cannot serve this app version's request (an API contract mismatch); only the study team can fix it. */
     SERVER_INCOMPATIBLE,
 
@@ -77,6 +83,8 @@ internal fun enrollmentRefusal(error: Throwable): EnrollmentRecoveryResult? {
         EnrollmentAttemptContracts.ENROLLMENT_STUDY_CHANGED_CODE -> EnrollmentRecoveryResult.STUDY_CHANGED
         EnrollmentAttemptContracts.PARTICIPANT_DEVICE_ALREADY_ENROLLED_CODE ->
             EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED
+        // The study's participant limit (StudyLimits.participantLimit) is reached: contact the study team.
+        EnrollmentAttemptContracts.PARTICIPANT_LIMIT_REACHED_CODE -> EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED
         else -> when (status) {
             // Configuration can be temporarily unavailable while the study is edited; keep the exact attempt.
             HttpURLConnection.HTTP_CONFLICT -> null
@@ -108,10 +116,11 @@ private const val TAG = "EnrollmentRecovery"
  * proposed device credential live only in SQLCipher; every retry reuses the exact bound request.
  */
 internal object EnrollmentRecoveryManager {
-    fun resumeIfNeeded(context: Context): EnrollmentRecoveryResult {
+    /** [onServerAccepted] runs once the server issues this phone's key, before local setup and its acknowledgment. */
+    fun resumeIfNeeded(context: Context, onServerAccepted: () -> Unit = {}): EnrollmentRecoveryResult {
         val appContext = context.applicationContext
         var issuedEnrollmentFound = false
-        return try {
+        return recoverCallFailure({
             val dao = ChronicleDb.getInstance(appContext).uploadServerDao()
             val issued = dao.getRecoverableIssuedEnrollment()
             if (issued != null) {
@@ -119,14 +128,14 @@ internal object EnrollmentRecoveryManager {
                 return recoverIssuedEnrollment(appContext, dao, issued)
             }
             val pending = dao.getRecoverablePendingEnrollment()
-            if (pending != null) return recoverPendingEnrollment(appContext, dao, pending)
+            if (pending != null) return recoverPendingEnrollment(appContext, dao, pending, onServerAccepted)
             // No enrollment owns a root that an earlier process stored: its invitation ended with that process.
             if (dao.getConfiguredServer() == null) InvitedServerCa.clear(appContext, InvitedServerCa.INHERITED_TRUST_GENERATION)
             if (dao.getEnabledServer() != null) EnrolledWork.reconcile(appContext)
             // An enrollment the study team cancelled after its key installed is shown as cancelled until the next.
             if (WithdrawalStateStore(appContext).state() == WithdrawalState.CANCELLED) EnrollmentRecoveryResult.CANCELLED
             else EnrollmentRecoveryResult.NONE
-        } catch (error: Exception) {
+        }) { error ->
             // Do not attach the exception: network/serialization failures can retain request data.
             Log.e(TAG, "Enrollment recovery failed closed (${error.javaClass.simpleName})")
             if (issuedEnrollmentFound || enrollmentAttempt {
@@ -139,7 +148,7 @@ internal object EnrollmentRecoveryManager {
     /** Sent attempts retain their credential until the server acknowledges withdrawal. */
     fun cancelPendingAttempt(context: Context): Boolean {
         val appContext = context.applicationContext
-        return try {
+        return recoverCallFailure({
             val dao = ChronicleDb.getInstance(appContext).uploadServerDao()
             if (
                 dao.getRecoverableIssuedEnrollment() != null ||
@@ -154,7 +163,7 @@ internal object EnrollmentRecoveryManager {
             } else {
                 deleteExactPendingAttempt(context, dao, pending)
             }
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Pending enrollment cancellation failed (${error.javaClass.simpleName})")
             false
         }
@@ -166,6 +175,7 @@ private fun recoverPendingEnrollment(
     context: Context,
     dao: UploadServerDao,
     row: UploadServerEntity,
+    onServerAccepted: () -> Unit,
 ): EnrollmentRecoveryResult {
     val recovery = validateRecoveryState(row)
     val pending = recovery?.let { pendingRequest(row) }
@@ -179,7 +189,7 @@ private fun recoverPendingEnrollment(
         }
     }
 
-    return replayEnrollmentRequest(context, dao, row, recovery, pending)
+    return replayEnrollmentRequest(context, dao, row, recovery, pending, onServerAccepted)
 }
 
 /**
@@ -195,6 +205,7 @@ private fun replayEnrollmentRequest(
     row: UploadServerEntity,
     recovery: RecoveryState,
     pending: PendingEnrollmentReplayRequest,
+    onServerAccepted: () -> Unit,
 ): EnrollmentRecoveryResult {
     val firstRequest = pending.firstRequestAtEpochMillis == null
     val sourceDevice = decodePendingEnrollmentSourceDevice(pending) ?: return cleanupPendingEnrollment(context, dao, pending)
@@ -207,7 +218,7 @@ private fun replayEnrollmentRequest(
             firstRequestAtEpochMillis = requireNotNull(request.firstRequestAtEpochMillis),
         ) != 1
     ) return EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED
-    val response = enrollmentAttempt { CallDeadline.within(CallDeadline.INTERACTIVE_TIMEOUT_MS) {
+    fun send() = enrollmentAttempt { CallDeadline.within(CallDeadline.INTERACTIVE_TIMEOUT_MS) {
         UploadWorker.getChronicleStudyApi(request.serverUrl).enroll(
             UUID.fromString(request.studyId),
             request.participantId,
@@ -219,28 +230,73 @@ private fun replayEnrollmentRequest(
             request.proposedApiKey,
         )
     } }
-    return response.fold(
+    val answer = sendWhileConsentCopySaves(dao, request, ::send) ?: return EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED
+    return answer.response.fold(
         onSuccess = { issued ->
             if (issued.apiKey == request.proposedApiKey) {
+                onServerAccepted()
                 promotePendingEnrollment(context, dao, row, recovery, request, issued.hardStopGeneration, issued.purgeCutoff)
             } else {
                 cleanupPendingEnrollment(context, dao, request)
             }
         },
         onFailure = { error ->
-            val status = uploadHttpStatus(error)
-            val ended = enrollmentRefusal(error)
-            if (ended != null) {
-                Log.w(TAG, "Enrollment refused (HTTP $status): $ended")
-                val neverBound = ended == EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED ||
-                    firstRequest && ended in REFUSED_BEFORE_BINDING
-                cleanupPendingEnrollment(context, dao, request, ended, withdraw = !neverBound)
-            } else {
-                Log.w(TAG, "Enrollment replay will retry (HTTP $status, ${error.javaClass.simpleName})")
-                EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED
-            }
+            endRefusedOrRetry(context, dao, request, error, onlyRequest = firstRequest && answer.retries == 0)
         },
     )
+}
+
+/** The server's last answer to an enrollment request and how many times it was re-sent while the server waited. */
+private class EnrollmentAnswer(val response: Result<EnrollmentResponse>, val retries: Int)
+
+/**
+ * Sends the request, then re-sends it while the server holds it to save the consent copy. Waits on the enrollment
+ * executor, outside the persistence gate and each network deadline; the whole wait is bounded by time rather than by a
+ * count of retries. Null when the wait was interrupted or the pending attempt changed, so it must be retried.
+ */
+private fun sendWhileConsentCopySaves(
+    dao: UploadServerDao,
+    request: PendingEnrollmentReplayRequest,
+    send: () -> Result<EnrollmentResponse>,
+): EnrollmentAnswer? {
+    val sentAt = SystemClock.elapsedRealtime()
+    var response = send()
+    var retries = 0
+    while (response.exceptionOrNull()?.cause is EnrollmentConsentWait &&
+        SystemClock.elapsedRealtime() - sentAt < EnrollmentConsentWait.LIMIT_MS) {
+        SystemClock.sleep(EnrollmentConsentWait.DELAY_MS)
+        val unchanged = !Thread.currentThread().isInterrupted &&
+            dao.getRecoverablePendingEnrollment()?.let(::pendingRequest) == request
+        if (!unchanged) return null
+        retries++
+        response = send()
+    }
+    Log.i(TAG, "Enrollment request answered after ${SystemClock.elapsedRealtime() - sentAt} ms and $retries retries")
+    return EnrollmentAnswer(response, retries)
+}
+
+/**
+ * A final refusal ends the attempt, withdrawing it unless the server never bound it ([onlyRequest]: this attempt's
+ * single request was refused before binding); any other failure keeps it for an exact replay.
+ */
+private fun endRefusedOrRetry(
+    context: Context,
+    dao: UploadServerDao,
+    request: PendingEnrollmentReplayRequest,
+    error: Throwable,
+    onlyRequest: Boolean,
+): EnrollmentRecoveryResult {
+    val status = uploadHttpStatus(error)
+    val ended = enrollmentRefusal(error)
+    if (ended == null) {
+        Log.w(TAG, "Enrollment replay will retry (HTTP $status, ${error.javaClass.simpleName})")
+        return EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED
+    }
+    Log.w(TAG, "Enrollment refused (HTTP $status): $ended")
+    val neverBound = ended == EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED ||
+        ended == EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED ||
+        onlyRequest && ended in REFUSED_BEFORE_BINDING
+    return cleanupPendingEnrollment(context, dao, request, ended, withdraw = !neverBound)
 }
 
 // This issued-response record belongs only to the reservation that won the credential CAS.

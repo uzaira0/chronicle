@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.upload
 
+import com.openlattice.chronicle.collection.state.eraseModuleAuxiliaryState
 import com.openlattice.chronicle.storage.DiagnosticDeliveryState
 import android.app.Application
 import android.content.Context
@@ -20,6 +21,7 @@ import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.LifecycleStateEntity
 import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
 import com.openlattice.chronicle.storage.UploadDiagnosticEntity
 import com.openlattice.chronicle.storage.UploadServerEntity
@@ -62,6 +64,24 @@ class UploadDiagnosticsUploaderTest {
     }
     @After fun close() { db.close(); EnrollmentTestStores.db = null; EnrollmentTestStores.prefs = null }
 
+    @Test fun declinedDiagnosticsBlockBothRecordingAndDelivery() = onPersistenceWorker {
+        val store = LocalUploadDiagnosticsStore.of(context)
+        val source = AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+        val dao = db.collectionModuleStateDao()
+        val accepted = checkNotNull(dao.get(source.id))
+        store.recordFailure(LocalUploadModuleFamily.APP_RUNTIME, IllegalStateException())
+        assertEquals(1, store.pending().size)
+        dao.upsert(accepted.copy(decision = "DECLINED"))
+        db.recordDeletions(server, mapOf(("battery" to "STOP") to 2))
+        assertEquals(null, db.pendingReleases(server))
+        store.recordFailure(LocalUploadModuleFamily.APP_RUNTIME, IllegalStateException())
+        assertEquals(1, store.pending().size)
+        assertEquals(0, UploadDiagnosticsUploader(context, db).execute { throw it })
+        assertEquals(1, store.pending().size)
+        eraseModuleAuxiliaryState(context, source)
+        assertTrue(store.pending().isEmpty())
+    }
+
     @Test fun delayedEmptyPollQueuesOneIntervalWithNoLossCounter() = onPersistenceWorker {
         val start = OffsetDateTime.parse("2026-10-08T12:00:00Z")
         val end = start.plusDays(11)
@@ -98,15 +118,24 @@ class UploadDiagnosticsUploaderTest {
         assertEquals(5L, PendingUploadCounter.deletedAtStop(context, db))
     }
 
+    @Test fun unreadableReleaseDateLeavesTheCounterQueuedAndReportsFailure() = onPersistenceWorker {
+        val count = LifecycleStateEntity("dropped:${server.backupDestination}:2026-02-30:battery", "1", 0L)
+        db.lifecycleStateDao().upsert(count)
+        val failures = mutableListOf<Exception>()
+        assertEquals(1, UploadDiagnosticsUploader(context, db).execute { failures.add(it) })
+        assertEquals(1, failures.size)
+        assertEquals(count, db.lifecycleStateDao().get(count.key))
+    }
+
     @Test fun releaseOnlyUploadRequiresBothReceiptAndMarkAndReplaysOnReplacement() = onPersistenceWorker {
         val sql = db.openHelper.writableDatabase
         val mark = BackupResponse("17:2", "00000001/000000FF", "00000000/000000AB", false)
         db.runInTransaction {
             val holds = BackupHolds(db, server)
             holds.observe(mark, true)
-            holds.save("BATTERY:b", "BATTERY:b", 0, listOf(AndroidCollectionSource.BATTERY),
+            holds.save(BackupRow("BATTERY:b", "BATTERY:b", 0, listOf(AndroidCollectionSource.BATTERY)),
                 "2026-02-03T01:00:00+02:00", byteArrayOf(1), null, null, mark)
-            assertEquals(1, releasePage(sql, true))
+            assertEquals(1, db.releasePage(true))
         }
         val batch = checkNotNull(db.pendingReleases(server))
         val span = batch.releaseSpans.single()
@@ -173,9 +202,9 @@ class UploadDiagnosticsUploaderTest {
             val mark = BackupResponse("17:2", "00000001/000000FF", null, false)
             val holds = BackupHolds(db, server)
             holds.observe(mark, true)
-            holds.save("ACK:old", "ACK:old", 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+            holds.save(BackupRow("ACK:old", "ACK:old", 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS)),
                 at.toString(), byteArrayOf(1), 1, 2, mark)
-            assertEquals(1, releasePage(db.openHelper.writableDatabase, true))
+            assertEquals(1, db.releasePage(true))
         }
         val report = checkNotNull(db.pendingReleases(server))
         assertEquals(loss, report.lossCounts.single { it.reason == "dropped" })

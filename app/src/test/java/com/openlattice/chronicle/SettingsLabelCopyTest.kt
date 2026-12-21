@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import java.util.Locale
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,11 +16,11 @@ import org.robolectric.annotation.Config
 /**
  * The battery and "Keep Chronicle Active" dialogs tell the participant which Settings switch to use, so
  * each Android version must quote the label that version's Settings shows. Labels are AOSP
- * Settings / PermissionController strings at android-N.0.0_r1 (Spanish: values-es):
+ * Settings / PermissionController strings at the matching releases (Latin American Spanish: values-es-rUS, plus Samsung One UI 8):
  *  - 8–14: IGNORE_BATTERY_OPTIMIZATION_SETTINGS opens "Battery optimization" (high_power_apps), whose
  *    filter starts on "Not optimized"; the per-app dialog offers "Don’t optimize" (ignore_optimizations_on).
  *  - 15+: the intent opens "App battery usage" (AppBatteryUsageActivity, app_battery_usage_title), the app
- *    page has "Allow background usage", then "Unrestricted".
+ *    page offers "Unrestricted", sometimes behind "Allow background usage".
  *  - Hibernation: 11 has the switch under App info > Permissions ("Remove permissions if app isn’t used");
  *    12 "Remove permissions and free up space"; 13–14 "Pause app activity if unused"; 15+ (app archiving
  *    on) "Manage app if unused".
@@ -33,11 +34,21 @@ class SettingsLabelCopyTest {
         val sdk = Build.VERSION.SDK_INT
         for (language in listOf("en", "es")) {
             val localized = app.createConfigurationContext(
-                Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) })
+                Configuration(app.resources.configuration).apply { setLocale(Locale.forLanguageTag(if (language == "es") "es-CL" else language)) })
             check(language, "battery", localized.getString(R.string.battery_optimization_exemption),
                 battery(language, sdk), BATTERY.getValue(language).values.flatten())
             if (sdk >= Build.VERSION_CODES.R) {
-                check(language, "hibernation", localized.getString(R.string.hibernation_exemption),
+                val text = localized.getString(R.string.hibernation_exemption)
+                assertTrue(if (language == "es") "no se abre con regularidad" in text else "not opened regularly" in text)
+                val spanish = language == "es"
+                if (spanish) assertEquals("Mantener Chronicle activa", localized.getString(R.string.hibernation_exemption_header))
+                assertEquals(sdk >= 31, if (spanish) "la pausa y le quita los permisos" in text else "pauses it" in text)
+                assertTrue(if (spanish) "Puede llamarse" in text else "It may be called" in text)
+                if (sdk >= 31) {
+                    assertTrue(if (spanish) "Información de la aplicación" in text else "App info" in text)
+                    assertFalse(if (spanish) "Permisos" in text else "Permissions" in text)
+                }
+                check(language, "hibernation", text,
                     hibernation(language, sdk), HIBERNATION.getValue(language).values.flatten())
             }
         }
@@ -52,7 +63,6 @@ class SettingsLabelCopyTest {
 
     private fun battery(language: String, sdk: Int) = BATTERY.getValue(language).let {
         when {
-            sdk >= 36 && "36" in it -> it.getValue("36")
             sdk >= 35 -> it.getValue("35")
             else -> it.getValue("26")
         }
@@ -70,14 +80,11 @@ class SettingsLabelCopyTest {
         val BATTERY = mapOf(
             "en" to mapOf(
                 "26" to listOf("Battery optimization", "\"All apps\"", "\"Don’t optimize\""),
-                "35" to listOf("App battery usage", "\"Allow background usage\"", "\"Unrestricted\""),
+                "35" to listOf("\"Allow background usage\"", "\"Unrestricted\""),
             ),
             "es" to mapOf(
-                "26" to listOf("Optimización de batería", "\"Todas las aplicaciones\"", "\"No optimizar\""),
-                "35" to listOf("Uso de batería en la aplicación", "\"Permitir uso en segundo plano\"",
-                    "\"Sin restricciones\""),
-                "36" to listOf("Uso de batería de la aplicación", "\"Permitir uso en segundo plano\"",
-                    "\"Sin restricciones\""),
+                "26" to listOf("Optimización de la batería", "\"Todas las apps\"", "\"No optimizar\""),
+                "35" to listOf("\"Permitir uso en segundo plano\"", "\"Sin restricciones\"", "\"No restringido\""),
             ),
         )
         val HIBERNATION = mapOf(
@@ -88,10 +95,10 @@ class SettingsLabelCopyTest {
                 "35" to listOf("\"Manage app if unused\""),
             ),
             "es" to mapOf(
-                "30" to listOf("Permisos", "\"Quitar permisos si la aplicación no se utiliza\""),
+                "30" to listOf("Permisos", "\"Quitar los permisos si la app está en desuso\""),
                 "31" to listOf("\"Quitar permisos y liberar espacio\""),
-                "33" to listOf("\"Pausar actividad de la aplicación si no se usa\""),
-                "35" to listOf("\"Gestionar la aplicación si no se usa\""),
+                "33" to listOf("\"Pausar actividad en la app si no se usa\""),
+                "35" to listOf("\"Administrar la app si no se usa\"", "\"Administrar aplicación no usada\""),
             ),
         )
     }

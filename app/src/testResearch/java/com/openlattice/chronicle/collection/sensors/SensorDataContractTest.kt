@@ -11,10 +11,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.UUID
 
 /**
@@ -99,6 +100,7 @@ class SensorDataContractTest {
             }
         })
 
+        val zone = ZoneId.systemDefault()
         val baseTime = OffsetDateTime.parse("2026-06-07T13:05:00-05:00")
         controller.start()
         AndroidSensorType.values().forEachIndexed { index, sensor ->
@@ -119,8 +121,9 @@ class SensorDataContractTest {
             val values = valuesFor(sensor).toList()
 
             assertNotNull("$sensor id must be a UUID", UUID.fromString(row.id))
-            assertEquals("$sensor timestamp", baseTime.plusSeconds(index.toLong()), OffsetDateTime.parse(row.timestamp))
-            assertFalse("$sensor timezone must be populated", row.timezone.isBlank())
+            val instant = baseTime.plusSeconds(index.toLong()).toInstant()
+            assertEquals("$sensor timestamp", OffsetDateTime.ofInstant(instant, zone), OffsetDateTime.parse(row.timestamp))
+            assertEquals("$sensor timezone", zone.id, row.timezone)
             assertEquals("$sensor full raw values", values, parseSensorValues(row.valuesJson))
             assertNullableFloat("$sensor x", values.getOrNull(0), row.x)
             assertNullableFloat("$sensor y", values.getOrNull(1), row.y)
@@ -165,26 +168,26 @@ class SensorDataContractTest {
 
     @Test
     fun uploadModelRejectsMalformedRowsInsteadOfCorruptingValues() {
-        assertThrows<IllegalArgumentException>("bad sensor enum") {
+        assertThrows("bad sensor enum", IllegalArgumentException::class.java) {
             sensorEntry(AndroidSensorType.accelerometer, sensorTypeOverride = "missingSensor").toAndroidSensorSample()
         }
-        assertThrows<java.time.format.DateTimeParseException>("bad timestamp") {
+        assertThrows("bad timestamp", java.time.format.DateTimeParseException::class.java) {
             sensorEntry(AndroidSensorType.accelerometer, timestamp = "not-a-time").toAndroidSensorSample()
         }
-        assertThrows<IllegalArgumentException>("values must be bracketed") {
+        assertThrows("values must be bracketed", IllegalArgumentException::class.java) {
             sensorEntry(AndroidSensorType.accelerometer, valuesJsonOverride = "1.0,2.0,3.0").toAndroidSensorSample()
         }
-        assertThrows<IllegalArgumentException>("values must be numeric") {
+        assertThrows("values must be numeric", IllegalArgumentException::class.java) {
             sensorEntry(AndroidSensorType.accelerometer, valuesJsonOverride = "[1.0, nope, 3.0]").toAndroidSensorSample()
         }
-        assertThrows<IllegalArgumentException>("values must be finite") {
+        assertThrows("values must be finite", IllegalArgumentException::class.java) {
             sensorEntry(AndroidSensorType.accelerometer, valuesJsonOverride = "[1.0, NaN, 3.0]").toAndroidSensorSample()
         }
-        assertThrows<IllegalArgumentException>("values must respect the maximum sensor width") {
+        assertThrows("values must respect the maximum sensor width", IllegalArgumentException::class.java) {
             val tooMany = (0..16).joinToString(prefix = "[", postfix = "]") { it.toString() }
             sensorEntry(AndroidSensorType.accelerometer, valuesJsonOverride = tooMany).toAndroidSensorSample()
         }
-        assertThrows<IllegalArgumentException>("values JSON is bounded before token allocation") {
+        assertThrows("values JSON is bounded before token allocation", IllegalArgumentException::class.java) {
             val oversized = "[" + "1,".repeat(300) + "1]"
             sensorEntry(AndroidSensorType.accelerometer, valuesJsonOverride = oversized).toAndroidSensorSample()
         }
@@ -226,17 +229,6 @@ class SensorDataContractTest {
         } else {
             assertNotNull(label, actual)
             assertEquals(label, expected, actual!!, 0.0001f)
-        }
-    }
-
-    private inline fun <reified T : Throwable> assertThrows(label: String, block: () -> Unit) {
-        try {
-            block()
-            fail("Expected ${T::class.java.simpleName}: $label")
-        } catch (e: Throwable) {
-            if (e !is T) {
-                throw AssertionError("Expected ${T::class.java.simpleName} for $label, got ${e::class.java.simpleName}", e)
-            }
         }
     }
 }

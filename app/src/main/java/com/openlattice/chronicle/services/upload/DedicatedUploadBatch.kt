@@ -35,13 +35,14 @@ internal class DedicatedUploadBatch<T : Any, D : Any>(
     private val db: ChronicleDb,
     private val server: UploadServerEntity,
     private val source: DedicatedUploadSource<T, D>,
+    private val rowType: Class<T>,
     private val stopped: () -> Boolean = { false },
 ) {
     /** @return 1 when the stream failed and its rows stay queued, otherwise 0. */
     fun execute(onFailure: ((Exception) -> Unit)? = null): Int {
         if (!DistributionUploadPolicy.allows(source.table)) return 0
         val removeFinished = deleteFinishedRows(source.idOf, source.deleteByIds)
-        val upload = QueueUpload(context, db, server, object : QueueStream<T, D> {
+        val upload = QueueUpload(context, db, server, rowType, object : QueueStream<T, D> {
             override val table = source.table
             override val elementType = source.elementType
             override fun next(limit: Int) = source.getOldest(limit)

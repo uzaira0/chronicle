@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
 import androidx.work.WorkManager
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.api.ChronicleStudyApi
@@ -35,7 +34,6 @@ import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -98,20 +96,15 @@ class NotificationsWorkerTest {
         ))
         val worker = { NotificationsWorker(context, auditWorkerParameters()).doWork() }
         assertEquals(ListenableWorker.Result.success(), worker())
-        if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-            val first = reminderAlarms(context).single().triggerAtMs
-            val now = Instant.now()
-            val today = now.atZone(santiago).toLocalDate()
-            val expected = listOf(today, today.plusDays(1)).flatMap { day -> listOf(12, 19).map { day.atTime(it, 0).atZone(santiago).toInstant() } }
-                .filter { it > now }.minOf { it }
-            assertEquals(expected.toEpochMilli(), first)
-            assertEquals(ListenableWorker.Result.success(), worker())
-            assertEquals(first, reminderAlarms(context).single().triggerAtMs)
-            assertEquals(2, reads)
-        } else {
-            assertEquals(0, reminderAlarms(context).size)
-            assertEquals(0, reads)
-        }
+        val first = reminderAlarms(context).single().triggerAtMs
+        val now = Instant.now()
+        val today = now.atZone(santiago).toLocalDate()
+        val expected = listOf(today, today.plusDays(1)).flatMap { day -> listOf(12, 19).map { day.atTime(it, 0).atZone(santiago).toInstant() } }
+            .filter { it > now }.minOf { it }
+        assertEquals(expected.toEpochMilli(), first)
+        assertEquals(ListenableWorker.Result.success(), worker())
+        assertEquals(first, reminderAlarms(context).single().triggerAtMs)
+        assertEquals(2, reads)
     }
 
     /**
@@ -119,7 +112,6 @@ class NotificationsWorkerTest {
      * and the phone arms it only while its own shared-device switch is on; turned off, the armed survey alarm is cancelled.
      */
     @Test fun surveyReminderIsArmedOnlyForASharedPhoneInAStudyThatIdentifiesUsers() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         val questionnaire = MobileReminderForm(ParticipantFormKind.QUESTIONNAIRE, UUID.randomUUID(), "Check-in", "FREQ=DAILY;BYHOUR=9")
         val survey = MobileReminderForm(ParticipantFormKind.APP_USAGE, null, "Daily survey",
             "FREQ=DAILY;BYHOUR=12,19;BYMINUTE=0;BYSECOND=0", timeZone = "UTC", unansweredDays = true)
@@ -143,7 +135,6 @@ class NotificationsWorkerTest {
      * status, no settings generation change); it asks the status poll, which applies the status with its windows.
      */
     @Test fun aStatusChangeInTheReminderManifestIsLeftToTheStatusPoll() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         manifest = MobileReminderConfiguration(ParticipationStatus.PAUSED, emptyList())
         val generation = ResearchErasureFence(context).settingsGeneration()
         assertEquals(ListenableWorker.Result.success(), NotificationsWorker(context, auditWorkerParameters()).doWork())
@@ -158,7 +149,6 @@ class NotificationsWorkerTest {
      * corrected schedule.
      */
     @Test fun anUnresolvableRecurrenceArmsNothingAndDoesNotRetry() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         manifest = MobileReminderConfiguration(ParticipationStatus.ENROLLED, listOf(
             MobileReminderForm(ParticipantFormKind.APP_USAGE, null, "Daily survey", "FREQ=SOMETIMES;BYHOUR=12",
                 timeZone = "America/Santiago", unansweredDays = true),
@@ -174,7 +164,6 @@ class NotificationsWorkerTest {
      * the retry after space is freed arms it and closes that episode.
      */
     @Test fun aSurveyReminderThatCannotBeSavedIsDisarmedReportedAndArmedOnTheRetry() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         manifest = MobileReminderConfiguration(ParticipationStatus.ENROLLED, listOf(
             MobileReminderForm(ParticipantFormKind.APP_USAGE, null, "Daily survey",
                 "FREQ=DAILY;BYHOUR=12,19;BYMINUTE=0;BYSECOND=0", timeZone = "America/Santiago", unansweredDays = true),
@@ -200,7 +189,6 @@ class NotificationsWorkerTest {
 
     /** The GET is the only reminder read: no status falls back to a code-minting call. */
     @Test fun refusedScheduleReadsFailWithoutAnotherCall() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         for (code in listOf(404, 405, 500, 401, 403, 429)) {
             readFailure = httpFailure(code)
             val readsBefore = reads
@@ -211,7 +199,6 @@ class NotificationsWorkerTest {
     }
 
     private fun assertRetriesWithoutPost(failure: Exception) {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         readFailure = failure
         val readsBefore = reads
         val result = NotificationsWorker(context, auditWorkerParameters()).doWork()
@@ -236,7 +223,6 @@ class NotificationsWorkerTest {
      * reminder is not armed under a retired admission, and the run retries.
      */
     @Test fun aStorageFailureElsewhereDuringTheFetchLeavesTheReminderForTheRetry() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         manifest = MobileReminderConfiguration(ParticipationStatus.ENROLLED, listOf(dailySurvey))
         duringRead = { ResearchPersistenceGate.closeForPersistenceFailure() }
         assertEquals(ListenableWorker.Result.retry(), NotificationsWorker(context, auditWorkerParameters()).doWork())
@@ -244,14 +230,13 @@ class NotificationsWorkerTest {
         assertEquals(emptySet<Int>(), EnrollmentSettings(context).getMobileReminderRequestCodes())
     }
 
-    /** The server lists a form kind Android never reminds about: the run fails and arms nothing, the daily survey included. */
-    @Test fun aReminderKindAndroidDoesNotShowArmsNothing() {
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
+    /** Each form kind Android never reminds about is skipped on its own; the daily survey beside it is still armed. */
+    @Test fun eachReminderKindAndroidDoesNotShowIsSkipped() {
         for (kind in listOf(ParticipantFormKind.TIME_USE_DIARY, ParticipantFormKind.PORTAL, ParticipantFormKind.ENROLLMENT)) {
             manifest = MobileReminderConfiguration(ParticipationStatus.ENROLLED,
                 listOf(dailySurvey, MobileReminderForm(kind, UUID.randomUUID(), "Other", "FREQ=DAILY;BYHOUR=9")))
-            assertEquals("$kind", ListenableWorker.Result.failure(), NotificationsWorker(context, auditWorkerParameters()).doWork())
-            assertEquals("$kind", 0, reminderAlarms(context).size)
+            assertEquals("$kind", ListenableWorker.Result.success(), NotificationsWorker(context, auditWorkerParameters()).doWork())
+            assertEquals("$kind", 1, reminderAlarms(context).size)
         }
     }
 }

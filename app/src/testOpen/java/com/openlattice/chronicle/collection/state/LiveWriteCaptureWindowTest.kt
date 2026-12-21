@@ -9,20 +9,20 @@ import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.WorkManagerRule
+import com.openlattice.chronicle.publishSystemStickyBroadcast
 import com.openlattice.chronicle.collection.battery.BatteryTelemetryModuleHolder
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.device.ConnectivityStateModuleHolder
 import com.openlattice.chronicle.collection.device.DeviceSettingsModuleHolder
 import com.openlattice.chronicle.data.HardStop
-import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleReceiver
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.time.ServerClock
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -72,29 +72,34 @@ class LiveWriteCaptureWindowTest {
         db.close()
     }
 
+    /** A plug change is a Battery row (contract section 3); written live after an offline restart it stays local. */
     @Test fun powerBroadcastAfterOfflineRestartKeepsTheObservationLocal() {
+        publishSystemStickyBroadcast(context, Intent(Intent.ACTION_BATTERY_CHANGED)
+            .putExtra(BatteryManager.EXTRA_LEVEL, 50).putExtra(BatteryManager.EXTRA_SCALE, 100)
+            .putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_USB)
+            .putExtra(BatteryManager.EXTRA_TEMPERATURE, 200).putExtra(BatteryManager.EXTRA_VOLTAGE, 4000))
         DeviceLifecycleReceiver().onReceive(context, Intent(Intent.ACTION_POWER_CONNECTED))
         awaitLifecycleWrite()
 
-        assertTrue(db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).isEmpty())
-        val heldRows = db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName)
+        assertEquals(0, db.batterySampleDao().count())
+        val heldRows = db.localDataQuarantineDao().forSource(UploadQueueTable.BATTERY.tableName)
         assertEquals("An admitted live callback must retain the disputed capture", 1, heldRows.size)
         val held = heldRows.single()
         assertEquals(AMBIGUOUS_CAPTURE_CLOCK, held.reason)
-        val event = JsonSerializer.deserializeQueueEntry(held.rawData).single() as ExtractedUsageEvent
-        assertTrue(event.timestamp.toInstant().toEpochMilli() < stop)
+        val row = org.json.JSONObject(held.rawData.toString(Charsets.UTF_8))
+        assertEquals("POWER_CONNECTED", row.getString("trigger"))
+        assertTrue(OffsetDateTime.parse(row.getString("timestamp")).toInstant().toEpochMilli() < stop)
         assertTrue(db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)).isNotEmpty())
 
         measureCurrentBoot()
         DeviceLifecycleReceiver().onReceive(context, Intent(Intent.ACTION_POWER_DISCONNECTED))
         awaitLifecycleWrite()
-        assertEquals(1, db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).size)
-        assertEquals(1, db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName).size)
+        assertEquals(1, db.batterySampleDao().count())
+        assertEquals(1, db.localDataQuarantineDao().forSource(UploadQueueTable.BATTERY.tableName).size)
     }
 
-    @Suppress("DEPRECATION")
     @Test fun freshDeviceStateSnapshotsAfterOfflineRestartStayLocal() {
-        context.sendStickyBroadcast(Intent(Intent.ACTION_BATTERY_CHANGED)
+        publishSystemStickyBroadcast(context, Intent(Intent.ACTION_BATTERY_CHANGED)
             .putExtra(BatteryManager.EXTRA_LEVEL, 50).putExtra(BatteryManager.EXTRA_SCALE, 100)
             .putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_USB)
             .putExtra(BatteryManager.EXTRA_TEMPERATURE, 200).putExtra(BatteryManager.EXTRA_VOLTAGE, 4000))

@@ -145,7 +145,7 @@ class UploadStatusStepTest : ResearchErasureTestFixture() {
         val after = serverPause + 5 * minute
         for ((table, pair) in ids) for ((id, at) in listOf(pair.first to before, pair.second to after)) when (table) {
             UploadQueueTable.USAGE -> db.queueEntryData().insertEntry(QueueEntry(at, 1,
-                JsonSerializer.serializeQueueEntry(listOf(event(at + skew).copy(activityClass = id)))))
+                JsonSerializer.serializeQueueEntry(listOf(event(at + skew).copy(applicationLabel = id)))))
             UploadQueueTable.BATTERY -> db.batterySampleDao().insertAll(listOf(BatterySampleEntry(id, phone(at), "UTC", 50,
                 BatteryChargingState.CHARGING.name, BatteryPlugType.AC.name, 250, 4000, BatteryHealth.GOOD.name)))
             UploadQueueTable.CONNECTIVITY_STATE -> db.connectivityStateSampleDao().insertAll(listOf(ConnectivityStateSampleEntry(
@@ -166,7 +166,7 @@ class UploadStatusStepTest : ResearchErasureTestFixture() {
     private fun queued(table: UploadQueueTable): Set<String> = if (table == UploadQueueTable.USAGE) {
         db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 1_000)
             .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
-            .mapNotNull { it.activityClass }.toSet()
+            .map { it.applicationLabel }.toSet() // App Usage rows carry no activity class: the label names the row
     } else db.openHelper.readableDatabase.query("SELECT id FROM `${table.tableName}`").use { rows ->
         buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
     }

@@ -39,4 +39,14 @@ class UsageEventsChronicleSensorTest {
         assertEquals("every type through 31 but None is named", emptyList<Int>(),
             (1..31).filter { usageInteractionType(it).startsWith("Unknown importance:") })
     }
+
+    /** Every `ActivityInfo.CONFIG_*` bit has its platform name; a bit added later keeps its value instead of vanishing. */
+    @Test
+    fun configurationFieldsAreNamedAndAnUnknownBitIsKept() {
+        assertEquals(listOf("orientation", "screenSize"), configurationFieldNames(0x0080 or 0x0400))
+        assertEquals(listOf("locales", "layoutDirection", "fontScale"), configurationFieldNames(0x0004 or 0x2000 or 0x40000000))
+        assertEquals(listOf("assetsPaths"), configurationFieldNames(0x80000000.toInt()))
+        assertEquals(listOf("0x00010000"), configurationFieldNames(0x00010000))
+        assertEquals(emptyList<String>(), configurationFieldNames(0))
+    }
 }

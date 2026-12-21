@@ -27,7 +27,6 @@ object RetiredModuleIds {
         "device_lifecycle" to AndroidCollectionSource.DEVICE_LIFECYCLE,
         "user_identification" to AndroidCollectionSource.USER_IDENTIFICATION,
         "upload_telemetry" to AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
-        "sensor_availability" to AndroidCollectionSource.SENSOR_AVAILABILITY,
         "questionnaire" to AndroidCollectionSource.QUESTIONNAIRE,
         "battery_telemetry" to AndroidCollectionSource.BATTERY,
         "sensor_accelerometer" to AndroidCollectionSource.SENSOR_ACCELEROMETER,

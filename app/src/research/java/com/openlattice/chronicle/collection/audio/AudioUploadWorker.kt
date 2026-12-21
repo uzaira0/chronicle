@@ -145,9 +145,9 @@ class AudioUploadWorkerDelegate(
     }
 
     /** Uploads one retained stream and removes only acknowledged, valid rows. */
-    internal fun <T : Any, D : Any> uploadStream(
+    internal inline fun <reified T : Any, D : Any> uploadStream(
         servers: List<UploadServerEntity>, source: DedicatedUploadSource<T, D>,
-    ): Int = DedicatedUploadBatch(context, db, servers.single(), source, stopped).execute()
+    ): Int = DedicatedUploadBatch(context, db, servers.single(), source, T::class.java, stopped).execute()
 }
 
 /** Schedules the periodic [AudioUploadWorker]. Idempotent; constrained to run only with network. */

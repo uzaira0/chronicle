@@ -6,69 +6,96 @@ import com.openlattice.chronicle.collection.state.WindowDecision
 import com.openlattice.chronicle.collection.state.enrollmentIdentity
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
-import com.openlattice.chronicle.storage.*
+import com.openlattice.chronicle.storage.APPLIED_DECISION_PREFIX
+import com.openlattice.chronicle.storage.ActivityRecognitionSampleEntry
+import com.openlattice.chronicle.storage.AppNetworkUsageSampleEntry
+import com.openlattice.chronicle.storage.AudioActivitySampleEntry
+import com.openlattice.chronicle.storage.AudioContentSampleEntry
+import com.openlattice.chronicle.storage.BatterySampleEntry
+import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.ConnectivityStateSampleEntry
+import com.openlattice.chronicle.storage.DELIVERED_DECISION_PREFIX
+import com.openlattice.chronicle.storage.DeviceSettingsSampleEntry
+import com.openlattice.chronicle.storage.HealthMetricSampleEntry
+import com.openlattice.chronicle.storage.InAppSectionSampleEntry
+import com.openlattice.chronicle.storage.InteractionSampleEntry
+import com.openlattice.chronicle.storage.NotificationActivitySampleEntry
+import com.openlattice.chronicle.storage.NotificationSampleEntry
+import com.openlattice.chronicle.storage.QueueEntry
+import com.openlattice.chronicle.storage.RETIRED_BACKUP_PREFIX
+import com.openlattice.chronicle.storage.SENSOR_CUTOFF_HOLD
+import com.openlattice.chronicle.storage.SensorSampleEntry
+import com.openlattice.chronicle.storage.SharedDeviceUseSampleEntry
+import com.openlattice.chronicle.storage.SleepSampleEntry
+import com.openlattice.chronicle.storage.SystemEventSampleEntry
+import com.openlattice.chronicle.storage.UploadQueueEvidence
+import com.openlattice.chronicle.storage.UploadQueueTable
+import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.storage.captureClockEvidence
+import com.openlattice.chronicle.storage.capturedMillis
+import com.openlattice.chronicle.storage.deserializeMalformedRow
 
 // SensorCapture and android_sensor_bursts accept at most this many readings per burst.
 // A burst is one protobuf item, irrespective of the number of SQL pages storing its readings.
 private const val MAX_SENSOR_BURST_READINGS = 32_000
+
+/** Row classes of the queue tables a replay can decode. Tables missing here are not replayed. */
+private val REPLAY_ROW_TYPES: Map<UploadQueueTable, Class<*>> = mapOf(
+    UploadQueueTable.BATTERY to BatterySampleEntry::class.java,
+    UploadQueueTable.SENSOR to SensorSampleEntry::class.java,
+    UploadQueueTable.INTERACTION to InteractionSampleEntry::class.java,
+    UploadQueueTable.AUDIO_ACTIVITY to AudioActivitySampleEntry::class.java,
+    UploadQueueTable.AUDIO_CONTENT to AudioContentSampleEntry::class.java,
+    UploadQueueTable.NOTIFICATION_ACTIVITY to NotificationActivitySampleEntry::class.java,
+    UploadQueueTable.SLEEP to SleepSampleEntry::class.java,
+    UploadQueueTable.ACTIVITY_RECOGNITION to ActivityRecognitionSampleEntry::class.java,
+    UploadQueueTable.HEALTH_CONNECT to HealthMetricSampleEntry::class.java,
+    UploadQueueTable.CONNECTIVITY_STATE to ConnectivityStateSampleEntry::class.java,
+    UploadQueueTable.APP_NETWORK_USAGE to AppNetworkUsageSampleEntry::class.java,
+    UploadQueueTable.DEVICE_SETTINGS to DeviceSettingsSampleEntry::class.java,
+    UploadQueueTable.SYSTEM_EVENTS to SystemEventSampleEntry::class.java,
+    UploadQueueTable.IN_APP_SECTIONS to InAppSectionSampleEntry::class.java,
+    UploadQueueTable.NOTIFICATIONS to NotificationSampleEntry::class.java,
+    UploadQueueTable.SHARED_DEVICE_USE to SharedDeviceUseSampleEntry::class.java,
+)
 
 /** A replay is read directly from the hold. It must never replace a live queue row with a reused key. */
 internal class BackupReplay(
     val item: String, val position: Int, val payload: ByteArray, val evidence: UploadQueueEvidence,
     val burst: Long?, val burstSize: Int, table: UploadQueueTable,
 ) {
-    val row by lazy(LazyThreadSafetyMode.NONE) { decode(table) }
+    val row by lazy(LazyThreadSafetyMode.NONE) { if (table == UploadQueueTable.USAGE) decodeUsage() else decodeRow(table) }
 
-    private fun decode(table: UploadQueueTable): Any? {
-        if (table == UploadQueueTable.USAGE) {
-            val key = evidence.rowId.split(':')
-            val sample = JsonSerializer.deserializeQueueEntry(payload).single() as ExtractedUsageEvent
-            check(item == "USAGE:${sample.clientEventId}")
-            if (DistributionUploadPolicy.holds(sample)) return null
-            return UsageItem(QueueEntry(key[0].toLong(), key[1].toLong(), payload), position, sample)
-        }
-        val type = when (table) {
-            UploadQueueTable.BATTERY -> BatterySampleEntry::class.java
-            UploadQueueTable.SENSOR -> SensorSampleEntry::class.java
-            UploadQueueTable.INTERACTION -> InteractionSampleEntry::class.java
-            UploadQueueTable.AUDIO_ACTIVITY -> AudioActivitySampleEntry::class.java
-            UploadQueueTable.AUDIO_CONTENT -> AudioContentSampleEntry::class.java
-            UploadQueueTable.NOTIFICATION_ACTIVITY -> NotificationActivitySampleEntry::class.java
-            UploadQueueTable.SLEEP -> SleepSampleEntry::class.java
-            UploadQueueTable.ACTIVITY_RECOGNITION -> ActivityRecognitionSampleEntry::class.java
-            UploadQueueTable.HEALTH_CONNECT -> HealthMetricSampleEntry::class.java
-            UploadQueueTable.CONNECTIVITY_STATE -> ConnectivityStateSampleEntry::class.java
-            UploadQueueTable.APP_NETWORK_USAGE -> AppNetworkUsageSampleEntry::class.java
-            UploadQueueTable.DEVICE_SETTINGS -> DeviceSettingsSampleEntry::class.java
-            else -> return null
-        }
+    private fun decodeUsage(): UsageItem? {
+        val key = evidence.rowId.split(':')
+        val sample = JsonSerializer.deserializeQueueEntry(payload).single() as ExtractedUsageEvent
+        check(item == "USAGE:${sample.clientEventId}")
+        if (DistributionUploadPolicy.holds(sample)) return null
+        return UsageItem(QueueEntry(key[0].toLong(), key[1].toLong(), payload), position, sample)
+    }
+
+    private fun decodeRow(table: UploadQueueTable): Any? {
+        val type = REPLAY_ROW_TYPES[table] ?: return null
         val row = checkNotNull(deserializeMalformedRow(payload, type))
-        if (row is SensorSampleEntry && row.sensorType in DistributionUploadPolicy.heldSensorTypes) return null
-        return row
+        return row.takeUnless { it is SensorSampleEntry && it.sensorType in DistributionUploadPolicy.heldSensorTypes }
     }
 }
 
 private fun Cursor.longOrNull(column: Int) = if (isNull(column)) null else getLong(column)
 
-/** Only an earlier acceptance for this destination can be replayed. A missing v9 key is never reconstructed. */
-internal fun ChronicleDb.replayPage(server: UploadServerEntity, table: UploadQueueTable,
-                                    windows: QueueCaptureWindows, limit: Int,
-                                    delayed: List<String> = emptyList(),
-                                    eligible: (BackupReplay) -> Boolean = { true }): List<BackupReplay> {
-    val current = uploadServerDao().getById(server.id) ?: return emptyList()
-    if (!current.enabled || !current.enrollmentSetupComplete || current.backupDestination != server.backupDestination ||
-        current.enrollmentIdentity() != server.enrollmentIdentity() || current.url != server.url ||
-        current.enrollmentIssuedAtEpochMillis != server.enrollmentIssuedAtEpochMillis) return emptyList()
-    val prefix = "${table.name}:"
-    // Probe the indexed retired lineages. Normal uploads should not scan a day's worth of current holds.
-    val retired = "$RETIRED_BACKUP_PREFIX${server.backupDestination}:"
-    // A new timeline can make earlier copies replayable again. Keep the saved JSON request
-    // together before LIMIT. Protobuf pages already return exactly one complete burst.
-    val preferred = delayed.takeIf { it.size in 1..limit }?.map { prefix + it }.orEmpty()
+/** The hold may replay only for the same enabled, fully enrolled destination. */
+private fun UploadServerEntity.replayableFor(server: UploadServerEntity): Boolean {
+    if (!enabled || !enrollmentSetupComplete) return false
+    val sameEnrollment = enrollmentIdentity() == server.enrollmentIdentity() &&
+        enrollmentIssuedAtEpochMillis == server.enrollmentIssuedAtEpochMillis
+    return sameEnrollment && backupDestination == server.backupDestination && url == server.url
+}
+
+private fun replayQuery(table: UploadQueueTable, prefix: String, preferred: List<String>): String {
     val identity = if (table == UploadQueueTable.USAGE) "c.queueKey || substr(c.item,${prefix.length})" else "c.item"
     val priority = if (preferred.isEmpty()) "" else
         "CASE WHEN o.burstSeq IS NULL AND ($identity) IN (${preferred.joinToString(",") { "?" }}) THEN 0 ELSE 1 END,"
-    val query = """SELECT p.item,p.position,p.payload,p.captured,c.queueKey,c.settingsVersion,
+    return """SELECT p.item,p.position,p.payload,p.captured,c.queueKey,c.settingsVersion,
         c.decisionSeq,c.queuedByServerMillis,c.serverCaptureStartMillis,c.serverCaptureEndMillis,c.captureClockEpoch,
         o.burstSeq,o.burstSize FROM backup_copy c JOIN backup_payload p USING(item)
         JOIN backup_status s USING(destination) LEFT JOIN capture_order o ON o.queueKey=c.queueKey
@@ -82,46 +109,106 @@ internal fun ChronicleDb.replayPage(server: UploadServerEntity, table: UploadQue
         AND c.lineage IN (SELECT substr(key,?) FROM lifecycle_state WHERE key GLOB ?)
         AND (o.burstSeq IS NULL OR (s.protobuf=1 AND o.burstSize BETWEEN 1 AND $MAX_SENSOR_BURST_READINGS))
         ORDER BY $priority o.burstSeq,p.seq,p.position,p.item LIMIT ? OFFSET ?"""
-    require(limit > 0)
-    var offset = 0L
-    val page = mutableListOf<BackupReplay>()
-    // SQL pages bound reads, not burst membership. Carry one candidate burst across pages.
-    // A missing, held or mismatched member disqualifies only that burst.
-    var jsonBytes = 0L
-    while (true) {
-        val args = arrayOf<Any?>(server.backupDestination, "$prefix*", retired.length + 1, "$retired*",
-            *preferred.toTypedArray(), limit, offset)
-        openHelper.readableDatabase.query(query, args).use { rows ->
-            while (rows.moveToNext()) {
-                val evidence = UploadQueueEvidence(table.name, rows.getString(4).removePrefix(prefix),
-                    rows.longOrNull(5)?.toInt(), rows.longOrNull(6), rows.longOrNull(7), rows.longOrNull(8),
-                    rows.longOrNull(9), rows.getString(10))
-                val time = capturedMillis(rows.getString(3)) ?: continue
-                if (!windows.empty && windows.decide(time, evidence.queuedByServerMillis,
-                        evidence.captureClockEvidence) != WindowDecision.KEEP) continue
-                val burst = rows.longOrNull(11)
-                if (page.isNotEmpty() && burst != page.first().burst) {
-                    if (page.first().burst == null) return page
-                    page.clear()
-                }
-                val first = page.firstOrNull()
-                if (first != null && (first.evidence.settingsVersion != evidence.settingsVersion ||
-                        first.evidence.decisionSeq != evidence.decisionSeq || first.burstSize != rows.getInt(12))) continue
-                val copy = BackupReplay(rows.getString(0), rows.getInt(1), rows.getBlob(2), evidence,
-                    burst, rows.getInt(12), table)
-                if (!eligible(copy)) continue
-                // A protobuf burst's local JSON can be much larger than its wire form. Keep at
-                // most one bounded group and let CollectedUploadBody.protobuf check its actual bytes.
-                if (burst == null) {
-                    jsonBytes += copy.payload.size
-                    if (page.isNotEmpty() && jsonBytes > CollectedUploadBody.ROW_BATCH_BUDGET_BYTES) return page
-                }
-                page.add(copy)
-                if (burst != null && page.size == copy.burstSize) return page
-            }
-            if (page.isNotEmpty() && page.first().burst == null) return page
-            if (rows.count < limit) return emptyList()
-            offset += rows.count
+}
+
+/**
+ * Collects one replay page across SQL pages. SQL pages bound reads, not burst membership: one candidate burst is
+ * carried across pages, and a missing, held or mismatched member disqualifies only that burst.
+ */
+private class ReplayPageCollector(
+    private val table: UploadQueueTable,
+    private val prefix: String,
+    private val windows: QueueCaptureWindows,
+    private val eligible: (BackupReplay) -> Boolean,
+) {
+    private val page = mutableListOf<BackupReplay>()
+    private var jsonBytes = 0L
+
+    /** Reads one SQL page. Returns the finished replay page, or null when the next SQL page is needed. */
+    fun read(rows: Cursor, limit: Int): List<BackupReplay>? {
+        while (rows.moveToNext()) {
+            offer(rows)?.let { return it }
         }
+        if (page.isNotEmpty() && page.first().burst == null) return page
+        return if (rows.count < limit) emptyList() else null
+    }
+
+    private fun offer(rows: Cursor): List<BackupReplay>? {
+        val evidence = UploadQueueEvidence(table.name, rows.getString(4).removePrefix(prefix),
+            rows.longOrNull(5)?.toInt(), rows.longOrNull(6), rows.longOrNull(7), rows.longOrNull(8),
+            rows.longOrNull(9), rows.getString(10))
+        if (!inWindow(rows, evidence)) return null
+        val burst = rows.longOrNull(11)
+        if (jsonGroupEnds(burst)) return page
+        val copy = BackupReplay(rows.getString(0), rows.getInt(1), rows.getBlob(2), evidence,
+            burst, rows.getInt(12), table)
+        return if (matchesGroup(copy) && eligible(copy)) add(copy) else null
+    }
+
+    private fun inWindow(rows: Cursor, evidence: UploadQueueEvidence): Boolean {
+        val time = capturedMillis(rows.getString(3)) ?: return false
+        return windows.empty ||
+            windows.decide(time, evidence.queuedByServerMillis, evidence.captureClockEvidence) == WindowDecision.KEEP
+    }
+
+    /** A row of another burst ends a JSON group, or discards the incomplete burst collected so far. */
+    private fun jsonGroupEnds(burst: Long?): Boolean {
+        val first = page.firstOrNull() ?: return false
+        if (burst == first.burst) return false
+        if (first.burst == null) return true
+        page.clear()
+        return false
+    }
+
+    private fun matchesGroup(copy: BackupReplay): Boolean {
+        val first = page.firstOrNull() ?: return true
+        return first.evidence.settingsVersion == copy.evidence.settingsVersion &&
+            first.evidence.decisionSeq == copy.evidence.decisionSeq && first.burstSize == copy.burstSize
+    }
+
+    private fun add(copy: BackupReplay): List<BackupReplay>? {
+        // A protobuf burst's local JSON can be much larger than its wire form. Keep at
+        // most one bounded group and let CollectedUploadBody.protobuf check its actual bytes.
+        if (copy.burst == null) {
+            jsonBytes += copy.payload.size
+            if (page.isNotEmpty() && jsonBytes > CollectedUploadBody.ROW_BATCH_BUDGET_BYTES) return page
+        }
+        page.add(copy)
+        return page.takeIf { copy.burst != null && page.size == copy.burstSize }
+    }
+}
+
+/** Only an earlier acceptance for this destination can be replayed. A missing v9 key is never reconstructed. */
+internal fun ChronicleDb.replayPage(server: UploadServerEntity, table: UploadQueueTable,
+                                    windows: QueueCaptureWindows, limit: Int,
+                                    delayed: List<String> = emptyList(),
+                                    eligible: (BackupReplay) -> Boolean = { true }): List<BackupReplay> {
+    val current = uploadServerDao().getById(server.id)
+    if (current == null || !current.replayableFor(server)) return emptyList()
+    val prefix = "${table.name}:"
+    // Probe the indexed retired lineages. Normal uploads should not scan a day's worth of current holds.
+    val retired = "$RETIRED_BACKUP_PREFIX${server.backupDestination}:"
+    // A new timeline can make earlier copies replayable again. Keep the saved JSON request
+    // together before LIMIT. Protobuf pages already return exactly one complete burst.
+    val preferred = delayed.takeIf { it.size in 1..limit }?.map { prefix + it }.orEmpty()
+    val query = replayQuery(table, prefix, preferred)
+    require(limit > 0)
+    val collector = ReplayPageCollector(table, prefix, windows, eligible)
+    var offset = 0L
+    while (true) {
+        val args = buildList<Any?> {
+            add(server.backupDestination)
+            add("$prefix*")
+            add(retired.length + 1)
+            add("$retired*")
+            addAll(preferred)
+            add(limit)
+            add(offset)
+        }.toTypedArray()
+        val (page, count) = openHelper.readableDatabase.query(query, args).use { rows ->
+            collector.read(rows, limit) to rows.count
+        }
+        if (page != null) return page
+        offset += count
     }
 }

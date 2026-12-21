@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.collection.identification.OPEN_SHARED_DEVICE_SPAN_KEY
 import android.content.Context
 import com.openlattice.chronicle.collection.directboot.DirectBootStop
 import androidx.annotation.WorkerThread
@@ -25,6 +26,7 @@ import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.utils.recoverLocalFailure
 
 /**
  * Withdrawal, a standing decline of a required module and the dashboard's Mark not enrolled are one hard stop:
@@ -115,9 +117,9 @@ internal object CollectionHardStop {
         try {
             db.runInTransaction {
                 val counts = clear(true)
-                if (counts.isNotEmpty()) try {
+                if (counts.isNotEmpty()) measure {
                     db.recordDeletions(owner, counts.mapKeys { (source, _) -> source to "STOP" })
-                } catch (failure: Exception) { throw CounterFailure(failure) }
+                }
             }
         } catch (_: CounterFailure) {
             android.util.Log.w("CollectionHardStop", "Deletion count unavailable during privacy clear")
@@ -125,8 +127,12 @@ internal object CollectionHardStop {
         }
     }
 
-    fun <T> measure(block: () -> T): T = try { block() }
-        catch (failure: Exception) { throw CounterFailure(failure) }
+    /** Runs a count; a local failure or a count past Int's range fails the accounting only ([CounterFailure]). */
+    fun <T> measure(block: () -> T): T = try {
+        recoverLocalFailure(block) { failure -> throw CounterFailure(failure) }
+    } catch (failure: ArithmeticException) {
+        throw CounterFailure(failure)
+    }
 
     private class CounterFailure(cause: Exception) : RuntimeException(cause)
 
@@ -136,6 +142,7 @@ internal object CollectionHardStop {
         val sql = db.openHelper.writableDatabase
         db.clearResumableCopies(owner)
         (UNTIMED_QUEUES + "userQueue").forEach { sql.execSQL("DELETE FROM `$it`") }
+        db.lifecycleStateDao().delete(OPEN_SHARED_DEVICE_SPAN_KEY)
         sql.execSQL("DELETE FROM lifecycle_state WHERE key GLOB ?", arrayOf("size:*:${owner.backupDestination}:*"))
         db.lifecycleStateDao().clearObservations(UsageWriteRetry.PREFIX, emptyList())
         UsageOccurrenceIdentity.forOwner(db.lifecycleStateDao(), owner, fence.generation(AndroidCollectionSource.USAGE_EVENTS))
@@ -159,6 +166,7 @@ internal object CollectionHardStop {
             sql.execSQL("DELETE FROM lifecycle_state WHERE key GLOB 'deleted:*' OR key GLOB 'confirmed:deleted:*'")
         }
         if ("upload_queue_evidence" in queues) sql.execSQL("DELETE FROM lifecycle_state WHERE key GLOB 'size:*'")
+        if ("userQueue" in queues) db.lifecycleStateDao().delete(OPEN_SHARED_DEVICE_SPAN_KEY)
         if ("backup_copy" in queues) {
             db.lifecycleStateDao().clearObservations(UsageWriteRetry.PREFIX, emptyList())
         }

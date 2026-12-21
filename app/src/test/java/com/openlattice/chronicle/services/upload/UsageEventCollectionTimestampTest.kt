@@ -33,11 +33,11 @@ class UsageEventCollectionTimestampTest {
         assertEquals(eventTime, uploaded.timestamp)
         // One clock: no phone queue-write time travels beside the event time.
         assertEquals(setOf("appPackageName", "interactionType", "eventType", "timestamp",
-            "timezone", "user", "applicationLabel", "activityClass", "clientEventId", "usageIdentityVersion",
+            "timezone", "applicationLabel", "serviceClass", "standbyBucket", "clientEventId", "usageIdentityVersion",
             "uncertainReread", "timezoneProvenance"),
             ChronicleUsageEvent::class.java.declaredFields.map { it.name }.filterNot { it.startsWith("$") }.toSet())
         assertEquals(extracted.eventType, uploaded.eventType)
-        assertEquals(extracted.activityClass, uploaded.activityClass)
+        assertEquals(null, uploaded.serviceClass)
         assertEquals(extracted.clientEventId, uploaded.clientEventId)
         assertEquals(extracted.usageIdentityVersion, uploaded.usageIdentityVersion)
         assertEquals(extracted.uncertainReread, uploaded.uncertainReread)

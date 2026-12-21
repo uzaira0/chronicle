@@ -3,6 +3,7 @@ package com.openlattice.chronicle.services.upload
 import com.openlattice.chronicle.utils.Utils
 
 import android.content.Context
+import com.openlattice.chronicle.services.sync.triggerImmediateChronicleSync
 import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
@@ -86,19 +87,35 @@ fun triggerImmediateUpload(context: Context): Operation {
  * pause, completion or archive this phone missed drops what was captured inside it before anything is sent. A
  * failed or skipped poll uploads nothing: the phone cannot know whether the server stopped it, and the retry polls again.
  * A poll the server answered with an error is an upload that could not run, and counts as one (see [recordRefusedStatusPoll]).
+ * A server older than this build works with is neither: the run sends nothing, keeps every row and ends, and the next
+ * run's status step reads the server's release again ([ServerRelease.holdsUploads]).
  */
 internal fun runEnrolledUpload(context: Context, tag: String, operation: () -> ListenableWorker.Result): ListenableWorker.Result {
     val expected = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()
+    var olderServer = false
     val polled = runCatching {
         pollParticipationStatus(context) { error ->
             Log.w(tag, "Status poll failed; upload waits: ${error.javaClass.simpleName}")
-            if (uploadHttpStatus(error) != null && expected != null) recordRefusedStatusPoll(context, tag, error, expected)
+            if (uploadHttpStatus(error) == null || expected == null) return@pollParticipationStatus
+            olderServer = serverOlderThanThisBuild(context, expected) { ServerRelease.statusRefusedAsOlder(context, expected, error) }
+            if (!olderServer) recordRefusedStatusPoll(context, tag, error, expected)
         }
     }.onFailure { if (it !is Exception) throw it }.getOrNull()
+    if (polled == StatusPoll.APPLIED && expected != null) {
+        olderServer = serverOlderThanThisBuild(context, expected) { ServerRelease.holdsUploads(context, expected) }
+    }
+    if (olderServer) {
+        Log.i(tag, "Upload waits: the study server is older than this app works with")
+        return ListenableWorker.Result.success()
+    }
     if (polled != StatusPoll.APPLIED && polled != StatusPoll.NO_ENROLLMENT) return ListenableWorker.Result.retry()
     return ResearchPersistenceGate.runIfEnrolled(context, operation)
         ?: ListenableWorker.Result.success().also { Log.i(tag, "Upload skipped without an active study enrollment") }
 }
+
+/** [check] under the owner lease, for the enrollment the status step was sent for; false once it was replaced. */
+private fun serverOlderThanThisBuild(context: Context, expected: UploadServerEntity, check: () -> Boolean): Boolean =
+    ResearchPersistenceGate.withReadLease { ResearchPersistenceGate.isSameEnrolledOwner(context, expected) && check() }
 
 /**
  * Count a refused poll under the owner lease. It runs inside the status poll's turn (pollParticipationStatus), so
@@ -133,4 +150,24 @@ internal inline fun retryOnStorageFailure(
     }
     Log.e("UploadWorker", "Upload storage unavailable; retained for retry (${error.javaClass.simpleName})")
     ListenableWorker.Result.retry()
+}
+
+/**
+ * Upload Now while the enrolled server is older than this build works with: one status step, which carries this build's
+ * floor like every request, asks the server again. Returns true while it still names an older release, refuses the
+ * step as [ServerRelease.SERVER_UPDATE_REQUIRED_CODE] or cannot be reached; nothing starts and the hold stays. Otherwise
+ * the reply ended the hold ([ServerRelease.note]) and the upload run is queued.
+ */
+internal fun uploadNowWhileHeld(context: Context): Boolean {
+    val expected = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() ?: return false
+    runCatching {
+        pollParticipationStatus(context) { error ->
+            if (uploadHttpStatus(error) != null) {
+                serverOlderThanThisBuild(context, expected) { ServerRelease.statusRefusedAsOlder(context, expected, error) }
+            }
+        }
+    }.onFailure { if (it !is Exception) throw it }
+    val held = serverOlderThanThisBuild(context, expected) { ServerRelease.note(context, expected)?.older == true }
+    if (!held) triggerImmediateChronicleSync(context).result.get()
+    return held
 }

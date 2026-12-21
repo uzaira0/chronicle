@@ -1,3 +1,34 @@
 <resources>
-    <dimen name="page_horizontal_padding">48dp</dimen>
+    <dimen name="page_horizontal_padding">30dp</dimen>
+    <dimen name="study_icon">30dp</dimen>
+    <dimen name="study_chip">50dp</dimen>
+    <dimen name="study_row">80dp</dimen>
+    <dimen name="study_choice">90dp</dimen>
+    <dimen name="study_dot">12.5dp</dimen>
+    <dimen name="choice_width">420dp</dimen>
+    <dimen name="study_body">20sp</dimen>
+    <dimen name="study_label">18sp</dimen>
+    <dimen name="study_caption">15sp</dimen>
+    <dimen name="study_title">30sp</dimen>
+    <dimen name="study_metric">40sp</dimen>
+    <dimen name="study_item">22.5sp</dimen>
+    <dimen name="eq_space_1">5dp</dimen>
+    <dimen name="eq_space_2">10dp</dimen>
+    <dimen name="eq_space_3">15dp</dimen>
+    <dimen name="eq_space_4">20dp</dimen>
+    <dimen name="eq_space_5">30dp</dimen>
+    <dimen name="eq_space_6">40dp</dimen>
+    <dimen name="eq_space_7">60dp</dimen>
+    <dimen name="eq_radius_md">10dp</dimen>
+    <dimen name="chronicle_touch_target">60dp</dimen>
+    <dimen name="chronicle_sensor_row_min_height">110dp</dimen>
+    <dimen name="chronicle_touch_target_large">70dp</dimen>
+    <dimen name="chronicle_bottom_clearance">120dp</dimen>
+    <dimen name="chronicle_title_max_width">760dp</dimen>
+    <dimen name="chronicle_content_max_width">900dp</dimen>
+    <dimen name="chronicle_identification_icon_size">35dp</dimen>
+    <dimen name="study_total_width">165dp</dimen>
+    <dimen name="study_cell_width">150dp</dimen>
+    <item type="dimen" name="dialog_width_portrait">84%</item>
+    <item type="dimen" name="dialog_width_landscape">70%</item>
 </resources>

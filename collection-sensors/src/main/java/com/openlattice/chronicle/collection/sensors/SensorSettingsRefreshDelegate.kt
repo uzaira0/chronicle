@@ -73,7 +73,7 @@ public class SensorSettingsRefreshDelegate(private val gateway: SensorSettingsGa
         var outcome = SensorSettingsRefreshOutcome.SUCCESS
         for (server in servers) {
             if (!gateway.reportAvailability(server)) {
-                Log.w(TAG, "Sensor availability report failed for '${server.name}'")
+                Log.w(TAG, "Sensor availability report failed")
                 gateway.recordAvailabilityFailure(server)
                 outcome = SensorSettingsRefreshOutcome.RETRY
             }

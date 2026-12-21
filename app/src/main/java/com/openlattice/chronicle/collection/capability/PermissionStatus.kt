@@ -17,6 +17,7 @@ internal data class PermissionStatus(
     val needNotificationListener: Boolean = false,
     val needAccessibility: Boolean = false,
     val notificationAccessModules: Set<AndroidCollectionSource> = emptySet(),
+    val usageAccessModules: Set<AndroidCollectionSource> = emptySet(),
     val runtimeAccessModules: Set<AndroidCollectionSource> = emptySet(),
 ) {
     val hasMissing: Boolean
@@ -56,6 +57,7 @@ internal fun activeModulePermissionStatus(
         needNotificationListener,
         needAccessibility,
         notificationAccessModules,
+        active.filterTo(linkedSetOf()) { ModulePermissions.needsKind(listOf(it), PermissionKind.USAGE_ACCESS) },
         active.filterTo(linkedSetOf()) { module ->
             ModulePermissions.runtimePermissionsFor(listOf(module), environment.sdkInt)
                 .any(missingRuntime::contains)

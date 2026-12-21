@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.usage
 
+import com.openlattice.chronicle.services.upload.recordUsageLogRead
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
@@ -12,6 +13,10 @@ import com.openlattice.chronicle.collection.core.ObservationScope
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.collection.state.StudyPhoneSettings
+import com.openlattice.chronicle.collection.state.routeUsageRows
+import com.openlattice.chronicle.collection.state.usageLogReaders
+import com.openlattice.chronicle.collection.state.writeRoutedUsageRows
 import com.openlattice.chronicle.collection.sink.UsageEventSink
 import com.openlattice.chronicle.collection.usage.DaoUsagePollCheckpointStore
 import com.openlattice.chronicle.collection.usage.SystemUsageEventPoller
@@ -63,10 +68,10 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
             return true
         }
 
-        // Collection loop closure gate: android_usage_events collects only when the server has
-        // enabled it AND the participant has acknowledged it on-device.
-        if (!CollectionGate.collects(context, AndroidCollectionSource.USAGE_EVENTS)) {
-            Log.i(TAG, "android_usage_events not server-enabled/acknowledged yet; skipping collection")
+        // Collection loop closure gate: the usage log is read while any type it feeds (App Usage, System Events,
+        // In-App Sections, Notifications, Settings History) is server-enabled AND acknowledged on-device.
+        if (usageLogReaders.none { CollectionGate.collects(context, it) }) {
+            Log.i(TAG, "No usage-log data type is server-enabled/acknowledged; skipping collection")
             return true
         }
 
@@ -86,8 +91,7 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         clockFrame: UsageClockFrameTracker,
         boot: Int,
     ): ObservationScope? = ResearchPersistenceGate.withReadLease {
-        val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
-            ?: return@withReadLease null
+        val scope = ResearchPersistenceGate.usageReaderScope(context) ?: return@withReadLease null
         usageEventSink = revisionedUsageSink()
         checkpoints = DaoUsagePollCheckpointStore(chronicleDb.usagePollCheckpointDao(), scope.key, scope.floorMillis,
             elapsedAtPoll, boot,
@@ -128,6 +132,8 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         // time. Keep the upstream combined UsageStats event sequence intact. Supplemental device-state
         // broadcasts have their own persistence path and are not synthesized into each poll.
         val events = outcome.events
+        // Chronicle Diagnostics keeps each read: the window asked for and how many rows came back.
+        recordUsageLogRead(context, outcome.queriedFrom, outcome.currentPollTimestamp, events.size)
         if (events.isEmpty()) Log.i(TAG, "No sensors reported any data since last poll.")
         if (!persistUsageQueueAndCheckpoint(scope.key, outcome, frameAtPoll, boot) || events.isEmpty()) return true
 
@@ -152,25 +158,14 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         // Access or consent can change between the event and bucket reads. Retry the whole
         // window rather than advancing its cursor on a refused second read.
         val coverage = ResearchPersistenceGate.withReadLease {
-            val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+            val scope = ResearchPersistenceGate.usageReaderScope(context)
             if (scope?.key == scopeKey) outcome.usageCoverage(context) else null
         } ?: return false
-        val events = ResearchPersistenceGate.withReadLease {
-            val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
-            if (scope?.key != scopeKey) return@withReadLease null
-            val admitted = outcome.events.filterNot { it is ExtractedUsageEvent &&
-                scope.suspends(it.timestamp.toInstant().toEpochMilli()) }
-            chronicleDb.runInTransaction {
-                if (checkpoints.readPreviousPollTimestamp() != outcome.previousPollTimestamp ||
-                    checkpoints.clockSteppedDuringPoll()) throw UsageCursorMovedException()
-                retry.reserve(admitted, outcome.queriedFrom)
-            }
-            admitted
-        } ?: return false
+        val events = reserveEvents(scopeKey, outcome, retry) ?: return false
         lateinit var poll: UsageIdentityPoll
         val persisted = UsageModulePersistence.persist(
             prepareEntries = {
-                val scope = ResearchPersistenceGate.usageScopeForWrite(context)
+                val scope = ResearchPersistenceGate.usageReaderScopeForWrite(context)
                 check(scope.key == scopeKey)
                 poll = UsageIdentityPoll(identity.read(), frame, boot, outcome,
                     checkpoints.corroboratesCursor(outcome.previousPollTimestamp, outcome.currentPollTimestamp))
@@ -189,7 +184,7 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
                     usageModule.commitCheckpoint(outcome)
                     // An unsettled clock may intentionally leave the checkpoint behind for a reread.
                     if (checkpoints.readPreviousPollTimestamp() == outcome.currentPollTimestamp) {
-                        val scope = ResearchPersistenceGate.usageScopeForWrite(context)
+                        val scope = ResearchPersistenceGate.usageReaderScopeForWrite(context)
                         check(scope.key == scopeKey)
                         chronicleDb.recordUsageCoverage(scope, outcome, coverage)
                     }
@@ -206,13 +201,32 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
         return true
     }
 
+    private fun reserveEvents(scopeKey: String, outcome: UsagePollOutcome, retry: UsageWriteRetry) =
+        ResearchPersistenceGate.withReadLease {
+            val scope = ResearchPersistenceGate.usageReaderScope(context)
+            if (scope?.key != scopeKey) return@withReadLease null
+            val admitted = outcome.events.filterNot { it is ExtractedUsageEvent &&
+                scope.suspends(it.timestamp.toInstant().toEpochMilli()) }
+            chronicleDb.runInTransaction {
+                if (checkpoints.readPreviousPollTimestamp() != outcome.previousPollTimestamp ||
+                    checkpoints.clockSteppedDuringPoll()) throw UsageCursorMovedException()
+                retry.reserve(admitted, outcome.queriedFrom)
+            }
+            admitted
+        }
+
     /** Split inside admission's lease: a settings apply may have finished while the provider was reading. */
     private fun revisionedUsageSink(): UsageEventSink {
         val sink = ResearchPersistenceGate.usageSink(context)
-        return UsageEventSink(storageQueue, persistenceGuard = sink.captureAdmission(), writeEntries = { entries ->
+        // The poll persists while the enrollment is active and no data type was erased since admission (the total
+        // generation); each row's own type then decides it, and App Usage rows go through [sink]'s scope.
+        return UsageEventSink(storageQueue, persistenceGuard = ResearchPersistenceGate.captureObservation(context, null),
+            writeEntries = { entries ->
             val revisions = revisionTimeline(chronicleDb, checkNotNull(ResearchPersistenceGate.currentOwnerKey()))
             val latest = revisions.lastEntry()?.key
             val decisionSeq = currentDecisionSeq(chronicleDb)
+            val ownerScopes = ResearchPersistenceGate.usageOwnerScopes(context)
+            val originalChronicle = StudyPhoneSettings.originalChronicle(context)
             entries.forEach { entry ->
                 val groups = JsonSerializer.deserializeQueueEntry(entry.data).groupBy { sample ->
                     val capturedAt = (sample as ExtractedUsageEvent).timestamp.toInstant().toEpochMilli()
@@ -222,10 +236,17 @@ class UsageModuleCollectionDelegate(context: Context) : UsageCollectionDelegateB
                     else revision.value
                 }
                 groups.forEach { (capture, samples) ->
+                    // Rows of System Events, Settings History, Notifications and In-App Sections go to their own
+                    // queues in this transaction, under the same capture revision; dataQueue keeps App Usage only.
+                    val routed = routeUsageRows(samples.filterIsInstance<ExtractedUsageEvent>(), originalChronicle) { owner, at ->
+                        ownerScopes[owner]?.admits(at) == true
+                    }
+                    writeRoutedUsageRows(chronicleDb, routed, capture.settingsVersion, capture.decisionSeq)
+                    if (routed.appUsage.isEmpty()) return@forEach
                     // Allocated above every queued row, after the preceding group: each row at or past it is this group's,
                     // including rows a bounded insert splits off an oversized payload.
                     val from = chronicleDb.nextQueueWriteTimestamp(entry.writeTimestamp)
-                    val result = sink.writeAdmitted(buildUsageQueueEntries(samples, from) { rand.nextLong() })
+                    val result = sink.writeAdmitted(buildUsageQueueEntries(routed.appUsage, from) { rand.nextLong() })
                     if (result is ModuleResult.Failed) throw result.error
                     check(result.isSuccess) { "usage revision write did not persist" }
                     // The sink may have removed every sample in a suspended window. Stamp only inserted rows,

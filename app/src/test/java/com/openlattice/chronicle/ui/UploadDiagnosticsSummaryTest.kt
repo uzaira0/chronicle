@@ -4,15 +4,19 @@ import android.content.Context
 import android.app.AppOpsManager
 import android.content.res.Configuration
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.descendants
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.services.upload.AuxiliaryPendingUploadCounts
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
+import com.openlattice.chronicle.services.upload.RECORD_ONLY_ISSUES
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
@@ -23,8 +27,8 @@ import com.openlattice.chronicle.services.upload.UploadFailureIssue
 import com.openlattice.chronicle.services.upload.UploadTodaySummary
 import com.openlattice.chronicle.services.upload.UploadFailureCounts
 import com.openlattice.chronicle.services.upload.UploadSuccessCounts
-import com.openlattice.chronicle.storage.UploadStatsEntity
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.uploadStatDay
 import com.openlattice.chronicle.utils.Utils
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -33,11 +37,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import com.openlattice.chronicle.PlatformPolicyActivity
 import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class UploadDiagnosticsSummaryTest {
+    private fun LinearLayout.words() = descendants.filterIsInstance<TextView>().map { it.text.toString() }
+        .filter(String::isNotBlank).joinToString(" ")
+
     @Test
     fun unresolvedCutoffIsVisibleEvenWhenNoOtherCaptureIsHeld() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -46,6 +55,54 @@ class UploadDiagnosticsSummaryTest {
     }
 
     @get:Rule val workManagerRule = WorkManagerRule()
+
+    private fun shown(restricted: Boolean) = buildSet {
+        add(R.string.kind_usage)
+        add(R.string.kind_battery)
+        if (restricted) add(R.string.uploads_pending_sensors)
+    }
+
+    @Test fun eachStudySourceControlsOnlyItsOwnUploadKind() {
+        val expected = run {
+            mapOf(
+                AndroidCollectionSource.USAGE_EVENTS to R.string.kind_usage,
+                AndroidCollectionSource.DEVICE_LIFECYCLE to R.string.kind_system_events,
+                AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS to R.string.kind_in_app_sections,
+                AndroidCollectionSource.NOTIFICATIONS to R.string.kind_usage_notifications,
+                AndroidCollectionSource.BATTERY to R.string.kind_battery,
+                AndroidCollectionSource.CONNECTIVITY to R.string.kind_connectivity,
+                AndroidCollectionSource.DEVICE_SETTINGS to R.string.kind_settings,
+                AndroidCollectionSource.APP_NETWORK_USAGE to R.string.uploads_pending_app_network,
+                AndroidCollectionSource.USER_IDENTIFICATION to R.string.local_labels,
+                AndroidCollectionSource.ACCESSIBILITY_INTERACTION to R.string.kind_interactions,
+                AndroidCollectionSource.AUDIO_ACTIVITY to R.string.kind_audio,
+                AndroidCollectionSource.AUDIO_CONTENT to R.string.kind_media,
+                AndroidCollectionSource.NOTIFICATION_ACTIVITY to R.string.kind_notifications,
+                AndroidCollectionSource.SLEEP_SEGMENTS to R.string.kind_sleep,
+                AndroidCollectionSource.ACTIVITY_RECOGNITION to R.string.kind_activity,
+                AndroidCollectionSource.HEALTH_CONNECT to R.string.kind_health,
+            )
+        }
+        assertTrue(studyUploadKinds(emptySet()).isEmpty())
+        for ((source, kind) in expected) {
+            // Each type is its own upload kind (contract 19 Dec); Shared Device Use also shows its saved answers.
+            val kinds = if (source == AndroidCollectionSource.USER_IDENTIFICATION) setOf(kind, R.string.kind_shared_device_use)
+                else setOf(kind)
+            assertEquals(kinds, studyUploadKinds(setOf(source)))
+        }
+        for (sensor in SENSOR_SOURCES)
+            assertEquals(setOf(R.string.uploads_pending_sensors), studyUploadKinds(setOf(sensor)))
+    }
+
+    @Test fun disabledKindsStayVisibleWhileThereAreFigures() {
+        val day = UploadTodaySummary(UploadSuccessCounts(0, 0, 0), UploadFailureCounts(0, 1, 0))
+        val server = UploadServerSummary(1, "Study", "https://localhost", true, "Healthy", null,
+            listOf(UploadDay("2026-08-22", day)), batteryItemsUploaded = 1)
+        assertEquals(setOf(R.string.kind_battery, R.string.uploads_pending_sensors),
+            visibleUploadKinds(emptySet(), null, null, listOf(server)))
+        assertEquals(setOf(R.string.uploads_pending_sensors), visibleUploadKinds(emptySet(), null, day, emptyList()))
+        assertTrue(visibleUploadKinds(emptySet(), null, null, emptyList()).isEmpty())
+    }
 
     @Test
     fun pendingBreakdownPreservesCountsAndDistributionVisibility() {
@@ -69,62 +126,51 @@ class UploadDiagnosticsSummaryTest {
                 ),
             ),
         )
-        val copy = ApplicationProvider.getApplicationContext<Context>().copyResolver()
-        for (restricted in listOf(false, true)) {
-            for (appNetwork in listOf(false, true)) {
-                val text = renderPendingUploads(pending, restricted, appNetwork, copy)
-                assertTrue(text.contains("Usage/lifecycle 1"))
-                assertTrue(text.contains("Battery 3"))
-                assertTrue(text.contains("Connectivity state 5"))
-                assertTrue(text.contains("Device settings 7"))
-                assertTrue(text.contains("Local participant labels 4 (context only; not an upload queue)"))
-                assertEquals(restricted, text.contains("Sensors 2"))
-                assertEquals(restricted, text.contains("Interaction events 8"))
-                assertEquals(appNetwork, text.contains("App network usage 6"))
-            }
-        }
+        val panel = LinearLayout(ApplicationProvider.getApplicationContext<Context>())
+        panel.pendingBreakdown(pending, emptySet())
+        val text = panel.words()
+        for (row in listOf("App Usage 1", "Sensors 2", "Battery 3",
+            "Device-user answers kept on this device: 4.", "Connection Status 5",
+            "App Network Usage 6", "Settings History 7", "Interaction Events 8")) assertTrue(text, row in text)
+        val zero = PendingUploadCounts(0, 0, 0, AuxiliaryPendingUploadCounts(0, 0, 0), 0)
+        panel.pendingBreakdown(zero, emptySet())
+        assertTrue(panel.words().isBlank())
+        panel.pendingBreakdown(zero, setOf(R.string.kind_battery, R.string.local_labels))
+        assertTrue("Battery 0" in panel.words() && "Device-user answers kept on this device: 0" in panel.words())
+        assertFalse("Sensors" in panel.words())
     }
 
     @Test
     fun recoveredFailureRemainsVisibleInCumulativeAndRecentLocalHistory() {
-        val stats = UploadStatsEntity(
-            serverId = 1L,
-            date = "2026-08-22",
-            usageEventsUploaded = 12,
-            sensorSamplesUploaded = 9,
-            batterySamplesUploaded = 2,
-            usageUploadFailures = 1,
-            sensorUploadFailures = 4,
+        val counts = UploadTodaySummary(UploadSuccessCounts(12, 9, 2), UploadFailureCounts(1, 4, 0))
+        val server = UploadServerSummary(
+            id = 1L, name = "Example study server", url = "https://study.example.org", enabled = true,
+            healthLabel = "Healthy", lastSuccess = "Aug 22, 12:00 PM",
+            history = listOf(UploadDay("2026-08-22", counts)),
+            usageItemsUploaded = 120, usageFailedAttempts = 7, batteryItemsUploaded = 13,
         )
-        val daily = formatDailyUploadStats(
-            stats,
-            includeRestricted = false,
-        )
-        val summary = renderUploadHistory(
-            server = UploadServerSummary(
-                id = 1L,
-                name = "Example study server",
-                url = "https://study.example.org",
-                enabled = true,
-                healthLabel = "Healthy",
-                lastSuccess = "Aug 22, 12:00 PM",
-                history = listOf(daily),
-                usageItemsUploaded = 12,
-                usageFailedAttempts = 1,
-                batteryItemsUploaded = 2,
-            ),
-            includeRestricted = false,
-        )
+        for (restricted in listOf(false, true)) {
+            val panel = LinearLayout(ApplicationProvider.getApplicationContext<Context>())
+            panel.serverHistory(server, shown(restricted))
+            val text = panel.words()
+            assertTrue(text, "Example study server" in text && "Healthy" in text)
+            assertTrue(text, "App Usage 120 Delivered Items 7 Failed Attempts" in text)
+            assertTrue(text, "Battery 13 Delivered Items 0 Failed Attempts" in text)
+            assertTrue(text, "App Usage Delivered Items Failed Attempts Aug 22, 2026 12 1" in text)
+            assertTrue(text, "Battery Delivered Items Failed Attempts Aug 22, 2026 2 0" in text)
+            assertEquals(restricted, "Sensors Delivered Items Failed Attempts Aug 22, 2026 9 4" in text)
+            assertEquals(restricted, "Sensors" in text)
+        }
+    }
 
-        assertTrue(summary.contains("Example study server - Healthy"))
-        assertTrue(summary.contains("Delivered items: usage/lifecycle 12, battery 2"))
-        assertTrue(summary.contains("Failed attempts: usage/lifecycle 1, battery 0"))
-        assertTrue(summary.contains("failures 1/0"))
-        assertFalse(summary.contains("sensor"))
-
-        val researchDaily = formatDailyUploadStats(stats, includeRestricted = true)
-        assertTrue(researchDaily.contains("9 sensors"))
-        assertTrue(researchDaily.contains("failures 1/4/0"))
+    @Test
+    fun destinationDayUsesTheSelectedSpanishLocale() {
+        val locale = Locale.forLanguageTag("es-CL")
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val context = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(locale) })
+        val line = renderLocalUploadIssues(listOf(diagnosticBucket), context.copyResolver(), emptySet(), emptySet(), locale)
+        val date = uploadStatDay(java.time.LocalDate.of(2026, 10, 17), locale)
+        assertTrue(line, "$date: Uso de aplicaciones y eventos del sistema" in line)
     }
 
     @Test
@@ -142,7 +188,7 @@ class UploadDiagnosticsSummaryTest {
             missingNow = emptySet(), requiredNow = emptySet(),
         )
 
-        assertTrue(rendered.contains("2026-08-22: usage/lifecycle"))
+        assertTrue(rendered.contains("Aug 22, 2026: App Usage and System Events"))
         assertTrue(rendered.contains("destination address rejected (2)"))
         listOf("participant", "api-key", "https://", "Exception").forEach { forbidden ->
             assertFalse(rendered.contains(forbidden, ignoreCase = true))
@@ -152,7 +198,7 @@ class UploadDiagnosticsSummaryTest {
     @Test
     fun everyModuleFamilyRendersItsResourceLabel() {
         val labels = mapOf(
-            LocalUploadModuleFamily.USAGE_LIFECYCLE to R.string.uploads_issue_family_usage,
+            LocalUploadModuleFamily.USAGE_LIFECYCLE to R.string.kind_usage_family,
             LocalUploadModuleFamily.BATTERY to R.string.uploads_issue_family_battery,
             LocalUploadModuleFamily.DEVICE_TELEMETRY to R.string.uploads_issue_family_device,
             LocalUploadModuleFamily.SENSOR to R.string.uploads_issue_family_sensor,
@@ -168,6 +214,7 @@ class UploadDiagnosticsSummaryTest {
             LocalUploadModuleFamily.APP_NETWORK to R.string.uploads_issue_family_app_network,
             LocalUploadModuleFamily.DEVICE_SETTINGS to R.string.uploads_issue_family_device_settings,
             LocalUploadModuleFamily.LOCAL_STORE to R.string.uploads_issue_family_local_store,
+            LocalUploadModuleFamily.SHARED_DEVICE_USE to R.string.kind_shared_device_use,
         )
         assertEquals(LocalUploadModuleFamily.entries.toSet(), labels.keys)
         labels.forEach { (family, resource) ->
@@ -209,11 +256,12 @@ class UploadDiagnosticsSummaryTest {
             UploadFailureIssue.CONNECTION_FAILURE to R.string.uploads_issue_connection_failure,
             UploadFailureIssue.UPLOAD_FAILURE to R.string.uploads_issue_upload_failure,
         )
-        assertEquals((UploadDestinationIssue.entries + LocalOperationalIssue.entries + UploadFailureIssue.entries).toSet(),
+        assertEquals((UploadDestinationIssue.entries + LocalOperationalIssue.entries.filter {
+                it.name !in RECORD_ONLY_ISSUES } + UploadFailureIssue.entries).toSet(),
             labels.keys)
         // An access-loss line also says whether the access is missing now; accessLossLines... covers its label.
         labels.filterKeys { it != LocalOperationalIssue.COLLECTION_ACCESS_MISSING }.forEach { (issue, resource) ->
-            assertDiagnosticLabels(diagnosticBucket.copy(issue = issue.name), R.string.uploads_issue_family_usage, resource)
+            assertDiagnosticLabels(diagnosticBucket.copy(issue = issue.name), R.string.kind_usage_family, resource)
         }
     }
 
@@ -245,7 +293,7 @@ class UploadDiagnosticsSummaryTest {
             val rendered = renderLocalUploadIssues(listOf(bucket), copy, missingNow = emptySet(), requiredNow = emptySet())
             val family = copy(familyResource, emptyArray())
             val issue = copy(issueResource, emptyArray())
-            val line = context.getString(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
+            val line = context.getString(R.string.uploads_issue_line, "Oct 17, 2026", family, issue, bucket.count)
             assertEquals(context.getString(R.string.uploads_issues_header, line), rendered)
             if (familyResource != R.string.uploads_issue_family_unknown && issueResource != R.string.uploads_issue_unknown) {
                 assertFalse(rendered.contains(context.getString(R.string.uploads_issue_family_unknown)))
@@ -270,7 +318,7 @@ class UploadDiagnosticsSummaryTest {
             val rendered = renderLocalUploadIssues(listOf(loss), context.copyResolver(), missingNow = missing,
                 requiredNow = setOf(LocalUploadModuleFamily.USAGE_LIFECYCLE))
             val stillMissing = LocalUploadModuleFamily.USAGE_LIFECYCLE in missing
-            assertTrue(rendered, rendered.contains("usage/lifecycle"))
+            assertTrue(rendered, rendered.contains("App Usage and System Events"))
             assertTrue(rendered, rendered.contains(context.getString(R.string.uploads_issue_collection_access_missing) + " (2)"))
             assertTrue(rendered, rendered.contains(Utils.formatAsMediumDateTime(lastSeen)))
             assertEquals(rendered, stillMissing, rendered.contains(missingNow))
@@ -296,37 +344,43 @@ class UploadDiagnosticsSummaryTest {
         withHostedFragment(fragment) {
             val view = fragment.requireView()
             view.findViewById<View>(R.id.uploadsDetailsButton).performClick()
-            val history = view.findViewById<TextView>(R.id.uploadsHistory)
-            awaitDashboardUi { history.text.contains(context.getString(R.string.uploads_issue_collection_access_missing)) }
-            assertFalse(history.text.contains(context.getString(R.string.uploads_access_granted_now)))
+            val history = view.findViewById<LinearLayout>(R.id.uploadsHistory)
+            awaitDashboardUi { history.words().contains(context.getString(R.string.uploads_issue_collection_access_missing)) }
+            assertFalse(history.words().contains(context.getString(R.string.uploads_access_granted_now)))
         }
     }
 
-    /** Always visible under the remaining count: the last successful upload and today's totals. */
     @Test
-    fun theUploadsScreenAlwaysShowsTheLastUploadAndToday() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val copy = context.copyResolver()
-        val none = UploadTodaySummary(
-            succeededToday = UploadSuccessCounts(0, 0, 0),
-            failedToday = UploadFailureCounts(0, 0, 0),
-        )
-        val never = renderUploadsAtAGlance(context.getString(R.string.upload_never), none, includeRestricted = false, copy = copy)
-        assertTrue(never, never.startsWith(context.getString(R.string.last_upload_header) + "\n" +
-            context.getString(R.string.upload_never)))
-        assertTrue(never, never.contains(context.getString(R.string.uploads_today,
-            context.getString(R.string.uploads_counts, 0, 0), context.getString(R.string.uploads_counts, 0, 0))))
-
-        val uploadedAt = Utils.formatAsMediumDateTime("2026-10-17T15:30:00Z")
-        val today = none.copy(succeededToday = UploadSuccessCounts(3, 4, 5), failedToday = UploadFailureCounts(1, 0, 2))
-        for (restricted in listOf(false, true)) {
-            val text = renderUploadsAtAGlance(uploadedAt, today, includeRestricted = restricted, copy = copy)
-            assertTrue(text, text.contains(uploadedAt))
-            val succeeded = if (restricted) context.getString(R.string.uploads_counts_research, 3, 4, 5)
-                else context.getString(R.string.uploads_counts, 3, 5)
-            val failed = if (restricted) context.getString(R.string.uploads_counts_research, 1, 0, 2)
-                else context.getString(R.string.uploads_counts, 1, 2)
-            assertTrue(text, text.contains(context.getString(R.string.uploads_today, succeeded, failed)))
+    fun uploadsSummaryHidesZerosAndMovesPerSourceFiguresIntoDetails() {
+        Robolectric.buildActivity(PlatformPolicyActivity::class.java).setup().use { host ->
+            val context = host.get()
+            val page = context.layoutInflater.inflate(R.layout.fragment_uploads, null)
+            val last = page.findViewById<LinearLayout>(R.id.uploadsAtAGlance)
+            val detail = page.findViewById<LinearLayout>(R.id.uploadsToday)
+            val failed = page.findViewById<TextView>(R.id.uploadsFailed)
+            val none = UploadTodaySummary(UploadSuccessCounts(0, 0, 0), UploadFailureCounts(0, 0, 0))
+            val never = context.getString(R.string.upload_never)
+            page.uploadSummary(never to none, shown(false))
+            assertEquals("Last Upload $never", last.words())
+            assertEquals(View.GONE, page.findViewById<View>(R.id.uploadsFailedCell).visibility)
+            assertTrue(detail.words().startsWith("Today App Usage 0 Succeeded 0 Failed Attempts"))
+            val uploadedAt = Utils.formatAsMediumDateTime("2026-10-17T15:30:00Z")
+            val today = UploadTodaySummary(UploadSuccessCounts(3, 4, 5), UploadFailureCounts(1, 3, 2))
+            for (restricted in listOf(false, true)) {
+                page.uploadSummary(uploadedAt to today, shown(restricted))
+                assertEquals("Last Upload $uploadedAt", last.words())
+                assertEquals(View.VISIBLE, page.findViewById<View>(R.id.uploadsFailedCell).visibility)
+                assertEquals("6", failed.text.toString())
+                assertEquals(context.getColor(R.color.eq_danger), failed.currentTextColor)
+                val text = detail.words()
+                assertTrue(text, "App Usage 3 Succeeded 1 Failed Attempts" in text)
+                assertTrue(text, "Battery 5 Succeeded 2 Failed Attempts" in text)
+                assertEquals(restricted, "Sensors 4 Succeeded 3 Failed Attempts" in text)
+                val failures = detail.descendants.filterIsInstance<TextView>().filter {
+                    it.currentTextColor == context.getColor(R.color.eq_danger)
+                }.map { it.text.toString() }.toList()
+                assertEquals(if (restricted) listOf("1", "3", "2") else listOf("1", "2"), failures)
+            }
         }
     }
 
@@ -338,11 +392,13 @@ class UploadDiagnosticsSummaryTest {
         val localized = context.createConfigurationContext(config)
         val server = UploadServerSummary(1, "Estudio", "https://localhost", true, "Conexión Saludable", null, emptyList())
         for (restricted in listOf(false, true)) {
-            val text = renderUploadHistory(server, restricted, localized.copyResolver())
-            assertTrue(text.contains("Estudio - Conexión Saludable"))
-            assertTrue(text.contains("Recent daily history"))
+            val panel = LinearLayout(localized)
+            panel.serverHistory(server, shown(restricted))
+            val text = panel.words()
+            assertTrue(text.contains("Estudio") && text.contains("Conexión Saludable"))
+            assertTrue(text.contains("Recent Daily History"))
             assertTrue(text.contains("No recent uploads"))
-            assertEquals(restricted, text.contains("sensors"))
+            assertEquals(restricted, text.contains("Sensors"))
         }
     }
 }

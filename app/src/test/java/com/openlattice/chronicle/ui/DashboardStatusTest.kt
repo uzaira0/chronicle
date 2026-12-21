@@ -1,13 +1,18 @@
 package com.openlattice.chronicle.ui
 
+import org.junit.Assert.assertNull
+import androidx.core.view.ViewCompat
+import com.openlattice.chronicle.audit.studyApi
+import com.openlattice.chronicle.services.upload.ServerRelease
+import androidx.core.view.isVisible
 import android.app.Application
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.descendants
 import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.test.core.app.ApplicationProvider
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
@@ -72,8 +77,15 @@ class DashboardStatusTest {
     }
 
     @Test fun uploadCardsBindWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
-        assertBinds(UploadsFragment(), R.id.uploadsRemaining, R.id.uploadsAtAGlance, R.id.uploadsHistory)
+        assertBinds(UploadsFragment(), R.id.uploadsRemaining) {
+            it.containsUploadHeading(R.id.uploadsAtAGlance, R.string.last_upload_header) &&
+                it.containsUploadHeading(R.id.uploadsToday, R.string.uploads_today) &&
+                it.containsUploadHeading(R.id.uploadsHistory, R.string.daily_label)
+        }
     }
+
+    private fun View.containsUploadHeading(container: Int, title: Int) =
+        findViewById<ViewGroup>(container).descendants.filterIsInstance<TextView>().any { it.text == context.getString(title) }
 
     @Test fun dataSharingBindsWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
         assertBinds(DataSharingFragment(), R.id.sensorsSummary) { view ->
@@ -101,7 +113,7 @@ class DashboardStatusTest {
                 }
             }).clear()
         }) {
-            assertBinds(UploadsFragment(), R.id.uploadsHistory)
+            assertBinds(UploadsFragment()) { it.containsUploadHeading(R.id.uploadsHistory, R.string.daily_label) }
             val read = FutureTask { store.recent() }
             thread(isDaemon = true) { read.run() }
             assertEquals(2, read.get(2, TimeUnit.SECONDS).single().count)
@@ -138,7 +150,7 @@ class DashboardStatusTest {
             val view = fragment.requireView()
             awaitDashboardUi {
                 fields.all { id ->
-                    val field = view.findViewById<TextView>(id)
+                    val field = view.findViewById<TextView>(id) ?: return@all false
                     field.visibility == View.GONE || field.text.isNotBlank() && pending.none { it in field.text }
                 } && extra(view)
             }
@@ -203,6 +215,68 @@ class DashboardStatusTest {
         }
     }
 
+    /**
+     * A participant who opens Uploads because data is not leaving reads why under Remaining to Upload, in the Overview
+     * card's words. Upload Now then asks the server again instead of starting a run that would send nothing, and the
+     * sentence goes as soon as a reply names a release this build works with.
+     */
+    @Test fun uploadsSaysWhyRowsWaitAndUploadNowChecksTheServerAgain() {
+        onPersistenceWorker {
+            val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!!
+            ServerRelease.observe(server.url, "2026.1.1")
+            assertTrue(ServerRelease.holdsUploads(context, server))
+        }
+        val sentence = context.getString(R.string.server_health_server_older)
+        val fragment = UploadsFragment()
+        // The status check Upload Now sends cannot reach the server.
+        val offline = EnrollmentTestStores.installApi(studyApi { _, _ ->
+            throw java.io.IOException("offline")
+        })
+        try {
+            withHostedFragment(fragment) {
+                val view = fragment.requireView()
+                val hold = view.findViewById<TextView>(R.id.uploadsServerHold)
+                awaitDashboardUi { hold.isVisible && hold.text == sentence }
+                val button = view.findViewById<View>(R.id.uploadNowButton)
+                // While held, Upload Now asks the server again; the sentence above it is why rows wait.
+                assertTrue(button.isEnabled)
+                assertEquals(sentence, ViewCompat.getStateDescription(button))
+                // A resting button (only while that check is in flight) must look resting.
+                val primary = button as com.google.android.material.button.MaterialButton
+                val enabled = intArrayOf(android.R.attr.state_enabled)
+                val disabled = intArrayOf(-android.R.attr.state_enabled)
+                assertNotEquals(primary.backgroundTintList!!.getColorForState(enabled, 0),
+                    primary.backgroundTintList!!.getColorForState(disabled, 0))
+                assertNotEquals(primary.textColors.getColorForState(enabled, 0), primary.textColors.getColorForState(disabled, 0))
+                // The server cannot be reached here, so the check keeps the hold: no run, the sentence stays.
+                button.performClick()
+                assertFalse("the button rests while the check is in flight", button.isEnabled)
+                awaitDashboardUi { button.isEnabled }
+                assertNull("Upload Now started a run while held", ShadowToast.getTextOfLatestToast())
+                assertTrue(hold.isVisible && hold.text == sentence)
+
+                // A reply that names a new enough release, to any request, ends the hold on screen.
+                val server = onPersistenceWorker { ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!! }
+                ServerRelease.observe(server.url, "2099.1.1")
+                awaitDashboardUi { !hold.isVisible }
+                assertNull(ViewCompat.getStateDescription(button))
+                assertTrue(button.isEnabled)
+            }
+        } finally {
+            offline.close()
+            onPersistenceWorker { ServerRelease.clear(context) }
+        }
+    }
+
+    @Test fun uploadsSaysNothingAboutTheServerWhenUploadsAreNotHeld() {
+        val fragment = UploadsFragment()
+        withHostedFragment(fragment) {
+            val view = fragment.requireView()
+            awaitDashboardUi { view.findViewById<View>(R.id.uploadsRemainingLabel).isVisible }
+            assertFalse(view.findViewById<View>(R.id.uploadsServerHold).isVisible)
+        }
+    }
+
     /** The Uploads history shows what this phone sent and failed to send today. */
     @Test fun uploadHistoryShowsTodaysCounts() {
         val today = LocalDate.now().toString()
@@ -215,9 +289,11 @@ class DashboardStatusTest {
             db.uploadStatsDao().incrementUsageFailureCount(server.id, today, 2)
         }
 
-        val shown = if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            context.getString(R.string.upload_stats_daily_research, today, 3, 0, 1, 2, 0, 0)
-        } else context.getString(R.string.upload_stats_daily, today, 3, 1, 2, 0)
-        assertEquals(listOf(shown), snapshot().servers.single().history)
+        val day = snapshot().servers.single().history.single()
+        assertEquals(today, day.date)
+        assertEquals(3, day.counts.succeededToday.usageAndLifecycle)
+        assertEquals(1, day.counts.succeededToday.batterySamples)
+        assertEquals(2, day.counts.failedToday.usageAttempts)
+        assertEquals(0, day.counts.failedToday.batteryAttempts)
     }
 }

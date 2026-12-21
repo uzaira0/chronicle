@@ -33,7 +33,7 @@ Create the following files in each directory. Alt text must remain truthful, spe
 3. `03-data-sharing.png` — modules from the open approved-module registry and participant-controlled collection choices.
 4. `04-unlock-identification.png` — the optional post-unlock user-category prompt and its skip/control path.
 5. `05-uploads.png` — local queue and successful synthetic delivery status without participant records.
-6. `06-settings.png` — study server details with Withdraw from study visible.
+6. `06-settings.png` — study server details with Withdraw from Study visible.
 
 Sensor, notification-access, audio and AccessibilityService screens may appear, because the open
 artifact ships those modules. Health Connect, activity/sleep recognition, location, and other surfaces

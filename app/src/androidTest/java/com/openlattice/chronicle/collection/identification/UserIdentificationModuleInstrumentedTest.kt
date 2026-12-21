@@ -76,13 +76,13 @@ class UserIdentificationModuleInstrumentedTest {
         val store = RoomBackedTargetUserStore()
         val m = module(store, enabled = true)
 
-        val result = m.setTargetUser("Study participant")
+        val result = m.setTargetUser("Study Participant")
 
         assertEquals(ModuleResult.Ok(1), result)
         val rows = db.userQueueEntryData().getUserTimestamps()
         assertEquals(1, rows.size)
-        assertEquals("Study participant", rows.single().user)
-        assertEquals("Study participant", store.pref)
+        assertEquals("Study Participant", rows.single().user)
+        assertEquals("Study Participant", store.pref)
     }
 
     @Test
@@ -90,11 +90,11 @@ class UserIdentificationModuleInstrumentedTest {
         val store = RoomBackedTargetUserStore()
         val m = module(store, enabled = true)
 
-        m.setTargetUser("Study participant")
+        m.setTargetUser("Study Participant")
         Thread.sleep(2) // the writeTimestamp primary key needs a distinct millisecond per row
-        m.setTargetUser("Someone else")
+        m.setTargetUser("Someone Else")
 
-        assertEquals(listOf("Someone else", "Study participant"), db.userQueueEntryData().getUserTimestamps().map { it.user })
+        assertEquals(listOf("Someone Else", "Study Participant"), db.userQueueEntryData().getUserTimestamps().map { it.user })
     }
 
     @Test
@@ -102,7 +102,7 @@ class UserIdentificationModuleInstrumentedTest {
         val store = RoomBackedTargetUserStore()
         val m = module(store, enabled = false)
 
-        val result = m.setTargetUser("Study participant")
+        val result = m.setTargetUser("Study Participant")
 
         assertTrue("expected Skipped, got $result", result is ModuleResult.Skipped)
         assertEquals(0, db.userQueueEntryData().getUserTimestamps().size)

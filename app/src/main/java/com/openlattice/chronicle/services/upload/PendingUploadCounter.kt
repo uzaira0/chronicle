@@ -27,10 +27,14 @@ data class AuxiliaryPendingUploadCounts(
     val appNetworkUsage: Int,
     val deviceSettings: Int,
     val restricted: RestrictedPendingUploadCounts? = null,
+    val systemEvents: Int = 0,
+    val inAppSections: Int = 0,
+    val notifications: Int = 0,
+    val sharedDeviceUse: Int = 0,
 ) {
     val total: Long
-        get() = connectivityState.toLong() + appNetworkUsage + deviceSettings +
-            (restricted?.total ?: 0L)
+        get() = connectivityState.toLong() + appNetworkUsage + deviceSettings + systemEvents + inAppSections +
+            notifications + sharedDeviceUse + (restricted?.total ?: 0L)
 }
 
 /** Research-only queue counts; unreachable and R8-removed from the Play artifact. */
@@ -75,6 +79,10 @@ object PendingUploadCounter {
                 },
                 deviceSettings = db.deviceSettingsSampleDao().count(),
                 restricted = DistributionCollectionContributions.pendingUploadCounts(db),
+                systemEvents = db.systemEventSampleDao().count(),
+                inAppSections = db.inAppSectionSampleDao().count(),
+                notifications = db.notificationSampleDao().count(),
+                sharedDeviceUse = db.sharedDeviceUseSampleDao().count(),
             ),
             localParticipantLabels = db.userQueueEntryData().count(),
         )

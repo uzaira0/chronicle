@@ -13,8 +13,14 @@ import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManage
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.ui.dailyFigures
+import com.openlattice.chronicle.ui.section
+import com.openlattice.chronicle.ui.toUploadDay
+import com.openlattice.chronicle.ui.visibleUploadKinds
 import com.openlattice.chronicle.ui.openStoreRecovery
 import com.openlattice.chronicle.ui.readDashboardCard
+import com.openlattice.chronicle.ui.DashboardDataRepository
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -52,11 +58,8 @@ class ServerEnrollmentActivity : AppCompatActivity() {
     ) {
         lifecycleScope.launch {
             readDashboardCard({
-                try {
-                    Result.success(read())
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
+                recoverLocalFailure({ Result.success(read()) }) { error ->
+                    if (error is CancellationException) throw error
                     Result.failure(error)
                 }
             }) { result ->
@@ -100,9 +103,7 @@ class ServerEnrollmentActivity : AppCompatActivity() {
         setContentView(binding.root)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
 
-        listOf(binding.serverNameText, binding.serverUrlText, binding.serverStudyIdText,
-            binding.serverParticipantIdText).forEach { it.isEnabled = false }
-        title = getString(R.string.server_delete)
+        title = getString(R.string.title_server_settings)
         binding.serverDeleteButton.visibility = View.VISIBLE
         loadServer(editServerId)
         loadStats(editServerId)
@@ -112,44 +113,39 @@ class ServerEnrollmentActivity : AppCompatActivity() {
     private fun loadServer(id: Long) {
         readLocal({ readServer(id) }) { server ->
             if (server != null) {
-                binding.serverNameText.setText(server.name)
-                binding.serverUrlText.setText(server.url)
-                binding.serverStudyIdText.setText(server.studyId)
-                binding.serverParticipantIdText.setText(server.participantId)
+                binding.serverFacts.card().apply {
+                    fact(getString(R.string.server_name_hint), server.name, id = R.id.serverNameText)
+                    fact(getString(R.string.server_url_hint), server.url, mono = true, id = R.id.serverUrlText)
+                    fact(getString(R.string.server_study_id_hint), server.studyId, mono = true, id = R.id.serverStudyIdText)
+                    fact(getString(R.string.server_participant_id_hint), server.participantId, id = R.id.serverParticipantIdText)
+                }
             }
         }
     }
 
     private fun loadStats(serverId: Long) {
+        binding.statsContainer.section(getString(R.string.server_upload_history))
+        fun message(text: Int) {
+            binding.statsText.bringToFront()
+            binding.statsText.setText(text)
+            binding.statsText.visibility = View.VISIBLE
+            binding.statsContainer.visibility = View.VISIBLE
+        }
         readLocal(
             read = {
                 val stats = ChronicleDb.getInstance(applicationContext).uploadStatsDao().getRecentStats(serverId, 7)
-                stats.takeIf { it.isNotEmpty() }?.joinToString("\n") { stat ->
-                    val date = try {
-                        uploadStatDay(LocalDate.parse(stat.date))
-                    } catch (e: DateTimeParseException) {
-                        stat.date
-                    }
-                    getString(
-                        R.string.server_upload_stat_line,
-                        date,
-                        stat.usageEventsUploaded,
-                        stat.sensorSamplesUploaded,
-                        stat.batterySamplesUploaded,
-                        stat.usageUploadFailures,
-                        stat.sensorUploadFailures,
-                        stat.batteryUploadFailures,
-                    )
-                }
+                stats.map { it.toUploadDay() } to DashboardDataRepository.studyUploadKinds(applicationContext)
             },
-            showFailure = {
-                binding.statsContainer.visibility = View.VISIBLE
-                binding.statsText.setText(R.string.server_upload_history_failed)
-            },
-        ) { lines ->
-            binding.statsContainer.visibility = View.VISIBLE
-            binding.statsText.text = getString(R.string.server_upload_history,
-                lines ?: getString(R.string.server_no_uploads_recorded))
+            showFailure = { message(R.string.server_upload_history_failed) },
+        ) { (days, enabled) ->
+            var shown = false
+            for (day in days) {
+                val kinds = visibleUploadKinds(enabled, null, day.counts, emptyList())
+                val date = uploadStatDay(day.date, resources.configuration.locales[0])
+                if (binding.statsContainer.dailyFigures(date, day.counts, kinds)) shown = true
+            }
+            if (shown) binding.statsContainer.visibility = View.VISIBLE
+            else message(R.string.server_no_uploads_recorded)
         }
     }
 
@@ -195,5 +191,11 @@ class ServerEnrollmentActivity : AppCompatActivity() {
 }
 
 /** The phone locale's medium date, day first in Spanish ("29-10-2026" in es-CL), "Oct 29, 2026" in English. */
+internal fun uploadStatDay(day: String, locale: Locale): String = try {
+    uploadStatDay(LocalDate.parse(day), locale)
+} catch (_: DateTimeParseException) {
+    day
+}
+
 internal fun uploadStatDay(date: LocalDate, locale: Locale = Locale.getDefault()): String =
     date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))

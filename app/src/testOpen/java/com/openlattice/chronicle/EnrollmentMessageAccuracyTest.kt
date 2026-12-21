@@ -3,13 +3,13 @@ package com.openlattice.chronicle
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Looper
 import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.ui.awaitDashboardUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,10 +48,8 @@ class EnrollmentMessageAccuracyTest {
         try {
             val activity = controller.get()
             val status = activity.findViewById<TextView>(R.id.statusMessage)
-            repeat(100) {
-                shadowOf(Looper.getMainLooper()).idle()
-                if (status.visibility != View.VISIBLE) Thread.sleep(20)
-            }
+            // The progress message is also visible. Wait for the terminal screen before checking its wording.
+            awaitDashboardUi { activity.findViewById<View>(R.id.doneButton).visibility == View.VISIBLE }
             assertEquals(context.getString(message), status.text.toString())
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.doneButton).visibility)
             assertEquals(null, activity.intent.data?.fragment)

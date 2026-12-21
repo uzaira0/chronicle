@@ -3,6 +3,9 @@ package com.openlattice.chronicle.services.upload
 import android.content.Context
 import android.util.Log
 import com.openlattice.chronicle.api.CollectedUploadHeaders
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.state.CollectionGate
+import com.openlattice.chronicle.collection.state.CollectionLoopStore
 import com.openlattice.chronicle.collection.AndroidReleaseDiagnostics
 import com.openlattice.chronicle.collection.AndroidUploadDiagnosticEvent
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -10,10 +13,14 @@ import com.openlattice.chronicle.collection.state.ResearchErasureFence
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.time.ServerClock
+import com.openlattice.chronicle.utils.recoverCallFailure
 import java.time.OffsetDateTime
 import java.util.UUID
 
 private const val UPLOAD_DIAGNOSTICS_TAG = "UploadDiagnosticsUploader"
+
+internal fun ChronicleDb.diagnosticsAllowed(): Boolean =
+    CollectionLoopStore(collectionModuleStateDao()).collects(AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
 
 /** Uploads previously recorded failures without recursively recording its own failures. */
 internal class UploadDiagnosticsUploader(private val context: Context, private val db: ChronicleDb) {
@@ -21,6 +28,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
         ResearchPersistenceGate.runIfEnrolled(context) { executeActive(onFailure) } ?: 0
 
     private fun executeActive(onFailure: (Exception) -> Unit): Int {
+        if (!CollectionGate.collects(context, AndroidCollectionSource.UPLOAD_DIAGNOSTICS)) return 0
         val server = exactActiveEnrollmentServer(context, db) ?: return 0
         val store = LocalUploadDiagnosticsStore.of(context)
         val clock = ServerClock.of(context)
@@ -33,7 +41,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
         }
         val pending = store.pending()
         val failures = if (pending.isEmpty()) 0 else uploadBatch(server, store, pending, onFailure)
-        return failures + try {
+        return failures + recoverCallFailure({
             val batch = db.pendingReleases(server) ?: return failures
             check(exactActiveEnrollmentServer(context, db) == server)
             val headers = CollectedUploadHeaders(server.sourceRandomDeviceId, server.apiKey).toMap()
@@ -44,7 +52,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             }
             db.confirmReleases(server, batch, receipt, backup)
             0
-        } catch (error: Exception) {
+        }) { error ->
             Log.w(UPLOAD_DIAGNOSTICS_TAG, "Release reports remain queued for retry")
             onFailure(error)
             1
@@ -58,7 +66,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             val valid = events.mapTo(hashSetOf()) { it.id }
             store.quarantineMalformed(batch.mapTo(hashSetOf()) { it.id } - valid)
         }
-        return try {
+        return recoverCallFailure({
             val headers = CollectedUploadHeaders(server.sourceRandomDeviceId, server.apiKey).toMap()
             val api = UploadWorker.getChronicleStudyApi(server.url)
             // A bounded batch of closed issue codes always fits one request.
@@ -70,7 +78,7 @@ internal class UploadDiagnosticsUploader(private val context: Context, private v
             receipt.validateSubmitted(events.mapTo(linkedSetOf()) { UUID.fromString(it.id) })
             store.settle(receipt, backup)
             0
-        } catch (error: Exception) {
+        }) { error ->
             Log.w(UPLOAD_DIAGNOSTICS_TAG, "Upload diagnostics remain queued for retry", error)
             onFailure(error)
             1

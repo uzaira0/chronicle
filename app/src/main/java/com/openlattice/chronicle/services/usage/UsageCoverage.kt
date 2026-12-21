@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.services.usage
 
+import com.openlattice.chronicle.services.upload.diagnosticsAllowed
+
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import com.openlattice.chronicle.collection.core.ObservationScope
@@ -42,7 +44,7 @@ internal fun ChronicleDb.recordUsageCoverage(
     scope: ObservationScope, poll: UsagePollOutcome, coverage: UsageCoverage,
 ) {
     val intervals = scope.uncoveredUsage(poll.queriedFrom, poll.currentPollTimestamp, coverage.bucket, coverage.event)
-    if (intervals.isEmpty()) return
+    if (intervals.isEmpty() || !diagnosticsAllowed()) return
     val server = checkNotNull(uploadServerDao().getConfiguredServer())
     val day = Instant.ofEpochMilli(poll.currentPollTimestamp).atZone(ZoneId.systemDefault()).toLocalDate()
     for ((start, end) in intervals) {

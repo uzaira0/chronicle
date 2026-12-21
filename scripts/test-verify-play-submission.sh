@@ -94,6 +94,28 @@ PY
 
 python3 "$ROOT_DIR/scripts/verify-play-submission.py" --root "$ROOT_DIR" >/dev/null
 
+# The enrollment and silence answers go to the study even though neither is an unlock answer.
+python3 - "$ROOT_DIR" <<'PY'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+root = Path(sys.argv[1])
+play = root / "store/play"
+for suffix, listing in (("", "listing.md"), ("-es", "listing.es-419.md")):
+    strings = ET.parse(root / f"app/src/main/res/values{suffix}/strings.xml")
+    copy = (play / listing).read_text().partition("## Source:")[0]
+    body = copy.partition("Full description")[2].partition("\n")[2].strip()
+    if not 0 < len(body) <= 4000:
+        raise SystemExit(f"{listing}: full description has {len(body)} characters")
+    for key in ("enrollment_shared_device_title", "silence_form_title"):
+        title = strings.findtext(f"string[@name='{key}']")
+        if not title or title not in " ".join(body.split()):
+            raise SystemExit(f"{listing}: missing participant question {key}")
+        if not suffix and title not in " ".join((play / "data-safety.md").read_text().split()):
+            raise SystemExit(f"data-safety.md: missing participant question {key}")
+PY
+
 approved_fixture="$TEST_ROOT/approved"
 copy_fixture "$approved_fixture"
 set_property "$approved_fixture/store/play/privacy.properties" play_variant openRelease
@@ -129,6 +151,28 @@ printf '\nchanged after owner approval\n' >>"$approved_fixture/store/play/listin
 expect_failure \
   'listing_sha256 does not match store/play/listing.md' \
   python3 "$ROOT_DIR/scripts/verify-play-submission.py" --root "$approved_fixture"
+
+diagnostic_fixture="$TEST_ROOT/diagnostics"
+copy_fixture "$diagnostic_fixture"
+for field in destinations retention; do
+  python3 - "$ROOT_DIR/app/src/open/assets/approved-module-registry.json" "$diagnostic_fixture" "$field" <<'PY'
+from pathlib import Path
+import json
+import sys
+
+source, fixture, field = sys.argv[1:]
+registry = json.loads(Path(source).read_text())
+module = next(m for m in registry["modules"] if m["id"] == "android_upload_diagnostics")
+if field == "destinations":
+    module[field].append("other_destination")
+else:
+    module[field]["local"] = "forever"
+(Path(fixture) / "app/src/open/assets/approved-module-registry.json").write_text(json.dumps(registry))
+PY
+  refresh_source_hashes "$diagnostic_fixture"
+  expect_failure "upload diagnostics $field drifted" \
+    python3 "$ROOT_DIR/scripts/verify-play-submission.py" --root "$diagnostic_fixture"
+done
 
 deletion_fixture="$TEST_ROOT/deletion"
 copy_fixture "$deletion_fixture"

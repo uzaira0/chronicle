@@ -3,7 +3,6 @@ package com.openlattice.chronicle.collection.state
 import android.database.sqlite.SQLiteException
 import android.hardware.Sensor
 import android.hardware.SensorManager
-import android.view.Surface
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.android.AndroidDeviceSensorAvailability
 import com.openlattice.chronicle.android.AndroidSensorType
@@ -32,11 +31,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.SensorBuilder
-import org.robolectric.shadows.ShadowDisplay
 
 class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     @Test fun unknownWireStatusStopsCaptureThroughTheProductionAdapterAndAdmissionGate() {
-        val enrolled = enrollWithSensorAvailability(enabled = true).copy(apiKey = UUID.randomUUID().toString())
+        val enrolled = enrollWithHardwareSensor(enabled = true).copy(apiKey = UUID.randomUUID().toString())
             .also { db.uploadServerDao().update(it) }
         assertEquals(enrolled.enrollmentIdentity(), requireNotNull(ResearchPersistenceGate.captureOwner(context)).enrollmentIdentity())
         MockWebServer().use { server ->
@@ -74,7 +72,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     }
 
     @Test fun ownerAdmissionAndCaptureAgreeAcrossEveryParticipationAndPersistenceState() {
-        val expected = enrollWithSensorAvailability(enabled = true)
+        val expected = enrollWithHardwareSensor(enabled = true)
         for (status in ParticipationStatus.values()) {
             stopOnPersistenceWorker { EnrollmentSettings(context).setParticipationStatus(status) }
             ResearchPersistenceGate.withOwnerAdmission(context) { admission ->
@@ -114,7 +112,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     }
 
     @Test fun expectedOwnerRejectsEveryIdentityChange() {
-        val expected = enrollWithSensorAvailability(enabled = true)
+        val expected = enrollWithHardwareSensor(enabled = true)
         assertEquals(true, ResearchPersistenceGate.runIfExpectedOwner(context, expected) { true })
         val identityChanges = listOf(
             expected.copy(studyId = UUID(0, 0).toString()),
@@ -135,7 +133,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
         val original = owner
         db.uploadServerDao().update(original.copy(url = "https://availability.local",
             apiKey = "availability-test-credential"))
-        val admitted = enrollWithSensorAvailability(enabled = true)
+        val admitted = enrollWithHardwareSensor(enabled = true)
         assertEquals(original.enrollmentIdentity(), admitted.enrollmentIdentity())
         assertEquals(true, ResearchPersistenceGate.runIfExpectedOwner(context, original) { true })
         val gateway = ChronicleSensorSettingsGateway(context, db)
@@ -161,7 +159,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     }
 
     @Test fun availabilityReportHoldsTheOutboundLeaseUntilItsRequestCompletes() {
-        val expected = enrollWithSensorAvailability(enabled = true)
+        val expected = enrollWithHardwareSensor(enabled = true)
         val atRequest = CountDownLatch(1)
         val finishRequest = CountDownLatch(1)
         val stopped = CountDownLatch(1)
@@ -216,7 +214,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     }
 
     @Test fun pausedAndCompletedAvailabilityReportsSkipWithoutServerFailure() {
-        val expected = enrollWithSensorAvailability(enabled = true)
+        val expected = enrollWithHardwareSensor(enabled = true)
         var calls = 0
         withStudyApi(onCall = { calls++ }) { 1 }.use {
             for (status in listOf(ParticipationStatus.PAUSED, ParticipationStatus.COLLECTION_COMPLETED)) {
@@ -232,7 +230,7 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
     }
 
     @Test fun stoppedAvailabilityCannotAcknowledgeAnotherEnrollmentOrWithdrawal() {
-        val expected = enrollWithSensorAvailability(enabled = true)
+        val expected = enrollWithHardwareSensor(enabled = true)
         ResearchPersistenceGate.withOwnerAdmission(context) {
             assertEquals(ResearchPersistenceGate.OwnerAdmission.Admitted(expected), it)
         }
@@ -258,16 +256,8 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
 
     @Test fun availabilityChecksEverySensorTypeAndSkipsDisabledModule() {
         db.uploadServerDao().update(owner.copy(url = "https://availability.local"))
-        val expected = enrollWithSensorAvailability(enabled = true)
-        shadowOf(ShadowDisplay.getDefaultDisplay()).apply {
-            setRealWidth(3120)
-            setRealHeight(1440)
-            setDensityDpi(560)
-            setXdpi(515.154f)
-            setYdpi(516.0f)
-            setRotation(Surface.ROTATION_90)
-        }
-        // No sensor module is enabled; the report still checks every modeled type.
+        val expected = enrollWithHardwareSensor(enabled = true)
+        // The accelerometer is the one sensor on; the report still checks every modeled type.
         shadowOf(context.getSystemService(SensorManager::class.java)).apply {
             addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())
             addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_LIGHT).build())
@@ -283,15 +273,9 @@ class ResearchErasureRegressionTest : ResearchErasureTestFixture() {
             assertTrue(report())
             val sent = reports.single()
             assertEquals(setOf(AndroidSensorType.accelerometer, AndroidSensorType.light), sent.availableSensors)
-            // The whole panel in its current rotation with its exact pixels per inch, read from the worker's context.
-            assertEquals(3120, sent.screenWidthPixels)
-            assertEquals(1440, sent.screenHeightPixels)
-            assertEquals(560, sent.screenDensityDpi)
-            assertEquals(Surface.ROTATION_90, sent.displayRotation)
-            assertEquals(515.154f, sent.screenXdpi)
-            assertEquals(516.0f, sent.screenYdpi)
+            // The screen's size, density and rotation are Settings History fields since 19 Dec, not part of this report.
             assertNull(sent.interactionPointerCaptureCapability)
-            enrollWithSensorAvailability(enabled = false)
+            enrollWithHardwareSensor(enabled = false)
             assertTrue(report())
             assertEquals(1, reports.size)
         }

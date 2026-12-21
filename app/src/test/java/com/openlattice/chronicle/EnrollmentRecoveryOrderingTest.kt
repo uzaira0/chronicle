@@ -33,10 +33,12 @@ import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
 import com.openlattice.chronicle.services.lifecycle.INTERACTION_NETWORK_CONNECTED
 import com.openlattice.chronicle.services.lifecycle.RoomLifecycleDedupeStore
+import com.openlattice.chronicle.services.lifecycle.LifecycleReadings
 import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
 import com.openlattice.chronicle.services.lifecycle.sampledState
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
+import com.openlattice.chronicle.services.upload.EnrollmentConsentWait
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.withdrawal.ParticipantWithdrawalManager
 import com.openlattice.chronicle.storage.LifecycleStateEntity
@@ -60,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.shadows.ShadowLog
 import java.io.IOException
+import java.io.UncheckedIOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.util.UUID
@@ -67,18 +70,18 @@ import java.util.concurrent.TimeUnit
 import com.openlattice.chronicle.collection.settings.effectiveEnabledSources
 
 @RunWith(RobolectricTestRunner::class)
-class EnrollmentRecoveryOrderingTest {
+abstract class PendingEnrollmentFixture {
     @get:Rule val persistence = BackgroundPersistenceRule()
-    private val context: Context = ApplicationProvider.getApplicationContext()
-    private lateinit var db: ChronicleDb
+    protected val context: Context = ApplicationProvider.getApplicationContext()
+    protected lateinit var db: ChronicleDb
 
     @Before fun installPendingAttempt() {
         db = EnrollmentTestStores.install(context)
         reservePendingAttempt()
     }
 
-    private fun reservePendingAttempt() {
-        val preview = EnrollmentTestStores.enrollmentPreview()
+    protected fun reservePendingAttempt() {
+        val preview = EnrollmentTestStores.enrollmentPreview(setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS))
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,
@@ -90,6 +93,11 @@ class EnrollmentRecoveryOrderingTest {
 
     @After fun closeStore() { db.close() }
 
+    protected fun withdrawalReceipt(requestId: String) =
+        EnrollmentWithdrawalResponse(UUID.fromString(requestId))
+}
+
+class EnrollmentRecoveryOrderingTest : PendingEnrollmentFixture() {
     private fun pendingDeviceId() = requireNotNull(db.uploadServerDao().getRecoverablePendingEnrollment()).sourceRandomDeviceId
 
     @Test fun issuedCutoffSurvivesPriorEnrollmentErasureBeforeFirstStatus() = installIssuedCutoff(false)
@@ -297,6 +305,62 @@ class EnrollmentRecoveryOrderingTest {
         assertTrue(ShadowLog.getLogs().any { it.msg.contains("HTTP 503") })
     }
 
+    @Test fun consentWaitCompletesTheSameSubmissionWithoutManualRecovery() {
+        var calls = 0
+        var original: List<Any?>? = null
+        val api = studyApi { method, args ->
+            when (method) {
+                "enroll" -> {
+                    val bound = args!!.toList()
+                    if (++calls == 1) {
+                        original = bound
+                        throw UncheckedIOException(EnrollmentConsentWait())
+                    }
+                    assertTrue("enrollment replay changed", original == bound)
+                    EnrollmentResponse(UUID.randomUUID(), apiKey = bound[7] as String)
+                }
+                "reportCollectionAck" -> OK()
+                else -> error("unexpected study API $method")
+            }
+        }
+        EnrollmentTestStores.installApi(api).use {
+            assertEquals(EnrollmentRecoveryResult.COMPLETED, EnrollmentRecoveryManager.resumeIfNeeded(context))
+        }
+        assertEquals(2, calls)
+    }
+
+    // The server now holds each request up to 20 s while it saves the consent copy; twelve retries would be 5 minutes.
+    @Test fun consentWaitEndsAfterAMinuteWhenTheServerHoldsEachRequest() {
+        var calls = 0
+        val api = studyApi { method, _ ->
+            assertEquals("enroll", method)
+            calls++
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(20))
+            throw UncheckedIOException(EnrollmentConsentWait())
+        }
+        EnrollmentTestStores.installApi(api).use {
+            assertEquals(EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED, EnrollmentRecoveryManager.resumeIfNeeded(context))
+        }
+        assertEquals(3, calls)
+    }
+
+    @Test fun theWaitScreenHearsOfTheIssuedKeyBeforeLocalSetupAndItsAcknowledgment() {
+        val order = mutableListOf<String>()
+        val api = studyApi { method, args ->
+            order += method
+            when (method) {
+                "enroll" -> EnrollmentResponse(UUID.randomUUID(), apiKey = args!![7] as String)
+                "reportCollectionAck" -> OK()
+                else -> error("unexpected study API $method")
+            }
+        }
+        EnrollmentTestStores.installApi(api).use {
+            assertEquals(EnrollmentRecoveryResult.COMPLETED,
+                EnrollmentRecoveryManager.resumeIfNeeded(context) { order += "accepted" })
+        }
+        assertEquals(listOf("enroll", "accepted", "reportCollectionAck"), order)
+    }
+
     @Test fun recoveryAfterServerAckCommitReplaysTheOriginalEvidence() {
         val dao = db.uploadServerDao()
         var first: AndroidCollectionAcknowledgment? = null
@@ -336,13 +400,18 @@ class EnrollmentRecoveryOrderingTest {
         val events = listOf("network:wifi", "power-save:on").map { state ->
             DeviceLifecycleEventRecorder.buildEvent(state, INTERACTION_NETWORK_CONNECTED, 0)
         } + checkNotNull(LifecycleEventMapper.batteryStateEvent(plugged = 1, level = 80, scale = 100, timestampMillis = 0))
-        persistLifecycleEntries(db, listOf(QueueEntry(0, 1, JsonSerializer.serializeQueueEntry(events))))
+        persistLifecycleEntries(db, listOf(QueueEntry(0, 1, JsonSerializer.serializeQueueEntry(events))),
+            LifecycleReadings(context))
         val dao = db.lifecycleStateDao()
         val metadata = LifecycleStateEntity("enrollment-metadata", "evidence", 0)
         dao.upsert(metadata)
         val dedupe = RoomLifecycleDedupeStore(db)
         assertTrue(events.none { dedupe.shouldPersist(it, System.currentTimeMillis()) })
         eraseModuleAuxiliaryState(context, AndroidCollectionSource.DEVICE_LIFECYCLE)
+        assertTrue(events.none { dedupe.shouldPersist(it, System.currentTimeMillis()) })
+        eraseModuleAuxiliaryState(context, AndroidCollectionSource.BATTERY)
+        eraseModuleAuxiliaryState(context, AndroidCollectionSource.CONNECTIVITY)
+        eraseModuleAuxiliaryState(context, AndroidCollectionSource.DEVICE_SETTINGS)
         events.forEach { event ->
             assertTrue(dedupe.shouldPersist(event, System.currentTimeMillis()))
             assertNull(dao.get(checkNotNull(sampledState(event)).first))
@@ -376,7 +445,9 @@ class EnrollmentRecoveryOrderingTest {
         assertTrue(row.enabled)
         assertEquals(sent[0].second, row.apiKey)
     }
+}
 
+class EnrollmentRefusalTest : PendingEnrollmentFixture() {
     /** A phone clock an hour ahead reads the invitation as expired; the server, whose clock decides, accepts it. */
     @Test fun aPhoneClockPastTheInvitationExpiryStillSendsAndTheServerAccepts() {
         val dao = db.uploadServerDao()
@@ -733,9 +804,6 @@ class EnrollmentRecoveryOrderingTest {
     }
 
     private fun coded(code: String) = """{"status":0,"code":"$code"}"""
-
-    private fun withdrawalReceipt(requestId: String) =
-        EnrollmentWithdrawalResponse(UUID.fromString(requestId))
 
     @Test fun transientWithdrawalFailuresRetainTheSameAttemptForRecoveryAndCancellation() {
         val dao = db.uploadServerDao()

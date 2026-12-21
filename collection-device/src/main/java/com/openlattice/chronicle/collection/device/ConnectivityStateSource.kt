@@ -3,6 +3,7 @@ package com.openlattice.chronicle.collection.device
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.provider.Settings
 import com.openlattice.chronicle.collection.NetworkTransport
 
 /**
@@ -15,6 +16,8 @@ public data class ConnectivityStateReading(
     public val connected: Boolean,
     public val metered: Boolean?,
     public val validated: Boolean?,
+    /** `Settings.Global.AIRPLANE_MODE_ON`; null when it cannot be read. */
+    public val airplaneMode: Boolean? = null,
 )
 
 /**
@@ -40,6 +43,9 @@ public class AndroidConnectivityStateSource(context: Context) : ConnectivityStat
     override fun read(): ConnectivityStateReading? {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return null
+        val airplaneMode = runCatching {
+            Settings.Global.getInt(appContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON) != 0
+        }.getOrNull()
         val active = cm.activeNetwork
         val caps = active?.let { cm.getNetworkCapabilities(it) }
         if (active == null || caps == null) {
@@ -48,6 +54,7 @@ public class AndroidConnectivityStateSource(context: Context) : ConnectivityStat
                 connected = false,
                 metered = runCatching { cm.isActiveNetworkMetered }.getOrNull(),
                 validated = null,
+                airplaneMode = airplaneMode,
             )
         }
         return ConnectivityStateReading(
@@ -55,6 +62,7 @@ public class AndroidConnectivityStateSource(context: Context) : ConnectivityStat
             connected = true,
             metered = runCatching { cm.isActiveNetworkMetered }.getOrNull(),
             validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            airplaneMode = airplaneMode,
         )
     }
 

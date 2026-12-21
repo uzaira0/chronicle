@@ -107,7 +107,7 @@ public object CollectionStateMachine {
      * whose collection seam consults `CollectionGate`. Only these enter the consent
      * lifecycle and surface on the consent screens / Data Sharing tab.
      *
-     * The operational modules — `android_upload_diagnostics` (diagnostics), `android_sensor_availability`
+     * The operational modules — `android_sensor_availability`
      * (device capability), `android_questionnaire` (local notification scheduling; the
      * questionnaire itself is a web form) — are deliberately **excluded**: their behaviour
      * is not gated by `CollectionGate`, so listing them on a consent screen would imply a

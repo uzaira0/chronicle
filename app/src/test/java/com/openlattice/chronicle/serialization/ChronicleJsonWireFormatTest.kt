@@ -155,6 +155,27 @@ class ChronicleJsonWireFormatTest {
         assertEquals(settings, settingsAdapter.fromJson(settingsAdapter.toJson(settings)))
     }
 
+    /**
+     * The study's Original Chronicle switch and silence form length (contract section 3): absent means off and no form;
+     * both round-trip; a length outside 1 to 2160 hours fails the fetch.
+     */
+    @Test
+    fun androidProjectionCarriesOriginalChronicleAndTheSilenceFormLength() {
+        val base = """{"platform":"android","version":3,"settingsVersion":4,"sources":{}"""
+        val absent = settingsAdapter.fromJson("$base}")!!
+        assertEquals(false, absent.originalChronicle)
+        assertEquals(null, absent.silentAfterHours)
+        val set = settingsAdapter.fromJson("$base,\"originalChronicle\":true,\"silentAfterHours\":48}")!!
+        assertEquals(true, set.originalChronicle)
+        assertEquals(48, set.silentAfterHours)
+        assertEquals(set, settingsAdapter.fromJson(settingsAdapter.toJson(set)))
+        assertEquals(absent, settingsAdapter.fromJson(settingsAdapter.toJson(absent)))
+        assertEquals(null, settingsAdapter.fromJson("$base,\"silentAfterHours\":null}")!!.silentAfterHours)
+        for (bad in listOf(0, 2161)) {
+            assertTrue(runCatching { settingsAdapter.fromJson("$base,\"silentAfterHours\":$bad}") }.exceptionOrNull() is JsonDataException)
+        }
+    }
+
     /** Only version 3 of the android projection is read; any other shape fails the fetch instead of guessing. */
     @Test
     fun androidProjectionRejectsOtherVersionsPlatformsAndShapes() {

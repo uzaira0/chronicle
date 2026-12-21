@@ -14,16 +14,17 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ApplicationProvider
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
+import android.widget.RadioButton
+import androidx.core.view.descendants
+import android.widget.RadioGroup
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.PlatformPolicyActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.ServerEnrollmentActivity
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
@@ -85,28 +86,48 @@ class ActiveEnrollmentSummaryTest {
         )
 
         assertEquals(
-            "Active study enrollment\n" +
-                "Study ID: 11111111-1111-1111-1111-111111111111\n" +
-                "Participant reference: participant-456\n" +
-                "Study server: Example University Sleep Study\n" +
-                "Server host: research.example.org\n" +
-                "Server origin: https://research.example.org/chronicle\n" +
-                "Responsible institution: Example University\n" +
-                "Research contact: sleep-study@example.org\n" +
-                "Disclosure version: consent-3\n" +
-                "Uploads: active\n" +
-                "Connection: Healthy",
+            "Study ID: 11111111-1111-1111-1111-111111111111\n" +
+                "Participant ID: participant-456\n" +
+                "Responsible Institution: Example University\n" +
+                "Research Contact: sleep-study@example.org\n" +
+                "Study Information Version: consent-3\n" +
+                "Uploads: Active",
             activeEnrollmentSummary(UUID.fromString("11111111-1111-1111-1111-111111111111"),
-                "participant-456", server, context.copyResolver()),
+                "participant-456", server, context.copyResolver()).joinToString("\n") { (id, value) -> "${context.getString(id)}: $value" },
         )
     }
 
     @Test
     fun missingEnrollmentHasAnExplicitSingularSummary() {
-        assertEquals(
-            "No active study enrollment is configured on this device.",
-            activeEnrollmentSummary(null, "", null, context.copyResolver()),
-        )
+        AuditStores.install(context, enrolled = false)
+        withHostedFragment(SettingsHomeFragment()) { controller ->
+            val heading = controller.get().findViewById<TextView>(R.id.settingsServerSummary)
+            awaitDashboardUi { heading.text == context.getString(R.string.summary_no_enrollment) }
+            assertEquals(View.GONE, controller.get().findViewById<View>(R.id.enrollmentFacts).visibility)
+        }
+    }
+
+    @Test fun requiredIdentificationLocksOnlyTheSwitchAndStillNeedsConsent() {
+        for (enabled in listOf(false, true)) {
+            assertEquals(UserIdentificationControlState(true, false, true),
+                userIdentificationControlState(true, true, enabled, required = true))
+            assertEquals(UserIdentificationControlState(true, true, enabled),
+                userIdentificationControlState(true, true, enabled, required = false))
+            assertEquals(UserIdentificationControlState(true, false, false),
+                userIdentificationControlState(true, false, enabled, studyEnabled = true, required = true))
+        }
+    }
+
+    @Test fun settingsFollowTheStudyAndNeverOverrideConsent() {
+        assertTrue(reminderTimingVisible(true, true, true, 31))
+        assertFalse(reminderTimingVisible(true, false, true, 31))
+        assertFalse(reminderTimingVisible(false, true, true, 31))
+        assertFalse(reminderTimingVisible(true, true, false, 31))
+        assertFalse(reminderTimingVisible(true, true, true, 30))
+        assertEquals(UserIdentificationControlState(true, false, false),
+            userIdentificationControlState(true, false, true, studyEnabled = true))
+        assertEquals(UserIdentificationControlState(false, false, false),
+            userIdentificationControlState(true, true, true, studyEnabled = false))
     }
 
     /** The device-user choice is its own panel, shown only while the participant's Identify device user switch is on. */
@@ -136,17 +157,15 @@ class ActiveEnrollmentSummaryTest {
         controller.setup()
         try {
             controller.get().setContentView(R.layout.fragment_settings_home)
-            val button = controller.get().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            val button = controller.get().findViewById<ActionRow>(R.id.batterySettingsButton)
             var taps = 0
             button.setOnClickListener { taps++ }
-            val fill = context.getColor(R.color.eq_success)
+            button.bind(R.string.battery_optimization_header)
             for (allowed in listOf(true, false, true)) {
                 button.showAccessAllowed(allowed)
-                assertEquals(allowed, button.icon != null)
+                assertEquals(allowed, button.detail.visibility == View.VISIBLE)
                 assertEquals(allowed, button.isActivated)
-                assertEquals(allowed, button.backgroundTintList?.getColorForState(button.drawableState, 0) == fill)
-                assertEquals(if (allowed) context.getString(R.string.settings_access_allowed_cd, button.text) else null,
-                    button.contentDescription?.toString())
+                if (allowed) assertEquals(context.getString(R.string.ds_status_allowed), button.detail.text)
                 assertTrue(button.isEnabled)
                 assertTrue(button.performClick())
             }
@@ -158,20 +177,23 @@ class ActiveEnrollmentSummaryTest {
     fun aDeviceUserChoiceCannotDisappearWhenItsSelectedButtonIsTappedAgain() {
         val fragment = Fragment(R.layout.fragment_settings_home)
         withHostedFragment(fragment) {
-            val group = fragment.requireView().findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup)
-            val button = group.findViewById<MaterialButton>(R.id.deviceUserParticipant)
+            val group = fragment.requireView().findViewById<RadioGroup>(R.id.deviceUserGroup)
+            val button = group.findViewById<RadioButton>(R.id.deviceUserParticipant)
+            assertEquals("Study Participant", button.text.toString())
+            assertEquals("Someone Else", group.findViewById<RadioButton>(R.id.deviceUserSomeoneElse).text.toString())
+            assertEquals("Not Set", group.findViewById<RadioButton>(R.id.deviceUserUnset).text.toString())
             group.check(button.id)
             button.performClick()
-            assertEquals(button.id, group.checkedButtonId)
-            assertEquals(context.getColor(R.color.eq_primary),
-                button.backgroundTintList?.getColorForState(button.drawableState, 0))
+            assertEquals(button.id, group.checkedRadioButtonId)
+            assertTrue(button.isChecked)
         }
     }
 
     @Test @Config(sdk = [34])
     fun openingNotificationSettingsKeepsTheSwitchAtTheActualGrantUntilSettingsChangesIt() {
         assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.NOTIFICATION_ACTIVITY))
-        AuditStores.install(context, enrolled = true)
+        AuditStores.install(context, enrolled = true, manifestOverrides = mapOf(
+            AndroidCollectionSource.NOTIFICATION_ACTIVITY to AndroidSourceSetting(enabled = true)))
         shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationListenerAccessGranted(
             ComponentName(context.packageName, "com.openlattice.chronicle.services.notifications.NotificationListener"), true)
         val fragment = SettingsHomeFragment()
@@ -191,10 +213,12 @@ class ActiveEnrollmentSummaryTest {
         try {
             withHostedFragment(fragment) {
                 val view = fragment.requireView()
-                val button = view.findViewById<MaterialButton>(R.id.batterySettingsButton)
-                val status = view.findViewById<TextView>(R.id.identifyUserStatus)
+                val button = view.findViewById<ActionRow>(R.id.batterySettingsButton)
+                val status = view.findViewById<TextView>(R.id.settingsUnavailable)
                 awaitDashboardUi { HeldBatteryExemption.entered.count == 0L }
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(DASHBOARD_READ_TIMEOUT_MS))
+                assertEquals(View.VISIBLE, status.visibility)
+                assertEquals(View.GONE, view.findViewById<View>(R.id.deviceUserHeading).visibility)
                 assertEquals(context.getString(R.string.dashboard_settings_unavailable), status.text.toString())
                 assertEquals(View.GONE, button.visibility)
 
@@ -214,7 +238,7 @@ class ActiveEnrollmentSummaryTest {
         AuditStores.install(context, enrolled = true)
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) { controller ->
-            val button = fragment.requireView().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            val button = fragment.requireView().findViewById<ActionRow>(R.id.batterySettingsButton)
             awaitDashboardUi { button.visibility == View.VISIBLE }
             assertFalse(button.isActivated)
             HeldBatteryExemption.holdNextRead()
@@ -267,13 +291,9 @@ class ActiveEnrollmentSummaryTest {
         withHostedFragment(fragment) { controller ->
             val view = fragment.requireView()
             val summary = view.findViewById<TextView>(R.id.settingsServerSummary)
-            awaitDashboardUi { summary.text.contains(server.name) }
+            awaitDashboardUi { summary.text == context.getString(R.string.summary_header) }
             assertEquals(View.VISIBLE, summary.visibility)
-            val manualVisibility = when (DistributionChannel.current()) {
-                DistributionChannel.AMAZON -> View.GONE
-                else -> View.VISIBLE
-            }
-            assertEquals(manualVisibility, view.findViewById<View>(R.id.settingsServerList).visibility)
+            assertEquals(View.VISIBLE, view.findViewById<View>(R.id.settingsServerList).visibility)
             // Every flavor reaches Withdraw from study through the study server details.
             assertEquals(View.VISIBLE, view.findViewById<View>(R.id.openServerSettingsButton).visibility)
             assertFalse(summary.text.contains("fixed to BCM"))
@@ -292,7 +312,7 @@ class ActiveEnrollmentSummaryTest {
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) { controller ->
             val view = fragment.requireView()
-            awaitDashboardUi { view.findViewById<TextView>(R.id.settingsServerSummary).text.contains(server.name) }
+            awaitDashboardUi { view.firstServerRowNames(server.name) }
             fun opened(): Intent? = shadowOf(controller.get()).nextStartedActivity
             view.findViewById<View>(R.id.openServerSettingsButton).performClick()
             awaitDashboardUi { shadowOf(controller.get()).peekNextStartedActivity() != null }
@@ -302,7 +322,7 @@ class ActiveEnrollmentSummaryTest {
             val list = view.findViewById<android.view.ViewGroup>(R.id.settingsServerList)
             if (list.visibility == View.VISIBLE) {
                 awaitDashboardUi { list.childCount == 1 }
-                ((list.getChildAt(0) as android.view.ViewGroup).getChildAt(0)).performClick()
+                assertTrue(list.findViewById<View>(R.id.openServerSettingsButton).performClick())
                 val row = checkNotNull(opened())
                 assertEquals(ServerEnrollmentActivity::class.java.name, row.component?.className)
                 assertEquals(server.id, row.getLongExtra(ServerEnrollmentActivity.EXTRA_SERVER_ID, -1))
@@ -322,7 +342,7 @@ class ActiveEnrollmentSummaryTest {
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) { controller ->
             val view = fragment.requireView()
-            awaitDashboardUi { view.findViewById<TextView>(R.id.settingsServerSummary).text.contains(server.name) }
+            awaitDashboardUi { view.firstServerRowNames(server.name) }
             val links = mapOf(R.id.studyPrivacyPolicyButton to "https://research.example.org/privacy",
                 R.id.studyWithdrawalSettingsButton to "https://research.example.org/withdraw")
             awaitDashboardUi { links.keys.all { view.findViewById<View>(it).visibility == View.VISIBLE } }
@@ -346,12 +366,12 @@ class ActiveEnrollmentSummaryTest {
     @Test
     @Config(sdk = [34])
     fun surveyNotificationRecoveryIsIndependentOfIdentificationConsent() {
-        AuditStores.install(context, enrolled = true)
+        AuditStores.install(context, enrolled = true, manifestOverrides = mapOf(
+            AndroidCollectionSource.QUESTIONNAIRE to AndroidSourceSetting(enabled = true)))
         val db = ChronicleDb.getInstance(context)
         onPersistenceWorker {
             val dao = db.collectionModuleStateDao()
             dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
-            EnrollmentSettings(context).setAwarenessNotificationsEnabled(true)
         }
         shadowOf(context as Application).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val fragment = SettingsHomeFragment()
@@ -360,13 +380,10 @@ class ActiveEnrollmentSummaryTest {
             awaitDashboardUi { view.findViewById<View>(R.id.batterySettingsButton).visibility == View.VISIBLE }
             val button = view.findViewById<View>(R.id.surveyNotificationSettingsButton)
             val status = view.findViewById<TextView>(R.id.surveyNotificationStatus)
-            val visibility = if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) View.VISIBLE else View.GONE
-            assertEquals(visibility, button.visibility)
-            assertEquals(visibility, status.visibility)
-            if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-                assertTrue(status.text.contains("blocked"))
-                assertTrue(button.hasOnClickListeners())
-            }
+            assertEquals(View.VISIBLE, button.visibility)
+            assertEquals(View.VISIBLE, status.visibility)
+            assertTrue(status.text.contains("blocked"))
+            assertTrue(button.hasOnClickListeners())
         }
     }
 
@@ -396,19 +413,19 @@ class ActiveEnrollmentSummaryTest {
             .setIgnoringBatteryOptimizations(context.packageName, true)
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) {
-            val oem = fragment.requireView().findViewById<MaterialButton>(R.id.oemSettingsButton)
-            val battery = fragment.requireView().findViewById<MaterialButton>(R.id.batterySettingsButton)
+            val oem = fragment.requireView().findViewById<ActionRow>(R.id.oemSettingsButton)
+            val battery = fragment.requireView().findViewById<ActionRow>(R.id.batterySettingsButton)
             awaitDashboardUi { battery.isActivated && oem.visibility == View.VISIBLE }
             assertFalse("Xiaomi autostart is unobservable", oem.isActivated)
-            assertTrue(oem.text.toString().contains("check in settings", ignoreCase = true))
-            assertEquals(null, oem.icon)
+            assertTrue(oem.descendants.filterIsInstance<TextView>().any { it.text.contains("check in settings", ignoreCase = true) })
+            assertEquals(View.GONE, oem.detail.visibility)
             assertTrue(oem.isEnabled)
         }
     }
 
     @Test
     fun suppressedOemGuidanceStillHasARecoveryControl() {
-        org.robolectric.shadows.ShadowBuild.setManufacturer("samsung")
+        org.robolectric.shadows.ShadowBuild.setManufacturer("xiaomi")
         AuditStores.install(context, enrolled = true)
         EnrollmentSettings(context).toggleOemGuidanceDialog(false)
         val fragment = SettingsHomeFragment()
@@ -538,4 +555,10 @@ class ActiveEnrollmentSummaryTest {
         appliedVersion = 1,
     )
 
+}
+
+/** The Settings server list shows a first row whose title is [name]. */
+private fun View.firstServerRowNames(name: String): Boolean {
+    val list = findViewById<ReadingGroup>(R.id.settingsServerList)
+    return list.childCount > 0 && ((list.getChildAt(0) as ReadingGroup).getChildAt(0) as TextView).text == name
 }

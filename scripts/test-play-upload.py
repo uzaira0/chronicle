@@ -20,6 +20,7 @@ from unittest import mock
 SCRIPT = Path(__file__).with_name("play-upload.py")
 GATE = runpy.run_path(str(SCRIPT))
 GLOBALS = GATE["check"].__globals__
+REPLAY = GATE["ROOT"].parent / "tests/security/android-wire-contract.py"
 SIGNER = "AB" * 32
 PERMISSION = "android.permission.INTERNET"
 SPECIAL_SERVICE = "com.bcm.chronicle.Monitor:fgs-specialUse"
@@ -91,6 +92,8 @@ class PlayUploadTests(unittest.TestCase):
             "play_app_signing_certificate_sha256": SIGNER,
             "play_variant": "openRelease", "module_registry_path": REGISTRY_PATH,
             "approved_module_registry_sha256": REGISTRY_HASH, "release_candidate_id": CANDIDATE,
+            GATE["UPLOADED_PLATFORM_COMMIT"]: "",
+            GATE["STUDY_TRACK"]: STUDY_TRACK,
         }
 
     def manifest(self, permissions=PERMISSIONS):
@@ -301,6 +304,7 @@ class PlayUploadTests(unittest.TestCase):
             self.assertIn("submission: unsealed", output.getvalue())
 
     def test_check_success_requires_sealed_verification_and_prints_bundle_digest(self):
+        self.properties[GATE["STUDY_TRACK"]] = ""
         with self.fixture() as (root, _):
             aab = root / "synthetic.aab"
             aab.write_bytes(b"synthetic bundle")
@@ -413,45 +417,60 @@ class PlayUploadTests(unittest.TestCase):
              self.assertRaises(SystemExit):
             GATE["upload"](Path("unused-service-account.json"), Path("bad.aab"))
 
-    def test_upload_refuses_when_the_published_server_cannot_read_usage(self):
-        usage_contract = mock.Mock(side_effect=ValueError("Published server rejected the usage fixture"))
-        with mock.patch.dict(GLOBALS, check=mock.Mock(return_value=(self.properties, AAB_DIGEST, SOURCE_METADATA)),
-                             check_usage_upload_contract=usage_contract), \
+    def test_upload_refuses_when_its_pinned_server_rejects_a_separated_upload(self):
+        failure = subprocess.CalledProcessError(1, str(REPLAY), stderr="REFUSED in-app-sections")
+        with mock.patch.dict(GLOBALS, check=mock.Mock(return_value=(self.properties, AAB_DIGEST, SOURCE_METADATA))), \
+             mock.patch.object(subprocess, "run", side_effect=failure) as replay, \
              mock.patch.dict(sys.modules, {"google": None, "googleapiclient": None}), \
-             self.assertRaisesRegex(ValueError, "Published server rejected"):
+             self.assertRaises(subprocess.CalledProcessError):
             GATE["upload"](Path("unused-service-account.json"), Path("checked.aab"))
-        usage_contract.assert_called_once_with(SOURCE_METADATA)
+        replay.assert_called_once_with([
+            sys.executable, "-B", str(REPLAY),
+            "--client-revision", PLATFORM_COMMIT, "--server-revision", PLATFORM_COMMIT,
+            "--android-revision", ANDROID_COMMIT, "--android-tree", ANDROID_TREE,
+            "--api-revision", API_COMMIT, "--models-revision", MODELS_COMMIT,
+        ], check=True)
 
-    def test_usage_replay_requires_source_commits(self):
+    def test_candidate_replay_refuses_a_usage_only_checkout(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(subprocess, "run") as replay:
+            platform = Path(directory)
+            legacy = platform / "tests/security/android-usage-wire-contract.py"
+            legacy.parent.mkdir(parents=True)
+            legacy.touch()
+            with mock.patch.dict(GLOBALS, ROOT=platform / "chronicle"), self.assertRaisesRegex(ValueError, "request replay"):
+                GATE["check_candidate_upload_contract"](SOURCE_METADATA)
+            replay.assert_not_called()
+
+    def test_candidate_replay_requires_source_commits(self):
         with mock.patch.object(subprocess, "run") as replay:
             for key in SOURCE_METADATA:
                 for bad_value in (None, "sha1:main", "UNSEALED", "sha1:" + "0" * 39):
                     with self.subTest(key=key, value=bad_value), self.assertRaisesRegex(ValueError, key):
-                        GATE["check_usage_upload_contract"]({**SOURCE_METADATA, key: bad_value})
+                        GATE["check_candidate_upload_contract"]({**SOURCE_METADATA, key: bad_value})
             replay.assert_not_called()
 
-    def test_usage_replay_uses_the_signed_manifest_pins(self):
-        with mock.patch.object(subprocess, "run") as replay:
-            GATE["check_usage_upload_contract"](SOURCE_METADATA)
-        replay.assert_called_once_with([
-            sys.executable, "-B", str(GATE["ROOT"].parent / "tests/security/android-usage-wire-contract.py"),
-            "--client-revision", PLATFORM_COMMIT, "--android-revision", ANDROID_COMMIT, "--android-tree", ANDROID_TREE,
-            "--api-revision", API_COMMIT, "--models-revision", MODELS_COMMIT,
-        ], check=True)
-
-    def test_upload_refuses_bundle_replaced_during_usage_replay(self):
+    def test_upload_refuses_bundle_replaced_during_candidate_replay(self):
         with self.fixture() as (root, _):
             aab = root / "checked.aab"
             aab.write_bytes(b"original AAB")
             digest = GATE["SUBMISSION"]["sha256"](aab)
             with mock.patch.dict(GLOBALS, check=mock.Mock(return_value=(self.properties, digest, SOURCE_METADATA)),
-                                 check_usage_upload_contract=lambda _: aab.write_bytes(b"other AAB"),
+                                 check_candidate_upload_contract=lambda _: aab.write_bytes(b"other AAB"),
                                  require_locked_client_libraries=mock.Mock(side_effect=AssertionError("reached Google client"))), \
                  self.assertRaisesRegex(ValueError, "AAB changed"):
                 GATE["upload"](Path("unused-service-account.json"), aab)
 
+    def test_internal_upload_requires_a_separate_study_track_before_replay(self):
+        for name in ("", "Internal", "production", "beta"):
+            policy = {**self.properties, GATE["STUDY_TRACK"]: name}
+            with self.subTest(name=name), mock.patch.dict(
+                GLOBALS, check=mock.Mock(return_value=(policy, AAB_DIGEST, SOURCE_METADATA)),
+                check_candidate_upload_contract=mock.Mock(side_effect=AssertionError("replayed")),
+            ), self.assertRaisesRegex(ValueError, GATE["STUDY_TRACK"]):
+                GATE["upload"](Path("unused-service-account.json"), Path("checked.aab"))
+
     def test_upload_checks_server_digest_version_and_completed_receipt_before_recording(self):
-        for outcome in ("digest_mismatch", "version_mismatch", "incomplete", "wrong_receipt_version", "completed"):
+        for outcome in ("wrong_track", "digest_mismatch", "version_mismatch", "incomplete", "wrong_receipt_version", "completed"):
             with self.subTest(outcome=outcome), self.fixture() as (root, path):
                 original = path.read_text()
                 if outcome == "completed":
@@ -463,10 +482,11 @@ class PlayUploadTests(unittest.TestCase):
                     "versionCode": 71 if outcome == "version_mismatch" else 70,
                     "sha256": "bad" if outcome == "digest_mismatch" else "verified-digest",
                 }
-                edits.tracks.return_value.get.return_value.execute.return_value = {
-                    "releases": [{"status": GATE["COMPLETED"] if outcome in ("completed", "wrong_receipt_version") else "draft",
-                                  "versionCodes": ["71" if outcome == "wrong_receipt_version" else "70"]}],
-                }
+                edits.tracks.return_value.get.return_value.execute.side_effect = [
+                    {"track": "internal" if outcome == "wrong_track" else STUDY_TRACK},
+                    {"releases": [{"status": GATE["COMPLETED"] if outcome in ("completed", "wrong_receipt_version") else "draft",
+                                   "versionCodes": ["71" if outcome == "wrong_receipt_version" else "70"]}]},
+                ]
                 oauth = types.ModuleType("google.oauth2")
                 oauth.service_account = mock.MagicMock()
                 discovery = types.ModuleType("googleapiclient.discovery")
@@ -478,7 +498,7 @@ class PlayUploadTests(unittest.TestCase):
                            "googleapiclient.discovery": discovery, "googleapiclient.http": http}
                 with mock.patch.dict(sys.modules, modules), mock.patch.dict(
                     GLOBALS, ROOT=root, check=mock.Mock(return_value=(self.properties, "verified-digest", SOURCE_METADATA)),
-                    installed_version=LOCKED.get, check_usage_upload_contract=mock.Mock(),
+                    installed_version=LOCKED.get, check_candidate_upload_contract=mock.Mock(),
                 ), mock.patch.dict(GATE["SUBMISSION"], sha256=mock.Mock(return_value="verified-digest")), \
                      contextlib.redirect_stdout(io.StringIO()):
                     if outcome == "completed":
@@ -486,7 +506,12 @@ class PlayUploadTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError):
                             GATE["upload"](Path("unused-service-account.json"), root / "checked.aab")
-                if outcome in ("digest_mismatch", "version_mismatch"):
+                self.assertEqual(mock.call(packageName=GATE["PACKAGE"], editId="upload-edit", track=STUDY_TRACK),
+                                 edits.tracks.return_value.get.call_args_list[0])
+                if outcome == "wrong_track":
+                    edits.bundles.return_value.upload.assert_not_called()
+                    edits.delete.assert_called_once_with(packageName=GATE["PACKAGE"], editId="upload-edit")
+                if outcome in ("wrong_track", "digest_mismatch", "version_mismatch"):
                     edits.commit.assert_not_called()
                     edits.tracks.return_value.update.assert_not_called()
                 else:
@@ -494,8 +519,11 @@ class PlayUploadTests(unittest.TestCase):
                     release = edits.tracks.return_value.update.call_args.kwargs["body"]["releases"][0]
                     self.assertEqual(self.properties["version_name"], release["name"])
                     self.assertEqual(GATE["COMPLETED"], release["status"])
+                # A completed upload records the build and the platform commit it was made from.
                 expected = original.replace(f"{GATE['MAXIMUM_UPLOADED_VERSION_CODE']}=69",
-                                            f"{GATE['MAXIMUM_UPLOADED_VERSION_CODE']}=70") if outcome == "completed" else original
+                                            f"{GATE['MAXIMUM_UPLOADED_VERSION_CODE']}=70").replace(
+                    f"{GATE['UPLOADED_PLATFORM_COMMIT']}=",
+                    f"{GATE['UPLOADED_PLATFORM_COMMIT']}={PLATFORM_COMMIT}") if outcome == "completed" else original
                 self.assertEqual(expected, path.read_text())
 
     def test_upload_refuses_client_libraries_that_differ_from_the_lock_before_reading_credentials(self):
@@ -510,7 +538,7 @@ class PlayUploadTests(unittest.TestCase):
         ):
             with self.subTest(label), mock.patch.dict(sys.modules, modules), mock.patch.dict(
                 GLOBALS, check=mock.Mock(return_value=(self.properties, "verified-digest", SOURCE_METADATA)), installed_version=installed.get,
-                check_usage_upload_contract=mock.Mock(),
+                check_candidate_upload_contract=mock.Mock(),
             ), mock.patch.dict(GATE["SUBMISSION"], sha256=mock.Mock(return_value="verified-digest")):
                 with self.assertRaises(ValueError) as refused:
                     GATE["upload"](Path("unused-service-account.json"), Path("checked.aab"))
@@ -552,7 +580,8 @@ class PlayUploadTests(unittest.TestCase):
             key = GATE["MAXIMUM_UPLOADED_VERSION_CODE"]
             original = path.read_text().replace(f"{key}=69", f"  {key} =72")
             path.write_text(original)
-            GATE["record_uploaded_version"](path, 70)
+            GATE["record_uploaded_version"](path, 70, PLATFORM_COMMIT)
+            # An older build is not the one on the track, so neither its version nor its commit is recorded.
             self.assertEqual(original.replace(f"  {key} =72", f"{key}=72"), path.read_text())
 
     def test_installed_binary_requires_play_installer_version_and_app_signing_certificate(self):
@@ -699,14 +728,13 @@ class LocalBundleSourceTests(unittest.TestCase):
                               "models_commit": self.git(platform / "chronicle-models", "rev-parse", "HEAD")}, json.loads(result.stdout))
 
     def test_upload_refuses_when_embedded_pins_disagree_with_replay_before_credentials(self):
-        replay_path = GATE["ROOT"].parent / "tests/security/android-usage-wire-contract.py"
-        client_source = runpy.run_path(str(replay_path))["client_source"]
+        client_source = runpy.run_path(str(REPLAY))["client_source"]
         run_command = subprocess.run
         with self.checkouts() as platform:
             clean_pins = {key: "sha1:" + value for key, value in json.loads(self.source(platform).stdout).items()}
 
             def replay(command, **kwargs):
-                if str(replay_path) not in command:
+                if str(REPLAY) not in command:
                     return run_command(command, **kwargs)
                 revisions = [command[command.index(option) + 1] for option in
                              ("--client-revision", "--android-revision", "--android-tree", "--api-revision", "--models-revision")]
@@ -715,11 +743,239 @@ class LocalBundleSourceTests(unittest.TestCase):
             for key, name in (("android_commit", "Android"), ("api_commit", "chronicle-api"), ("models_commit", "chronicle-models")):
                 pins = {**clean_pins, key: SOURCE_METADATA[key]}
                 with self.subTest(key=key), mock.patch.dict(
-                    GLOBALS, check=mock.Mock(return_value=({}, AAB_DIGEST, pins)),
+                    GLOBALS, check=mock.Mock(return_value=({GATE["STUDY_TRACK"]: STUDY_TRACK}, AAB_DIGEST, pins)),
                     require_locked_client_libraries=mock.Mock(side_effect=AssertionError("reached Google client")),
                 ), mock.patch.object(subprocess, "run", side_effect=replay), \
                      self.assertRaisesRegex(ValueError, f"{name} source commit .*differs from platform gitlink"):
                     GATE["upload"](Path("unused-service-account.json"), Path("same-version.aab"))
+
+
+STUDY_TRACK = "study-phones"
+FLOOR = "2026.12.12"
+
+
+class StudyTrackPromotionTests(unittest.TestCase):
+    """Study phones get a build only by promotion, and only when published servers take everything it sends."""
+
+    def setUp(self):
+        policy = GATE["SUBMISSION"]
+        self.properties = {
+            **policy["read_properties"](GATE["ROOT"] / "store/play/privacy.properties"),
+            **dict.fromkeys(policy["APPROVAL_STATUSES"], policy["APPROVED"]),
+            "approved_by": "synthetic-reviewer", "approved_at_utc": "2026-12-01T00:00:00Z",
+            "release_stage": "internal_testing",
+            "version_code": "70", "version_name": "release.70", "release_candidate_id": CANDIDATE,
+            "package_name": GATE["PACKAGE"], "upload_certificate_sha256": SIGNER,
+            GATE["MAXIMUM_UPLOADED_VERSION_CODE"]: "70", GATE["UPLOADED_PLATFORM_COMMIT"]: PLATFORM_COMMIT,
+            GATE["STUDY_TRACK"]: STUDY_TRACK, GATE["STUDY_TRACK_VERSION_CODE"]: "",
+            GATE["STUDY_TRACK_PLATFORM_COMMIT"]: "", GATE["STUDY_TRACK_MIN_SERVER_RELEASE"]: "",
+        }
+        self.manifest = {"package_name": GATE["PACKAGE"], "version_code": 70, "version_name": "release.70",
+                         "packaged_registry_sha256": REGISTRY_HASH,
+                         "metadata": dict(SOURCE_METADATA, release_candidate_id=CANDIDATE,
+                                          approved_module_registry_sha256=REGISTRY_HASH)}
+
+    @contextlib.contextmanager
+    def platform(self, **changed):
+        """A platform checkout with the Android repository's Play record in it and the real replay script beside it."""
+        with tempfile.TemporaryDirectory(prefix="play-promote-test-") as temp:
+            root = Path(temp) / "chronicle"
+            path = root / "store/play/privacy.properties"
+            path.parent.mkdir(parents=True)
+            path.write_text("".join(f"{key}={value}\n" for key, value in {**self.properties, **changed}.items()), encoding="utf-8")
+            policy = GATE["SUBMISSION"]
+            for relative in policy["SOURCE_HASHES"].values():
+                (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative).symlink_to(GATE["ROOT"] / relative)
+            (path.parent / "data-safety-console.csv").write_text(
+                f"{policy['DATA_SAFETY_QUESTION_COLUMN']},{policy['DATA_SAFETY_RESPONSE_COLUMN']}\n"
+                f"{policy['DATA_SAFETY_DELETION_QUESTION']},{self.properties['deletion_request_supported']}\n")
+            (Path(temp) / "tests/security").mkdir(parents=True)
+            (Path(temp) / "tests/security" / REPLAY.name).symlink_to(REPLAY)
+            aab = root / "uploaded.aab"
+            aab.write_bytes(b"the bundle that was uploaded")
+            yield root, path, aab
+
+    def google(self, digest, held=70, receipt=70):
+        edits = mock.MagicMock()
+        edits.insert.return_value.execute.side_effect = [{"id": "promote-edit"}, {"id": "receipt-edit"}]
+        edits.bundles.return_value.list.return_value.execute.return_value = {
+            "bundles": [{"versionCode": 69, "sha256": "older"}, {"versionCode": held, "sha256": digest}]}
+        edits.tracks.return_value.get.return_value.execute.return_value = {
+            "releases": [{"status": GATE["COMPLETED"], "versionCodes": [str(receipt)]}]}
+        oauth = types.ModuleType("google.oauth2")
+        oauth.service_account = mock.MagicMock()
+        discovery = types.ModuleType("googleapiclient.discovery")
+        discovery.build = mock.Mock(return_value=mock.Mock(edits=mock.Mock(return_value=edits)))
+        modules = {"google": types.ModuleType("google"), "google.oauth2": oauth,
+                   "googleapiclient": types.ModuleType("googleapiclient"), "googleapiclient.discovery": discovery}
+        return edits, oauth, modules
+
+    @contextlib.contextmanager
+    def catalog(self, published, refusing=(), floor=FLOOR):
+        """The platform repository's own replay, run in this process over a release catalog and servers of the
+        test's choosing. `candidate` is the server the build's own platform commit pins; it always accepts."""
+        # run_path returns a copy; the functions read the dictionary they were defined in.
+        replay = runpy.run_path(str(REPLAY))["check"].__globals__
+        replayed = []
+
+        def checkout(repo, revision, destination, modules):
+            fixture = destination / "chronicle" / replay["FIXTURE_TEST"]
+            fixture.parent.mkdir(parents=True)
+            fixture.touch()
+            (destination / "chronicle" / replay["FLOOR_FILE"]).write_text(floor + "\n", encoding="utf-8")
+
+        def replay_server(repo, label, revision, directory, fixtures, replies):
+            replayed.append(label)
+            return label not in refusing
+
+        def run(command, **kwargs):
+            self.assertEqual([sys.executable, "-B"], command[:2])
+            self.assertEqual(REPLAY.name, Path(command[2]).name)
+            with mock.patch.object(sys, "argv", command[2:]):
+                replay["main"]()
+
+        fakes = dict(git=lambda *_: "/platform/.git", client_source=lambda repo, platform, android, *_: (platform, android),
+                     checkout=checkout, published_releases=lambda: list(published), published_revision=lambda tag: "9" * 40,
+                     write_requests=lambda client, fixtures: True, replay_server=replay_server, android_test=mock.Mock())
+        with mock.patch.dict(replay, fakes), mock.patch.object(subprocess, "run", side_effect=run):
+            yield replayed
+
+    def promote(self, root, aab, modules=None, floor=FLOOR, **patched):
+        patches = {"ROOT": root, "bundle_manifest": mock.Mock(return_value=self.manifest),
+                   "signer_certificates": mock.Mock(return_value={SIGNER}), "run": mock.Mock(return_value=floor + "\n"),
+                   "installed_version": LOCKED.get, **patched}
+        unreachable = {"google": None, "googleapiclient": None}
+        with mock.patch.dict(GLOBALS, patches), mock.patch.dict(sys.modules, modules or unreachable), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            GATE["promote"](Path("unused-service-account.json"), aab)
+        return output.getvalue()
+
+    def test_only_internal_testing_allows_pending_decisions(self):
+        policy = GATE["SUBMISSION"]
+        for key in policy["APPROVAL_STATUSES"]:
+            with self.subTest(key=key), self.platform(**{key: policy["PENDING"]}) as (root, _, aab):
+                policy["verify"](root)
+                with self.assertRaisesRegex(SystemExit, key):
+                    self.promote(root, aab, bundle_manifest=mock.Mock(side_effect=AssertionError("read the bundle")))
+
+    def test_promotion_requires_approval_for_the_uploaded_candidate(self):
+        for change in ({"version_code": "71"}, {"version_name": "another"}, {"release_candidate_id": "other-v70-id"}):
+            with self.subTest(change=change), self.platform(**change) as (root, _, aab):
+                replay = mock.Mock(side_effect=AssertionError("replayed"))
+                with self.assertRaisesRegex(ValueError, next(iter(change))):
+                    self.promote(root, aab, check_published_release_contract=replay)
+        with self.platform() as (root, _, aab):
+            self.manifest["packaged_registry_sha256"] = None
+            with self.assertRaisesRegex(ValueError, "registry"):
+                self.promote(root, aab, check_published_release_contract=mock.Mock(side_effect=AssertionError("replayed")))
+
+    def test_play_review_and_study_distribution_require_recorded_approval(self):
+        policy = GATE["SUBMISSION"]
+        for key in ("approved_by", "approved_at_utc"):
+            with self.subTest(key=key), self.platform(**{key: ""}) as (root, _, aab), \
+                 self.assertRaisesRegex(SystemExit, key):
+                self.promote(root, aab)
+        with self.platform(release_stage="play_review", submission_status=policy["PENDING"]) as (root, _, _), \
+             mock.patch.dict(policy["verify"].__globals__, _verify_reviewer_environment=mock.Mock()), \
+             self.assertRaisesRegex(SystemExit, "submission_status"):
+            policy["verify"](root)
+
+    def test_promotion_rechecks_approval_after_replay(self):
+        with self.platform() as (root, path, aab):
+            def revoke(_):
+                path.write_text(path.read_text().replace("submission_status=approved",
+                                                         "submission_status=pending_owner_approval"))
+
+            with self.assertRaisesRegex(SystemExit, "submission_status"):
+                self.promote(root, aab, check_published_release_contract=revoke)
+
+    def test_promotion_is_refused_when_a_published_release_rejects_the_build_its_own_server_accepts(self):
+        for label, published, refusing, floor, message, expected in (
+            ("newest published refuses", ["2026.12.7", "2026.12.12", "2026.12.19"], {"2026.12.19"}, "2026.12.12",
+             "These servers refuse requests of this Android build: 2026.12.19", ["2026.12.12", "2026.12.19"]),
+            ("the floor itself refuses", ["2026.12.7", "2026.12.12"], {"2026.12.12"}, "2026.12.12",
+             "These servers refuse requests of this Android build: 2026.12.12", ["2026.12.12"]),
+            ("the floor is not published", ["2026.12.7", "2026.12.12"], (), "2026.12.19",
+             "2026.12.19 is not published", []),
+        ):
+            with self.subTest(label), self.platform() as (root, path, aab), \
+                 self.catalog(published, refusing, floor) as replayed:
+                original = path.read_text()
+                with self.assertRaisesRegex(ValueError, re.escape(message)):
+                    self.promote(root, aab, floor=floor,
+                                 require_locked_client_libraries=mock.Mock(side_effect=AssertionError("reached Google client")))
+                # Only published releases from the floor up were asked; the build's own pinned server was not.
+                self.assertEqual(expected, replayed)
+                self.assertEqual(original, path.read_text())
+
+    def test_promotion_refuses_a_version_code_that_was_never_uploaded_to_internal(self):
+        with self.platform(**{GATE["MAXIMUM_UPLOADED_VERSION_CODE"]: "69"}) as (root, path, aab):
+            replay = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "versionCode 70 was never uploaded to the internal track"):
+                self.promote(root, aab, check_published_release_contract=replay)
+            replay.assert_not_called()
+        for label, held in (("Play holds no such version", 71), ("Play holds other bytes under that version", 70)):
+            with self.subTest(label), self.platform() as (root, path, aab):
+                original = path.read_text()
+                digest = GATE["SUBMISSION"]["sha256"](aab) if held == 71 else "other-bytes"
+                edits, _, modules = self.google(digest, held=held)
+                with self.assertRaisesRegex(ValueError, "never uploaded to the internal track"):
+                    self.promote(root, aab, modules, check_published_release_contract=mock.Mock())
+                edits.tracks.return_value.update.assert_not_called()
+                edits.commit.assert_not_called()
+                edits.delete.assert_called_once_with(packageName=GATE["PACKAGE"], editId="promote-edit")
+                self.assertEqual(original, path.read_text())
+
+    def test_promotion_puts_the_uploaded_build_on_the_study_track_and_records_the_server_it_needs(self):
+        with self.platform() as (root, path, aab), self.catalog(["2026.12.7", "2026.12.12", "2026.12.19"]) as replayed:
+            original = path.read_text()
+            edits, _, modules = self.google(GATE["SUBMISSION"]["sha256"](aab))
+            output = self.promote(root, aab, modules)
+            self.assertEqual(["2026.12.12", "2026.12.19"], replayed)
+            update = edits.tracks.return_value.update.call_args.kwargs
+            self.assertEqual(STUDY_TRACK, update["track"])
+            self.assertEqual({"track": STUDY_TRACK, "releases": [
+                {"name": "release.70", "versionCodes": ["70"], "status": GATE["COMPLETED"]}]}, update["body"])
+            # No bundle is uploaded again, and a review in progress is never cancelled.
+            edits.bundles.return_value.upload.assert_not_called()
+            self.assertEqual("ERROR_IF_IN_REVIEW", edits.commit.call_args.kwargs["changesInReviewBehavior"])
+            expected = original
+            for key, value in ((GATE["STUDY_TRACK_VERSION_CODE"], "70"), (GATE["STUDY_TRACK_PLATFORM_COMMIT"], PLATFORM_COMMIT),
+                               (GATE["STUDY_TRACK_MIN_SERVER_RELEASE"], FLOOR)):
+                expected = expected.replace(f"{key}=\n", f"{key}={value}\n")
+            self.assertEqual(expected, path.read_text())
+            self.assertIn(f"Record Play {STUDY_TRACK} release 70, needs server {FLOOR}", output)
+            self.assertIn(f"need server release {FLOOR} or newer", output)
+
+    def test_promotion_needs_a_committed_receipt_before_it_records(self):
+        with self.platform() as (root, path, aab):
+            original = path.read_text()
+            edits, _, modules = self.google(GATE["SUBMISSION"]["sha256"](aab), receipt=69)
+            with self.assertRaisesRegex(ValueError, "absent from completed releases on " + STUDY_TRACK):
+                self.promote(root, aab, modules, check_published_release_contract=mock.Mock())
+            self.assertEqual(original, path.read_text())
+
+    def test_promotion_needs_a_named_closed_track_and_a_build_with_a_server_floor(self):
+        for track in ("", "internal", "production", "beta"):
+            with self.subTest(track=track), self.platform(**{GATE["STUDY_TRACK"]: track}) as (root, _, aab), \
+                 self.assertRaisesRegex(ValueError, GATE["STUDY_TRACK"]):
+                self.promote(root, aab, bundle_manifest=mock.Mock(side_effect=AssertionError("read the bundle")))
+        with self.platform() as (root, _, aab), self.assertRaisesRegex(ValueError, "names no oldest server release"):
+            self.promote(root, aab, floor="", check_published_release_contract=mock.Mock(side_effect=AssertionError("replayed")))
+        with self.platform() as (root, _, aab), self.assertRaisesRegex(ValueError, "not signed with the upload certificate"):
+            self.promote(root, aab, signer_certificates=mock.Mock(return_value={"CD" * 32}))
+
+    def test_the_committed_record_has_every_key_a_promotion_writes_and_no_track_by_default(self):
+        properties = GATE["SUBMISSION"]["read_properties"](GATE["ROOT"] / "store/play/privacy.properties")
+        for key in ("UPLOADED_PLATFORM_COMMIT", "STUDY_TRACK", "STUDY_TRACK_VERSION_CODE", "STUDY_TRACK_PLATFORM_COMMIT",
+                    "STUDY_TRACK_MIN_SERVER_RELEASE"):
+            self.assertIn(GATE[key], properties)
+        if not properties[GATE["STUDY_TRACK_VERSION_CODE"]]:
+            # Until a build has been promoted there is nothing on the study track to describe.
+            self.assertEqual("", properties[GATE["STUDY_TRACK_PLATFORM_COMMIT"]])
+            self.assertEqual("", properties[GATE["STUDY_TRACK_MIN_SERVER_RELEASE"]])
+        self.assertNotIn(properties[GATE["STUDY_TRACK"]].lower(), GATE["NOT_A_STUDY_TRACK"])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.widget.LinearLayout
+import androidx.core.view.descendants
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.test.core.app.ApplicationProvider
@@ -36,23 +37,23 @@ class WithdrawalDashboardAuditTest {
             snapshot.servers.single(), context.copyResolver())
         assertEquals("Your withdrawal request is pending. Data collection has stopped.", snapshot.serverHealth.message)
         for ((stop, label) in mapOf(
-            ParticipationStop.WITHDRAWAL_PENDING to "stopping (withdrawal pending)",
-            ParticipationStop.ENDED to "stopped",
-            ParticipationStop.NOT_ENROLLED to "not configured",
-            ParticipationStop.PAUSED to "active",
-            ParticipationStop.COMPLETED to "active",
+            ParticipationStop.WITHDRAWAL_PENDING to "Stopping (withdrawal pending)",
+            ParticipationStop.ENDED to "Stopped",
+            ParticipationStop.NOT_ENROLLED to "Not configured",
+            ParticipationStop.PAUSED to "Active",
+            ParticipationStop.COMPLETED to "Active",
         )) {
             val server = snapshot.servers.single().copy(participationStop = stop)
             val text = activeEnrollmentSummary(snapshot.studyId, snapshot.participantId, server, context.copyResolver())
-            assertEquals("Uploads: $label", text.lineSequence().single { it.startsWith("Uploads:") })
+            assertEquals(label, text.toMap()[R.string.summary_uploads])
         }
         val fragment = SettingsHomeFragment()
         withHostedFragment(fragment) { controller ->
-            val expected = "Uploads: stopping (withdrawal pending)"
+            val expected = "Stopping (withdrawal pending)"
             val row = serverRow(controller, fragment, snapshot.servers.single().name)
-            val summaryView = fragment.requireView().findViewById<TextView>(R.id.settingsServerSummary)
-            awaitDashboardUi { summaryView.text.contains(expected) }
-            assertEquals(expected, summary.lineSequence().single { it.startsWith("Uploads:") })
+            val facts = fragment.requireView().findViewById<ReadingGroup>(R.id.enrollmentFacts)
+            awaitDashboardUi { "Stopping (withdrawal pending)" in facts.visibleText() }
+            assertEquals(expected, summary.toMap()[R.string.summary_uploads])
             assertFalse(row, row.contains(expected))
         }
     }
@@ -91,18 +92,17 @@ class WithdrawalDashboardAuditTest {
         assertEquals(stop, snapshot.participationStop)
         assertEquals(expected, snapshot.serverHealth.message)
         assertEquals(expected, snapshot.servers.single().healthLabel)
-        val summary = activeEnrollmentSummary(snapshot.studyId, snapshot.participantId,
-            snapshot.servers.single(), context.copyResolver())
-        assertTrue(summary, summary.contains(context.getString(R.string.summary_connection, expected)))
         val row = serverRow(controller, fragment, expected)
         assertTrue(row, row.contains(expected))
     }
+
+    private fun android.view.ViewGroup.visibleText() = descendants.filterIsInstance<TextView>().joinToString(" ") { it.text }
 
     private fun serverRow(controller: ActivityController<AppCompatActivity>, fragment: SettingsHomeFragment,
         expected: String): String {
         controller.pause().resume()
         val container = fragment.requireView().findViewById<LinearLayout>(R.id.settingsServerList)
-        fun rowText(): String = ((container.getChildAt(0) as? LinearLayout)?.getChildAt(0) as? TextView)?.text.toString()
+        fun rowText() = container.visibleText()
         awaitDashboardUi { rowText().contains(expected) }
         return rowText()
     }

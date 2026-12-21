@@ -2,11 +2,40 @@ package com.openlattice.chronicle.services.upload
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import androidx.sqlite.db.SupportSQLiteDatabase
 import com.openlattice.chronicle.collection.AndroidCollectionSource
-import com.openlattice.chronicle.collection.AndroidCollectionSource.*
+import com.openlattice.chronicle.collection.AndroidCollectionSource.ACCESSIBILITY_INTERACTION
+import com.openlattice.chronicle.collection.AndroidCollectionSource.ACTIVITY_RECOGNITION
+import com.openlattice.chronicle.collection.AndroidCollectionSource.APP_NETWORK_USAGE
+import com.openlattice.chronicle.collection.AndroidCollectionSource.AUDIO_ACTIVITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.AUDIO_CONTENT
+import com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.CONNECTIVITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.DEVICE_LIFECYCLE
+import com.openlattice.chronicle.collection.AndroidCollectionSource.DEVICE_SETTINGS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.HEALTH_CONNECT
+import com.openlattice.chronicle.collection.AndroidCollectionSource.NOTIFICATIONS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.NOTIFICATION_ACTIVITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_ACCELEROMETER
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_GRAVITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_GYROSCOPE
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_LIGHT
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_LINEAR_ACCELERATION
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_MAGNETOMETER
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_PROXIMITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_ROTATION_VECTOR
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_SCREEN_ORIENTATION
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_SIGNIFICANT_MOTION
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_STEP_COUNTER
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_TILT_DETECTOR
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SLEEP_SEGMENTS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USER_IDENTIFICATION
+import com.openlattice.chronicle.collection.state.capturedAtText
 import com.openlattice.chronicle.collection.state.SharedUsageDisposition
 import com.openlattice.chronicle.collection.state.sharedUsageDisposition
+import com.openlattice.chronicle.collection.state.queueSource
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.storage.BackupStatus
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -26,24 +55,20 @@ private val releaseOrder = listOf(
     SENSOR_GYROSCOPE, SENSOR_ACCELEROMETER, SENSOR_LIGHT, SENSOR_PROXIMITY, SENSOR_SCREEN_ORIENTATION,
     SENSOR_TILT_DETECTOR, SENSOR_SIGNIFICANT_MOTION, SENSOR_STEP_COUNTER, APP_NETWORK_USAGE, AUDIO_ACTIVITY,
     SLEEP_SEGMENTS, ACTIVITY_RECOGNITION, HEALTH_CONNECT, AUDIO_CONTENT, ACCESSIBILITY_INTERACTION,
-    NOTIFICATION_ACTIVITY, USER_IDENTIFICATION, DEVICE_SETTINGS, SENSOR_AVAILABILITY, CONNECTIVITY, BATTERY,
+    NOTIFICATION_ACTIVITY, USER_IDENTIFICATION, NOTIFICATIONS, DEVICE_SETTINGS, CONNECTIVITY, BATTERY,
     DEVICE_LIFECYCLE, USAGE_EVENTS_ACTIVITY_CLASS, USAGE_EVENTS, UPLOAD_DIAGNOSTICS,
 )
 
+/** `dataQueue` holds App Usage rows only; the other usage-log owners have their own queues. */
+internal val sharedUsageSources = listOf(USAGE_EVENTS)
+
 private fun sources(table: UploadQueueTable, row: Any): List<AndroidCollectionSource> = when (row) {
-    is UsageItem -> listOf(USAGE_EVENTS, DEVICE_LIFECYCLE, USER_IDENTIFICATION, USAGE_EVENTS_ACTIVITY_CLASS)
+    is UsageItem -> sharedUsageSources
         .filter { sharedUsageDisposition(it, row.sample as ExtractedUsageEvent) != SharedUsageDisposition.KEEP }
     is SensorSampleEntry -> listOf(AndroidCollectionSource.entries.single { it.sensorType?.name == row.sensorType })
-    else -> listOf(when (table) {
-        UploadQueueTable.INTERACTION -> ACCESSIBILITY_INTERACTION
-        UploadQueueTable.CONNECTIVITY_STATE -> CONNECTIVITY
-        UploadQueueTable.SLEEP -> SLEEP_SEGMENTS
-        UploadQueueTable.DIAGNOSTICS -> UPLOAD_DIAGNOSTICS
-        else -> AndroidCollectionSource.valueOf(table.name)
-    })
+    else -> listOf(table.queueSource())
 }
 
-// Optional username or activity-class columns do not turn one usage event into several discarded rows.
 internal fun discardSource(table: UploadQueueTable, row: Any): String = sources(table, row).first().id
 
 internal val UploadServerEntity.backupDestination get() = "$id:$createdAt"
@@ -51,8 +76,15 @@ internal val UploadServerEntity.backupDestination get() = "$id:$createdAt"
 internal const val BACKUP_DECISION_HELD = """EXISTS(SELECT 1 FROM lifecycle_state l
     WHERE l.key='$UNKNOWN_DECISION_PREFIX' || c.destination || ':' || c.decisionSeq)"""
 
+internal data class BackupRow(
+    val item: String,
+    val queueKey: String,
+    val position: Int,
+    val modules: List<AndroidCollectionSource>,
+)
+
 /** All mutations run inside the same Room transaction as the corresponding queue mutation. */
-internal class BackupHolds(db: ChronicleDb, server: UploadServerEntity) {
+internal class BackupHolds(private val db: ChronicleDb, server: UploadServerEntity) {
     private val sql = db.openHelper.writableDatabase
     private val destination = server.backupDestination
     private val retiredPrefix = "$RETIRED_BACKUP_PREFIX$destination:"
@@ -86,6 +118,10 @@ internal class BackupHolds(db: ChronicleDb, server: UploadServerEntity) {
                 arrayOf(destination))
             return false
         }
+        return applyLineage(response, lineage, previous, upload)
+    }
+
+    private fun applyLineage(response: BackupResponse, lineage: String, previous: BackupStatus?, upload: Boolean): Boolean {
         if (sql.query("SELECT 1 FROM lifecycle_state WHERE key=?", arrayOf(retiredPrefix + lineage)).use { it.moveToFirst() }) {
             check(!upload) { "Backup acceptance from a retired database" }
             return false
@@ -136,24 +172,26 @@ internal class BackupHolds(db: ChronicleDb, server: UploadServerEntity) {
         val at = when (row) {
             is UsageItem -> (row.sample as ExtractedUsageEvent).timestamp.toString()
             is SensorSampleEntry -> row.timestamp
-            else -> JSONObject(raw.toString(Charsets.UTF_8)).getString("timestamp")
+            else -> JSONObject(raw.toString(Charsets.UTF_8)).capturedAtText()
         }
         val observed = if (row is SensorSampleEntry && row.captureClockEpoch != null) {
             (evidence ?: UploadQueueEvidence(stream.table.name, stream.rowId(row), null)).copy(
                 serverCaptureStartMillis = row.serverCaptureStartMillis, serverCaptureEndMillis = row.serverCaptureEndMillis,
                 captureClockEpoch = row.captureClockEpoch)
         } else evidence
-        return save(itemKey(stream, row), "${stream.table.name}:${stream.rowId(row)}",
-            (row as? UsageItem)?.index ?: 0, sources(stream.table, row), at, raw, evidence?.settingsVersion,
+        val backup = BackupRow(itemKey(stream, row), "${stream.table.name}:${stream.rowId(row)}",
+            (row as? UsageItem)?.index ?: 0, sources(stream.table, row))
+        return save(backup, at, raw, evidence?.settingsVersion,
             evidence?.decisionSeq, response, observed)
     }
 
-    fun save(item: String, queueKey: String, position: Int, modules: List<AndroidCollectionSource>, at: String,
+    fun save(row: BackupRow, at: String,
              raw: ByteArray, version: Int?, decision: Long?, response: BackupResponse,
              evidence: UploadQueueEvidence? = null): Boolean {
-        val rank = modules.maxOf { releaseOrder.indexOf(it).also { rank -> check(rank >= 0) } } + 1
-        val required = modules.any { !explicitlyOptional(it, version) }
-        val names = modules.joinToString(",", ",", ",") { it.id }
+        val (item, queueKey, position) = row
+        val rank = row.modules.maxOf { releaseOrder.indexOf(it).also { rank -> check(rank >= 0) } } + 1
+        val required = row.modules.any { !explicitlyOptional(it, version) }
+        val names = row.modules.joinToString(",", ",", ",") { it.id }
         if (queueKey.startsWith("AVAILABILITY:")) {
             sql.execSQL("INSERT INTO capture_order(queueKey) VALUES(?)", arrayOf(queueKey))
         }
@@ -244,13 +282,16 @@ internal class BackupHolds(db: ChronicleDb, server: UploadServerEntity) {
             arrayOf(destination))
         if (sql.query("SELECT 1 FROM backup_status WHERE destination=? AND release=1", arrayOf<Any?>(destination))
                 .use { it.moveToFirst() }) {
-            while (releasePage(sql, pressure = false) > 0) { }
+            do {
+                val released = db.releasePage(pressure = false)
+            } while (released > 0)
         }
     }
 }
 
 /** Select whole payloads only. Every pending destination blocks deletion, even when another opted out. */
-internal fun releasePage(sql: SupportSQLiteDatabase, pressure: Boolean, limit: Int = 256): Int {
+internal fun ChronicleDb.releasePage(pressure: Boolean, limit: Int = 256): Int {
+    val sql = openHelper.writableDatabase
     check(sql.inTransaction())
     // A protobuf burst has one replay identity. Never truncate it at the pressure page boundary.
     // ACK copies share the stored diagnostics rank (29). Release them last, including older copies.
@@ -275,6 +316,13 @@ internal fun releasePage(sql: SupportSQLiteDatabase, pressure: Boolean, limit: I
     if (keys.isEmpty()) return 0
     val selected = keys.joinToString(",") { "?" }
     val args = keys.toTypedArray()
+    if (diagnosticsAllowed()) recordReleaseSpans(selected, args)
+    sql.execSQL("DELETE FROM backup_copy WHERE item IN (SELECT item FROM backup_payload WHERE rowid IN ($selected))", args)
+    return keys.size
+}
+
+private fun ChronicleDb.recordReleaseSpans(selected: String, args: Array<Long>) {
+    val sql = openHelper.writableDatabase
     val groups = """FROM backup_payload p JOIN backup_copy c USING(item) LEFT JOIN backup_status s USING(destination)
         WHERE p.rowid IN ($selected) GROUP BY c.destination,p.sources,substr(p.captured,1,10),c.lineage,c.accepted"""
     sql.query("""SELECT c.destination,p.sources,MIN(p.captured),MAX(p.captured),COUNT(*),c.lineage,c.accepted,
@@ -296,6 +344,4 @@ internal fun releasePage(sql: SupportSQLiteDatabase, pressure: Boolean, limit: I
             }
         }
     }
-    sql.execSQL("DELETE FROM backup_copy WHERE item IN (SELECT item FROM backup_payload WHERE rowid IN ($selected))", args)
-    return keys.size
 }

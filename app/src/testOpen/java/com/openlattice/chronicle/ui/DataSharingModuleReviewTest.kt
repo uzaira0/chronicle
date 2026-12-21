@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
+import androidx.core.view.descendants
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.descendants
@@ -141,7 +142,7 @@ class DataSharingModuleReviewTest {
         val restored = Robolectric.buildActivity(CollectionOrientationActivity::class.java, intent)
             .create(saved).start().restoreInstanceState(saved).resume().visible()
         try {
-            assertTrue(restored.get().findViewById<TextView>(R.id.orientationStep).text.startsWith("2 of 2 · "))
+            assertTrue(restored.get().findViewById<TextView>(R.id.orientationStep).text.toString() == "Choose Data · 2 of 2")
             restored.get().findViewById<View>(R.id.orientationAccept).performClick()
             assertEquals(setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY),
                 CollectionOrientationActivity.acceptedFrom(shadowOf(restored.get()).resultIntent))
@@ -183,10 +184,10 @@ class DataSharingModuleReviewTest {
                     val orientationController = Robolectric.buildActivity(CollectionOrientationActivity::class.java, intent).setup()
                     val orientation = orientationController.get()
                     try {
-                        val collects = orientation.findViewById<TextView>(R.id.orientationCollects).text.toString()
+                        val collects = orientation.textUnder(R.id.orientationCollects)
                         assertTrue(collects.contains("storage", ignoreCase = true))
                         assertTrue(collects.contains("location services", ignoreCase = true))
-                        assertTrue(orientation.findViewById<TextView>(R.id.orientationNotCollect).text.isNotBlank())
+                        assertTrue(orientation.textUnder(R.id.orientationNotCollect).isNotBlank())
                         assertFalse(CollectionLoopStore.of(context).collects(module))
                         assertTrue(orientation.findViewById<View>(R.id.orientationAccept).performClick())
                         shadowOf(host).receiveResult(intent, shadowOf(orientation).resultCode, shadowOf(orientation).resultIntent)
@@ -287,7 +288,7 @@ class DataSharingModuleReviewTest {
                 val list = fragment.requireView().findViewById<LinearLayout>(R.id.appUsageModuleList)
                 waitUntil { list.childCount > 0 }
                 val row = (0 until list.childCount).map { list.getChildAt(it) as LinearLayout }.first {
-                    (it.getChildAt(0) as TextView).text.contains("Device settings", ignoreCase = true)
+                    (it.getChildAt(0) as TextView).text.contains("Settings History", ignoreCase = true)
                 }
                 (row.getChildAt(1) as MaterialSwitch).performClick()
                 waitUntil { shadowOf(host).peekNextStartedActivityForResult() != null }
@@ -331,7 +332,7 @@ class DataSharingModuleReviewTest {
                 val orientationController = Robolectric.buildActivity(CollectionOrientationActivity::class.java, intent).setup()
                 try {
                     val orientation = orientationController.get()
-                    assertTrue(orientation.findViewById<TextView>(R.id.orientationCollects).text.isNotBlank())
+                    assertTrue(orientation.textUnder(R.id.orientationCollects).isNotBlank())
                     assertTrue(orientation.findViewById<View>(R.id.orientationAccept).performClick())
                     shadowOf(host).receiveResult(intent, shadowOf(orientation).resultCode, shadowOf(orientation).resultIntent)
                     waitUntil { acknowledgments.get() > 0 && CollectionLoopStore.of(context).collects(module) }
@@ -424,3 +425,7 @@ class DataSharingModuleReviewTest {
 
     private fun waitUntil(condition: () -> Boolean) = awaitDashboardUi(condition = condition)
 }
+
+/** Every text shown under the view group [id], joined with spaces. */
+private fun Activity.textUnder(id: Int): String =
+    findViewById<android.view.ViewGroup>(id).descendants.filterIsInstance<TextView>().joinToString(" ") { it.text }

@@ -17,7 +17,6 @@ import com.openlattice.chronicle.services.sensors.HardwareSensorService
 import com.openlattice.chronicle.ui.awaitDashboardUi
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -67,13 +66,12 @@ class NotificationGrantForegroundServiceTest {
 
         controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller!!.get()
-        // Enrollment's landing starts the sensor service while notifications are still not allowed; the unlock monitor
-        // runs only for user identification, whose prompt cannot be shown yet.
+        // Enrollment's landing starts the sensor service and the device monitor while notifications are still not
+        // allowed: the monitor runs for the device-state types even though the identification prompt cannot be shown.
         awaitStarts(HardwareSensorService::class.java)
         awaitDashboardUi { activity.supportFragmentManager.findFragmentByTag(NotificationRationaleDialog.TAG) != null }
         awaitDashboardUi { true }
         drainStarts()
-        assertFalse(started.toString(), DeviceUnlockMonitoringService::class.java.name in started)
         started.clear()
         return activity
     }

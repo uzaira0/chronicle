@@ -1,15 +1,20 @@
 package com.openlattice.chronicle.ui
 
+import com.openlattice.chronicle.uploadStatDay
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
-import com.openlattice.chronicle.BuildConfig
+import com.openlattice.chronicle.services.upload.PendingUploadCounts
+import com.openlattice.chronicle.services.upload.UploadTodaySummary
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkSchedulingStatus
 import com.openlattice.chronicle.collection.AndroidCaptureHoldReason
@@ -21,11 +26,12 @@ import com.openlattice.chronicle.services.upload.CUTOFF_UNRESOLVED
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
-import com.openlattice.chronicle.services.upload.PendingUploadCounts
 import com.openlattice.chronicle.services.upload.PendingUploadCounter
+import com.openlattice.chronicle.services.upload.ServerRelease
+import com.openlattice.chronicle.services.upload.ServerUpdateNote
 import com.openlattice.chronicle.services.upload.missingAccessFamilies
+import com.openlattice.chronicle.services.upload.uploadNowWhileHeld
 import com.openlattice.chronicle.services.upload.requiredAccessFamilies
-import com.openlattice.chronicle.services.upload.UploadTodaySummary
 import com.openlattice.chronicle.services.upload.UploadDestinationIssue
 import com.openlattice.chronicle.services.upload.UploadFailureIssue
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -34,20 +40,65 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class UploadsFragment : Fragment(R.layout.fragment_uploads) {
     private var refreshJob: Job? = null
+    // Set while the study server is older than this app: a run would send nothing, so Upload Now asks the server again
+    // instead, and the sentence above it is why rows wait.
+    private var heldBecauseServerIsOlder: String? = null
+    // Set for five seconds after a tap so a second tap does not queue a second run.
+    private var restingAfterTap = false
+    // Set while Upload Now's question to the server is in flight.
+    private var checkingServer = false
+
+    private fun bindUploadNow(button: View) {
+        button.isEnabled = !restingAfterTap && !checkingServer
+        ViewCompat.setStateDescription(button, heldBecauseServerIsOlder)
+    }
+
+    /** Upload Now while held: one status step; if the server now names a release this build works with, the run starts. */
+    private fun checkServer(button: View) {
+        val appContext = requireContext().applicationContext
+        checkingServer = true
+        bindUploadNow(button)
+        viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
+            val held = withContext(Dispatchers.IO) {
+                runCatching { uploadNowWhileHeld(appContext) }
+                    .onFailure { Log.w("UploadsFragment", "Server check failed", it) }
+                    .getOrDefault(true)
+            }
+            checkingServer = false
+            if (held) {
+                bindUploadNow(button)
+                return@launch
+            }
+            heldBecauseServerIsOlder = null
+            context?.let { Toast.makeText(it, R.string.upload_queued, Toast.LENGTH_SHORT).show() }
+            rest(button)
+        }
+    }
+
+    private suspend fun rest(button: View) {
+        restingAfterTap = true
+        bindUploadNow(button)
+        delay(5_000L)
+        restingAfterTap = false
+        bindUploadNow(button)
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        view.findViewById<MaterialButton>(R.id.uploadsDetailsButton).setOnClickListener {
-            val details = view.findViewById<View>(R.id.uploadsDetails)
-            details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
+        // The rest's and the check's coroutines belong to the previous view and were cancelled with it.
+        restingAfterTap = false
+        checkingServer = false
+        view.findViewById<ActionRow>(R.id.uploadsDetailsButton).details(view.findViewById(R.id.uploadsDetails))
         view.findViewById<MaterialButton>(R.id.uploadNowButton).setOnClickListener { button ->
+            if (heldBecauseServerIsOlder != null) return@setOnClickListener checkServer(button)
             val appContext = requireContext().applicationContext
-            button.isEnabled = false
+            restingAfterTap = true
+            bindUploadNow(button)
             viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
                 val queued = withContext(Dispatchers.IO) {
                     runCatching { triggerImmediateChronicleSync(appContext).result.get() }
@@ -57,8 +108,7 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
                 context?.let {
                     Toast.makeText(it, if (queued) R.string.upload_queued else R.string.upload_queue_failed, Toast.LENGTH_SHORT).show()
                 }
-                delay(5_000L)
-                button.isEnabled = true
+                rest(button)
             }
         }
     }
@@ -68,74 +118,112 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
         val view = requireView()
         val app = requireContext().applicationContext
         val copy = app.copyResolver()
+        val history = view.findViewById<LinearLayout>(R.id.uploadsHistory)
+        val scheduling = history.column()
+        val held = history.column()
+        val servers = history.column()
+        val serverUpdate = history.column()
+        val local = history.column()
+        history.removeAllViews()
+        listOf(servers, serverUpdate, local, held, scheduling).forEach { history.stack(it) }
+        var enabled = emptySet<Int>()
+        var pending: PendingUploadCounts? = null
+        var today: Pair<String, UploadTodaySummary>? = null
+        var totals: List<UploadServerSummary>? = null
+        fun render() {
+            val kinds = visibleUploadKinds(enabled, pending, today?.second, totals.orEmpty())
+            view.uploadSummary(today, kinds)
+            view.findViewById<LinearLayout>(R.id.uploadsBreakdown).apply {
+                pending?.let { pendingBreakdown(it, kinds) } ?: removeAllViews()
+            }
+            servers.removeAllViews()
+            val result = totals
+            when {
+                result == null -> servers.uploadNotice(getString(R.string.dashboard_upload_history_unavailable))
+                result.isEmpty() -> servers.uploadNotice(getString(R.string.uploads_none_configured))
+                else -> result.forEach { servers.serverHistory(it, kinds) }
+            }
+        }
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
+            refreshDashboardCard({ DashboardDataRepository.studyUploadKinds(app) }) {
+                enabled = it.orEmpty()
+                render()
+            }
+            refreshDashboardCard({ DashboardDataRepository.servers(app) }) {
+                scheduling.removeAllViews()
+                if (WorkSchedulingStatus.unavailable) scheduling.uploadNotice(getString(R.string.work_scheduling_unavailable))
+                totals = it
+                render()
+            }
             refreshDashboardCard({
                 val db = ChronicleDb.getInstance(app)
                 PendingUploadCounter.snapshot(db) to PendingUploadCounter.deletedAtStop(app, db)
             }) { snapshot ->
-                val pending = snapshot?.first
-                view.findViewById<TextView>(R.id.uploadsRemaining).text = snapshot?.let { (counts, deleted) ->
-                    val remaining = getString(R.string.uploads_remaining, counts.total)
-                    if (deleted == 0L) remaining else remaining + "\n" + getString(R.string.uploads_deleted_at_stop, deleted)
-                } ?: getString(R.string.dashboard_uploads_unavailable)
-                view.findViewById<TextView>(R.id.uploadsBreakdown).text = pending?.let {
-                    renderPendingUploads(it, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, BuildConfig.HAS_APP_NETWORK_USAGE, copy)
-                }.orEmpty()
+                view.findViewById<TextView>(R.id.uploadsRemaining).remaining(snapshot?.first?.total)
+                view.findViewById<View>(R.id.uploadsRemainingLabel).isVisible = snapshot != null
+                view.findViewById<TextView>(R.id.uploadsDeleted).apply {
+                    val deleted = snapshot?.second ?: 0L
+                    isVisible = deleted > 0
+                    if (isVisible) text = getString(R.string.uploads_deleted_at_stop, deleted)
+                }
+                pending = snapshot?.first
+                render()
             }
             refreshDashboardCard({
                 DashboardDataRepository.lastUpload(app) to PendingUploadCounter.uploadedToday(app)
             }) { summary ->
-                view.findViewById<TextView>(R.id.uploadsAtAGlance).text = summary?.let {
-                    renderUploadsAtAGlance(it.first, it.second, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, copy)
-                } ?: getString(R.string.dashboard_upload_summary_unavailable)
+                today = summary
+                render()
             }
 
-            refreshDetails(view, app, copy)
+            refreshServerUpdate(view, serverUpdate, app, copy)
+            refreshDetails(local, held, app, copy)
         }
     }
 
-    private fun CoroutineScope.refreshDetails(view: View, app: Context, copy: CopyResolver) {
+    private fun CoroutineScope.refreshServerUpdate(view: View, serverUpdate: LinearLayout, app: Context, copy: CopyResolver) {
+        val readNote = { serverUpdateNote(app) }
+        val bindNote = { note: ServerUpdateNote? ->
+            // Under Remaining to Upload, in the Overview card's words; the server's own facts stay in Details.
+            val sentence = note?.let { getString(serverHoldMessage(it)) }
+            view.findViewById<TextView>(R.id.uploadsServerHold).apply {
+                isVisible = sentence != null
+                text = sentence.orEmpty()
+            }
+            heldBecauseServerIsOlder = if (note?.older == true) sentence else null
+            bindUploadNow(view.findViewById(R.id.uploadNowButton))
+            serverUpdate.removeAllViews()
+            serverUpdate.uploadNotice(note?.let { renderServerUpdateNote(it, copy) }.orEmpty(), UploadNoticeTone.FACT)
+        }
+        refreshDashboardCard(readNote, bindNote)
+        // A reply that names a new release, to any request, or a changed note is shown at once, not at the next refresh.
+        launch { ServerRelease.changes.drop(1).collect { readDashboardCard(readNote, bindNote) } }
+    }
+
+    private fun CoroutineScope.refreshDetails(local: LinearLayout, held: LinearLayout, app: Context, copy: CopyResolver) {
         val environment by lazy(LazyThreadSafetyMode.NONE) { CollectionCapabilityResolver.snapshot(app) }
-        var serverHistory: String? = null
-        var localIssues: String? = null
-        var held: String? = null
-        fun bindHistory() {
-            val scheduling = if (WorkSchedulingStatus.unavailable) getString(R.string.work_scheduling_unavailable) else ""
-            view.findViewById<TextView>(R.id.uploadsHistory).text =
-                listOfNotNull(scheduling, held, serverHistory, localIssues).filter(String::isNotBlank)
-                    .joinToString("\n\n").ifBlank {
-                        if (serverHistory != null && localIssues != null && held != null) {
-                            getString(R.string.uploads_none_configured)
-                        } else ""
-                    }
-        }
-        refreshDashboardCard({ DashboardDataRepository.servers(app) }) { servers ->
-            serverHistory = servers?.joinToString("\n\n") {
-                renderUploadHistory(it, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, copy)
-            } ?: getString(R.string.dashboard_upload_history_unavailable)
-            bindHistory()
-        }
         refreshDashboardCard({
-            val issues = DashboardDataRepository.uploadDiagnostics(app)
+            val issues = uploadDiagnostics(app)
             if (issues.isNullOrEmpty()) issues?.let { "" } else {
                 val modules = DashboardDataRepository.collectionModules(app)
                 renderLocalUploadIssues(
                     issues, copy,
                     missingAccessFamilies(activeModulePermissionStatus(modules, environment)),
                     requiredAccessFamilies(modules, environment),
+                    app.resources.configuration.locales[0],
                 )
             }
         }) { issues ->
-            localIssues = issues ?: getString(R.string.upload_diagnostics_unavailable)
-            bindHistory()
+            local.removeAllViews()
+            local.uploadNotice(issues ?: getString(R.string.upload_diagnostics_unavailable))
         }
         refreshDashboardCard({ PendingUploadCounter.heldCaptures(app) }) { counts ->
-            held = when {
+            held.removeAllViews()
+            held.uploadNotice(when {
                 counts == null -> getString(R.string.dashboard_held_uploads_unavailable)
                 counts.isEmpty() -> ""
                 else -> renderHeldCaptures(app, counts)
-            }
-            bindHistory()
+            })
         }
     }
 
@@ -146,94 +234,30 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
     }
 }
 
-/** The Overview's last successful upload, then today's succeeded and failed uploads. */
-internal fun renderUploadsAtAGlance(
-    lastUpload: String,
-    uploads: UploadTodaySummary,
-    includeRestricted: Boolean,
-    copy: CopyResolver,
-): String {
-    fun s(id: Int, vararg args: Any) = copy(id, args)
-    fun counts(usage: Int, sensors: Int, battery: Int) =
-        if (includeRestricted) s(R.string.uploads_counts_research, usage, sensors, battery)
-        else s(R.string.uploads_counts, usage, battery)
-    val succeeded = uploads.succeededToday
-    val failed = uploads.failedToday
-    return s(R.string.last_upload_header) + "\n" + lastUpload + "\n\n" + s(R.string.uploads_today,
-        counts(succeeded.usageAndLifecycle, succeeded.sensorSamples, succeeded.batterySamples),
-        counts(failed.usageAttempts, failed.sensorAttempts, failed.batteryAttempts))
-}
-
-internal fun renderPendingUploads(
-    pending: PendingUploadCounts,
-    includeRestricted: Boolean,
-    includeAppNetwork: Boolean,
-    copy: CopyResolver,
-): String {
-    fun s(id: Int, vararg args: Any) = copy(id, args)
-    val auxiliary = pending.auxiliary
-    val restrictedBreakdown = if (includeRestricted) {
-        auxiliary.restricted?.let { restricted ->
-            s(
-                R.string.uploads_restricted_breakdown,
-                restricted.interactionEvents,
-                restricted.audioActivity,
-                restricted.audioContent,
-                restricted.notificationActivity,
-                restricted.sleep,
-                restricted.activityRecognition,
-                restricted.healthMetrics,
-            )
-        }.orEmpty()
-    } else ""
-    val sensorPending = if (includeRestricted) s(R.string.uploads_pending_sensors, pending.sensorSamples) else ""
-    val appNetworkPending = if (includeAppNetwork) s(R.string.uploads_pending_app_network, auxiliary.appNetworkUsage) else ""
-    return s(
-        R.string.uploads_breakdown,
-        pending.usageAndLifecycle,
-        sensorPending,
-        pending.batterySamples,
-        restrictedBreakdown,
-        auxiliary.connectivityState,
-        appNetworkPending,
-        auxiliary.deviceSettings,
-        pending.localParticipantLabels,
-    )
-}
-
 /**
- * Device-local retrospective upload health. Cumulative counters remain visible after a
- * later successful retry clears the current error state; the bounded daily history adds
- * timing context. This string is rendered only in [UploadsFragment] and is never queued.
+ * What the study server named and answered while uploads wait for it, under the Server Health row, which already says
+ * what that means for the participant. A line appears only when the server gave that fact.
  */
-private val ENGLISH_UPLOADS: CopyResolver = englishCopy(
-    mapOf(
-        R.string.uploads_history_no_recent to "No recent uploads",
-        R.string.uploads_history to "%s - %s\nRecorded since enrollment\nDelivered items: usage/lifecycle %d, battery %d\n" +
-            "Failed attempts: usage/lifecycle %d, battery %d\nRecent daily history\n%s",
-        R.string.uploads_history_research to "%s - %s\nRecorded since enrollment\n" +
-            "Delivered items: usage/lifecycle %d, sensors %d, battery %d\n" +
-            "Failed attempts: usage/lifecycle %d, sensors %d, battery %d\nRecent daily history\n%s",
-    ),
-)
-
-internal fun renderUploadHistory(
-    server: UploadServerSummary,
-    includeRestricted: Boolean,
-    copy: CopyResolver = ENGLISH_UPLOADS,
-): String {
+internal fun renderServerUpdateNote(note: ServerUpdateNote, copy: CopyResolver): String {
     fun s(id: Int, vararg args: Any) = copy(id, args)
-    val recent = server.history.takeIf { it.isNotEmpty() }?.joinToString("\n")
-        ?: s(R.string.uploads_history_no_recent)
-    return if (includeRestricted) s(
-        R.string.uploads_history_research, server.name, server.healthLabel,
-        server.usageItemsUploaded, server.sensorItemsUploaded, server.batteryItemsUploaded,
-        server.usageFailedAttempts, server.sensorFailedAttempts, server.batteryFailedAttempts, recent,
-    ) else s(
-        R.string.uploads_history, server.name, server.healthLabel,
-        server.usageItemsUploaded, server.batteryItemsUploaded,
-        server.usageFailedAttempts, server.batteryFailedAttempts, recent,
-    )
+    val lines = buildList {
+        add(s(R.string.uploads_server_update_header))
+        note.release?.let { add(s(R.string.uploads_server_update_release, it)) }
+        if (note.older) add(s(R.string.uploads_server_update_floor, ServerRelease.FLOOR))
+        val status = note.httpStatus
+        val at = note.refusedAt?.let(Utils::formatAsMediumDateTime)
+        if (status != null && at != null) {
+            add(note.code?.let { s(R.string.uploads_server_update_answer, it, status, at) }
+                ?: s(R.string.uploads_server_update_answer_status, status, at))
+        }
+        if (note.families.isNotEmpty()) {
+            add(s(R.string.uploads_server_update_waiting, note.families.sorted().joinToString(", ") {
+                s(LOCAL_UPLOAD_FAMILIES_BY_NAME[it].labelResource())
+            }))
+        }
+    }
+    // The header alone says nothing the Server Health row has not said.
+    return if (lines.size > 1) lines.joinToString("\n") else ""
 }
 
 /**
@@ -245,10 +269,12 @@ internal fun renderLocalUploadIssues(
     copy: CopyResolver,
     missingNow: Set<LocalUploadModuleFamily>,
     requiredNow: Set<LocalUploadModuleFamily>,
+    locale: java.util.Locale = java.util.Locale.getDefault(),
 ): String {
     fun s(id: Int, vararg args: Any) = copy(id, args)
     if (buckets.isEmpty()) return ""
     val lines = buckets.joinToString("\n") { bucket ->
+        val date = uploadStatDay(bucket.day, locale)
         val familyId = LOCAL_UPLOAD_FAMILIES_BY_NAME[bucket.moduleFamily]
         val family = s(familyId.labelResource())
         val issue = s(LOCAL_UPLOAD_ISSUES_BY_NAME[bucket.issue].labelResource())
@@ -258,11 +284,11 @@ internal fun renderLocalUploadIssues(
                 in requiredNow -> R.string.uploads_access_granted_now
                 else -> R.string.uploads_access_not_requested_now
             }
-            s(R.string.uploads_issue_access_line, bucket.day, family, issue, bucket.count,
+            s(R.string.uploads_issue_access_line, date, family, issue, bucket.count,
                 Utils.formatAsMediumDateTime(bucket.lastOccurredAt),
                 s(currentState))
         } else {
-            s(R.string.uploads_issue_line, bucket.day, family, issue, bucket.count)
+            s(R.string.uploads_issue_line, date, family, issue, bucket.count)
         }
     }
     return s(R.string.uploads_issues_header, lines)
@@ -284,7 +310,7 @@ private val LOCAL_UPLOAD_ISSUES_BY_NAME = buildMap<String, LocalUploadIssueLabel
 }
 
 private fun LocalUploadModuleFamily?.labelResource(): Int = when (this) {
-    LocalUploadModuleFamily.USAGE_LIFECYCLE -> R.string.uploads_issue_family_usage
+    LocalUploadModuleFamily.USAGE_LIFECYCLE -> R.string.kind_usage_family
     LocalUploadModuleFamily.BATTERY -> R.string.uploads_issue_family_battery
     LocalUploadModuleFamily.DEVICE_TELEMETRY -> R.string.uploads_issue_family_device
     LocalUploadModuleFamily.SENSOR -> R.string.uploads_issue_family_sensor
@@ -300,6 +326,7 @@ private fun LocalUploadModuleFamily?.labelResource(): Int = when (this) {
     LocalUploadModuleFamily.APP_NETWORK -> R.string.uploads_issue_family_app_network
     LocalUploadModuleFamily.DEVICE_SETTINGS -> R.string.uploads_issue_family_device_settings
     LocalUploadModuleFamily.LOCAL_STORE -> R.string.uploads_issue_family_local_store
+    LocalUploadModuleFamily.SHARED_DEVICE_USE -> R.string.kind_shared_device_use
     null -> R.string.uploads_issue_family_unknown
 }
 
@@ -329,6 +356,10 @@ private fun LocalUploadIssueLabel?.labelResource(): Int = when (this) {
         LocalOperationalIssue.COLLECTION_PAUSED_STORAGE -> R.string.uploads_issue_collection_paused_storage
         LocalOperationalIssue.COLLECTION_ACCESS_MISSING -> R.string.uploads_issue_collection_access_missing
         LocalOperationalIssue.USAGE_HISTORY_EXPIRED -> R.string.uploads_issue_usage_history_expired
+        // LocalUploadDiagnosticsStore.recent() never returns these; they are records, not problems.
+        LocalOperationalIssue.PROCESS_EXIT, LocalOperationalIssue.CHRONICLE_UPDATED, LocalOperationalIssue.USAGE_LOG_READ,
+        LocalOperationalIssue.CHRONICLE_STANDBY_BUCKET, LocalOperationalIssue.CHRONICLE_BACKGROUND_RESTRICTION,
+        LocalOperationalIssue.SHARED_DEVICE_PROMPT -> R.string.uploads_issue_unknown
     }
     is LocalUploadIssueLabel.Failure -> when (issue) {
         UploadFailureIssue.HTTP_SERVER_ERROR -> R.string.uploads_issue_http_server_error

@@ -38,8 +38,8 @@ public enum class DistributionChannel(public val minimalPublic: Boolean, public 
 
 /**
  * Distribution-level collection boundary. The Amazon artifact intentionally carries only the
- * smallest useful research surface: app usage, basic device telemetry, upload diagnostics, and
- * the participant's explicitly requested unlock-identification prompt.
+ * smallest useful research surface: app usage and its Usage Access types, basic device telemetry,
+ * upload diagnostics, the unlock-identification prompt and questionnaire reminders.
  */
 internal object DistributionModulePolicy {
     internal fun supports(moduleId: AndroidCollectionSource): Boolean = supports(DistributionChannel.current(), moduleId)
@@ -145,7 +145,7 @@ private val ENGLISH_CAPABILITY: CopyResolver = englishCopy(
         R.string.cap_hc_access_required to "Health Connect access is required",
         R.string.cap_gms_fire_os to "%s requires Google Play Services and is unavailable on Fire OS",
         R.string.cap_gms_required to "%s requires Google Play Services",
-        R.string.cap_usage_access to "Usage access must be enabled in Settings",
+        R.string.cap_usage_access to "Usage Access must be enabled in Settings",
         R.string.cap_identify_off to "Waiting for you to turn on Identify device user in Settings",
         R.string.cap_identify_paused to "Waiting for notifications. Open Identify device user in Settings to allow them",
         R.string.cap_device_permission to "Device permission is required",
@@ -162,6 +162,7 @@ public object CollectionCapabilityResolver {
         AndroidCollectionSource.USAGE_EVENTS,
         AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
         AndroidCollectionSource.APP_NETWORK_USAGE,
+        AndroidCollectionSource.NOTIFICATIONS,
     )
     private val googleModules = setOf(AndroidCollectionSource.SLEEP_SEGMENTS, AndroidCollectionSource.ACTIVITY_RECOGNITION)
 

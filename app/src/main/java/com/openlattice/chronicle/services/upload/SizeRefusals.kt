@@ -54,7 +54,9 @@ internal class SizeRetryTime(clock: ServerClock, private val elapsed: Long = Sys
 
     fun ready(value: String, end: Long): String? {
         if (end == Long.MAX_VALUE) return null
-        val (savedBoot, duration, serverEnd, payload) = value.split(':', limit = 4)
+        val parts = value.split(':', limit = 4)
+        val (savedBoot, duration, serverEnd) = parts
+        val payload = parts[3]
         if (end == 0L) return payload
         val delay = duration.toLong()
         if (boot == savedBoot.toInt() && elapsed >= end - delay) return payload.takeIf { elapsed >= end }
@@ -182,17 +184,7 @@ private fun ChronicleDb.survivingIds(table: UploadQueueTable, destination: Strin
     }
     for (chunk in ids.chunked(MAX_SQL_BIND_PARAMETERS)) {
         if (usage) {
-            val byRow = chunk.groupBy { it.substringBeforeLast(':') }
-            queueEntryData().getByKeys(byRow.keys.toList()).forEach { row ->
-                val samples = try { JsonSerializer.deserializeQueueEntry(row.data) } catch (_: IOException) {
-                    // The upload path owns malformed rows. Their unknown contents are not evidence of erasure.
-                    kept += byRow.getValue(row.queueKey)
-                    return@forEach
-                }
-                for (sample in samples) {
-                    if (sample is ExtractedUsageEvent) kept += "${row.queueKey}:${sample.clientEventId}"
-                }
-            }
+            keepUsageIds(chunk, kept)
         } else uploadQueueEvidenceDao().get(table.name, chunk).mapTo(kept) { it.rowId }
         val items = chunk.associateBy { "${table.name}:" + if (usage) it.substringAfterLast(':') else it }
         sql.query("""SELECT item FROM backup_copy WHERE destination=? AND accepted IS NOT NULL
@@ -201,4 +193,18 @@ private fun ChronicleDb.survivingIds(table: UploadQueueTable, destination: Strin
         }
     }
     return kept
+}
+
+private fun ChronicleDb.keepUsageIds(chunk: List<String>, kept: MutableSet<String>) {
+    val byRow = chunk.groupBy { it.substringBeforeLast(':') }
+    queueEntryData().getByKeys(byRow.keys.toList()).forEach { row ->
+        val samples = try { JsonSerializer.deserializeQueueEntry(row.data) } catch (_: IOException) {
+            // The upload path owns malformed rows. Their unknown contents are not evidence of erasure.
+            kept += byRow.getValue(row.queueKey)
+            return@forEach
+        }
+        for (sample in samples) {
+            if (sample is ExtractedUsageEvent) kept += "${row.queueKey}:${sample.clientEventId}"
+        }
+    }
 }

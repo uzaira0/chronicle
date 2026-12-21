@@ -8,6 +8,8 @@ import com.openlattice.chronicle.participantaccess.CreateParticipantFormAccessCo
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.sources.SourceDevice
+import com.openlattice.chronicle.study.DeviceSharingAnswer
+import com.openlattice.chronicle.study.SilenceFormAnswer
 import java.io.File
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Method
@@ -47,7 +49,8 @@ class CollectedUploadSurfaceTest {
             val bodies = method.parameters.filter { it.isAnnotationPresent(Body::class.java) }
             if (bodies.isEmpty()) continue
             val type = bodies.single().parameterizedType
-            // Enrollment, consent and form access are bounded control messages, not collected rows.
+            // Enrollment, consent, form access and the single device-sharing and silence-form answers are bounded
+            // control messages, not collected rows.
             if (type == okhttp3.RequestBody::class.java) {
                 assertEquals(ChronicleStudyApi::class.java, method.declaringClass)
                 assertEquals(ChronicleStudyApi::restoreCollectionAck.name, method.name)
@@ -55,7 +58,8 @@ class CollectedUploadSurfaceTest {
                     method.getAnnotation(retrofit2.http.Headers::class.java)?.value?.single())
             } else if (type is Class<*>) {
                 assertTrue("Unbudgeted body: $method", type in setOf(
-                    SourceDevice::class.java, AndroidCollectionAcknowledgment::class.java, CreateParticipantFormAccessCodeRequest::class.java))
+                    SourceDevice::class.java, AndroidCollectionAcknowledgment::class.java, CreateParticipantFormAccessCodeRequest::class.java,
+                    DeviceSharingAnswer::class.java, SilenceFormAnswer::class.java))
             } else {
                 exerciseCollectedEndpoint(method, type as ParameterizedType)
                 exercised++

@@ -10,6 +10,7 @@ import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.QueueCaptureWindows
 import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupRow
 import com.openlattice.chronicle.services.upload.BackupResponse
 import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import com.openlattice.chronicle.services.upload.uploadedBodyBytes
@@ -79,7 +80,7 @@ class SensorBurst413Test {
             holds.observe(accepted, true)
             rows.forEach {
                 val key = "SENSOR:${it.id}"
-                holds.save(key, key, 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER), it.timestamp,
+                holds.save(BackupRow(key, key, 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER)), it.timestamp,
                     serializeMalformedRow(it), 3, 4, accepted)
             }
             holds.observe(accepted.copy(lineage = "12:4", accepted = null), false)
@@ -128,7 +129,9 @@ class SensorBurst413Test {
 
     @Test fun missingGroupEvidenceKeepsEveryMemberArchived() {
         replay(2)
-        db.openHelper.writableDatabase.execSQL("DELETE FROM lifecycle_state WHERE key=(SELECT min(key) FROM lifecycle_state WHERE key GLOB 'size:row:*')")
+        db.openHelper.writableDatabase.execSQL(
+            "DELETE FROM lifecycle_state WHERE key=(SELECT min(key) FROM lifecycle_state WHERE key GLOB 'size:row:*')",
+        )
         release()
         assertEquals(0, db.sensorSampleDao().count())
         assertEquals(2, db.localDataQuarantineDao().forSource("sensor_samples").size)

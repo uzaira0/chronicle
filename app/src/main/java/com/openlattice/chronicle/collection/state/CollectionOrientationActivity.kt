@@ -3,6 +3,8 @@ package com.openlattice.chronicle.collection.state
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import com.openlattice.chronicle.ui.StepLine
+import com.openlattice.chronicle.ui.ReadingGroup
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
@@ -121,19 +123,18 @@ class CollectionOrientationActivity : AppCompatActivity() {
             this,
             step.moduleId,
             plan.healthConnectRecordTypes,
+            originalChronicle = intent.getBooleanExtra(EXTRA_ORIGINAL_CHRONICLE, false),
         )
 
         // Each fact once: "1 of 2 · Optional" above the data type's name, one line on what declining
         // means just above the buttons, and the collects / never-collects lists between them.
-        val requirement = getString(if (step.required) R.string.orientation_required else R.string.orientation_optional)
-        findViewById<TextView>(R.id.orientationStep).text =
-            getString(R.string.orientation_step, current + 1, steps.size, requirement)
+        findViewById<StepLine>(R.id.stepLine).bind(current, steps.size, step.required)
         findViewById<TextView>(R.id.orientationTitle).text = template.label
         findViewById<TextView>(R.id.orientationRequirementDetail).setText(
             if (step.required) R.string.orientation_required_detail else R.string.orientation_optional_detail,
         )
-        findViewById<TextView>(R.id.orientationCollects).text = bullets(template.whatItCollects)
-        findViewById<TextView>(R.id.orientationNotCollect).text = bullets(template.whatItDoesNotCollect)
+        findViewById<ReadingGroup>(R.id.orientationCollects).items(template.whatItCollects)
+        findViewById<ReadingGroup>(R.id.orientationNotCollect).items(template.whatItDoesNotCollect)
         findViewById<TextView>(R.id.orientationCaveat).apply {
             if (template.caveats.isEmpty()) {
                 visibility = View.GONE
@@ -211,9 +212,6 @@ class CollectionOrientationActivity : AppCompatActivity() {
         finish()
     }
 
-    private fun bullets(items: List<String>): String =
-        if (items.isEmpty()) getString(R.string.orientation_none) else items.joinToString("\n") { "•  $it" }
-
     private fun Intent.idList(key: String): List<AndroidCollectionSource> =
         getStringArrayListExtra(key).orEmpty().mapNotNull { AndroidCollectionSource.fromIdOrNull(it) }
 
@@ -224,6 +222,7 @@ class CollectionOrientationActivity : AppCompatActivity() {
             }
 
     companion object {
+        private const val EXTRA_ORIGINAL_CHRONICLE = "extra_original_chronicle"
         private const val EXTRA_REQUIRED_IDS = "extra_required_ids"
         private const val EXTRA_OPTIONAL_IDS = "extra_optional_ids"
         private const val EXTRA_HEALTH_CONNECT_RECORD_TYPES = "extra_health_connect_record_types"
@@ -231,8 +230,9 @@ class CollectionOrientationActivity : AppCompatActivity() {
         const val EXTRA_DECLINED_IDS = "extra_declined_ids"
 
         /** Builds the launch intent for [plan] (required-first ordering preserved). */
-        fun intent(context: Context, plan: ConsentPlan): Intent =
+        fun intent(context: Context, plan: ConsentPlan, originalChronicle: Boolean = false): Intent =
             Intent(context, CollectionOrientationActivity::class.java)
+                .putExtra(EXTRA_ORIGINAL_CHRONICLE, originalChronicle)
                 .putStringArrayListExtra(EXTRA_REQUIRED_IDS, ArrayList(plan.required.map { it.id }))
                 .putStringArrayListExtra(EXTRA_OPTIONAL_IDS, ArrayList(plan.optional.map { it.id }))
                 .putStringArrayListExtra(

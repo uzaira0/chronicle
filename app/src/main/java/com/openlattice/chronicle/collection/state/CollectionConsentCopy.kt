@@ -50,6 +50,12 @@ object CollectionConsentCopy {
     )
 
     private val SHARED: Map<AndroidCollectionSource, Resources> = mapOf(
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS to Resources(
+            R.string.consent_upload_telemetry_label,
+            R.string.consent_upload_telemetry_privacy_class,
+            R.array.consent_upload_telemetry_collects,
+            R.array.consent_upload_telemetry_not_collects,
+        ),
         AndroidCollectionSource.USAGE_EVENTS to Resources(
             R.string.consent_usage_events_label,
             R.string.consent_usage_events_privacy_class,
@@ -92,18 +98,19 @@ object CollectionConsentCopy {
             R.array.consent_device_settings_collects,
             R.array.consent_device_settings_not_collects,
         ),
+        AndroidCollectionSource.NOTIFICATIONS to Resources(
+            R.string.consent_notifications_label,
+            R.string.consent_notifications_privacy_class,
+            R.array.consent_notifications_collects,
+            R.array.consent_notifications_not_collects,
+        ),
     )
 
     /**
      * Names of the enabled study functions that are not a participant choice (the study disclosure
      * lists them). They have no collect lists, but the plan and Data Sharing screens still name them.
      */
-    private val OPERATIONAL_NAMES: Map<AndroidCollectionSource, Pair<Int, Int>> = mapOf(
-        AndroidCollectionSource.UPLOAD_DIAGNOSTICS to
-            (R.string.consent_upload_telemetry_label to R.string.consent_upload_telemetry_privacy_class),
-        AndroidCollectionSource.SENSOR_AVAILABILITY to
-            (R.string.consent_sensor_availability_label to R.string.consent_sensor_availability_privacy_class),
-    )
+    private val OPERATIONAL_NAMES: Map<AndroidCollectionSource, Pair<Int, Int>> = emptyMap()
 
     /** Copy for [moduleId] when this artifact supports it; the restricted modules come from the flavor. */
     private fun resourcesFor(moduleId: AndroidCollectionSource): Resources? =
@@ -172,8 +179,16 @@ object CollectionConsentCopy {
         context: Context,
         moduleId: AndroidCollectionSource,
         healthConnectRecordTypes: Set<HealthConnectRecordType>,
+        originalChronicle: Boolean = false,
     ): ModuleTemplate {
         val template = template(context, moduleId)
+        if (originalChronicle && moduleId == AndroidCollectionSource.USAGE_EVENTS) {
+            return template.copy(
+                whatItCollects = context.resources.getStringArray(R.array.consent_original_usage_collects).toList(),
+                whatItDoesNotCollect = template.whatItDoesNotCollect +
+                    context.getString(R.string.consent_notifications_not_collects_1),
+            )
+        }
         val trailer = resourcesFor(moduleId)?.approvedScopeTrailer ?: return template
         require(healthConnectRecordTypes.isNotEmpty()) {
             "Health Connect consent requires at least one study-approved record type"

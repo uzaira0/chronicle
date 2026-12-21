@@ -525,6 +525,10 @@ class ChronicleDbMigrationTest {
             3 to "661aab10ad3e82bc5f0ce552e7f5b599", // Play build 80
             5 to "d201f470a08b888d2f696735b34ff87f", // Play build 88
             6 to "fb9bf469f8c23186930adb556425f1c4", // Play build 90
+            7 to "29977eb91fe201bd99ca362237e5ad53", // Play build 93
+            8 to "29977eb91fe201bd99ca362237e5ad53", // Play build 97
+            10 to "b0f4e003316b4ef1f50fdff758b01ea4", // Play build 103
+            11 to "0f3215c889a6c3c0a64283a06979ff68", // Play-signed 106 (private), first Internal rollout 107
         )
     }
 }

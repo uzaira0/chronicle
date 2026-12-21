@@ -1,6 +1,8 @@
 package com.openlattice.chronicle.ui
 
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.AppliedOperationalModules
+import com.openlattice.chronicle.preferences.configuredStudyModuleEnabled
 import com.openlattice.chronicle.EnrolledWork
 import android.Manifest
 import android.content.Context
@@ -11,16 +13,15 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.view.View
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.view.children
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
+import android.widget.RadioGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.openlattice.chronicle.BatteryOptimizationExemptionDialog
 import com.openlattice.chronicle.OemBackgroundGuidance
@@ -50,6 +51,7 @@ import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
+import com.openlattice.chronicle.services.upload.DeviceSharingReporter
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.UnlockMonitoringRuntimeStatus
 import com.openlattice.chronicle.services.notifications.hasNotificationListenerAccess
@@ -63,7 +65,6 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
 import com.openlattice.chronicle.utils.DeviceSettingsNavigator
 import com.openlattice.chronicle.utils.ExternalLinks
-import java.net.URI
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,22 +74,15 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "SettingsHomeFragment"
 
-/**
- * The notification access switch appears only when it can act: to request access for an accepted, active module, or
- * to turn off access that is granted. A build without the research modules never shows it; it is never shown disabled.
- */
-internal fun notificationAccessControlShown(buildAllows: Boolean, mayBeRequested: Boolean, granted: Boolean): Boolean =
-    buildAllows && (mayBeRequested || granted)
-
-/** The button opens the same screen either way; allowed adds the success look, a check and a spoken "allowed". */
-internal fun MaterialButton.showAccessAllowed(allowed: Boolean) {
-    isActivated = allowed
-    icon = if (allowed) AppCompatResources.getDrawable(context, R.drawable.ic_check) else null
-    contentDescription = if (allowed) context.getString(R.string.settings_access_allowed_cd, text) else null
-}
+internal fun notificationAccessControlShown(buildAllows: Boolean, active: Boolean,
+                                            modules: Collection<CollectionModuleState>): Boolean =
+    buildAllows && active && modules.any {
+        it.serverEnabled && !it.unavailable && ModulePermissions.needsKind(listOf(it.moduleId), PermissionKind.NOTIFICATION_LISTENER)
+    }
 
 class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     private var refreshJob: Job? = null
+    private var sharingSave: Job? = null
     private var activeStudyPrivacyUrl: String? = null
     private var activeStudyWithdrawalUrl: String? = null
     private var refreshingControls: Boolean = false
@@ -105,14 +99,25 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        if (!BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
-            // Minimal distributions expose the enrolled identity in the study summary; study server
-            // details stays visible because it holds Withdraw from study.
-            listOf(
-                R.id.settingsServerList,
-            ).forEach { view.findViewById<View>(it).visibility = View.GONE }
-        }
+        view.bindSettingsRows()
         bindControls(view)
+    }
+
+    override fun onViewStateRestored(savedInstanceState: Bundle?) {
+        super.onViewStateRestored(savedInstanceState)
+        // Restoring a checked radio button fires a change callback. A restored view must never
+        // end the current Shared Device Use span or record a second answer.
+        requireView().findViewById<RadioGroup>(R.id.deviceUserGroup)
+            .setOnCheckedChangeListener { _, checkedId ->
+                if (refreshingControls) return@setOnCheckedChangeListener
+                val user = when (checkedId) {
+                    R.id.deviceUserParticipant -> DeviceUser.STUDY_PARTICIPANT
+                    R.id.deviceUserSomeoneElse -> DeviceUser.SOMEONE_ELSE
+                    R.id.deviceUserUnset -> DeviceUser.NOT_SET
+                    else -> return@setOnCheckedChangeListener
+                }
+                persistTargetUser(user)
+            }
     }
 
     override fun onResume() {
@@ -126,13 +131,13 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     }
 
     private fun bindControls(view: View) {
-        view.findViewById<MaterialButton>(R.id.surveyNotificationSettingsButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.surveyNotificationSettingsButton).setOnClickListener {
             DeviceSettingsNavigator.open(requireContext(), notificationSettingsIntent(requireContext(), CHANNEL_ID))
         }
-        view.findViewById<MaterialButton>(R.id.batterySettingsButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.batterySettingsButton).setOnClickListener {
             BatteryOptimizationExemptionDialog().show(parentFragmentManager, "batteryExemption")
         }
-        view.findViewById<MaterialButton>(R.id.oemSettingsButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.oemSettingsButton).setOnClickListener {
             OemBackgroundGuidanceDialog().show(parentFragmentManager, "oemBackgroundGuidance")
         }
         bindIdentificationControls(view)
@@ -149,37 +154,19 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 }
         }
 
-        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).setOnClickListener {
-            val app = requireContext().applicationContext
-            viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
-                readDashboardCard({
-                    listOfNotNull(ChronicleDb.getInstance(app).uploadServerDao().getConfiguredServer()?.id)
-                }) { ids ->
-                    if (ids == null) {
-                        Toast.makeText(app, R.string.dashboard_study_unavailable, Toast.LENGTH_LONG).show()
-                    } else {
-                        val intent = Intent(requireContext(), ServerEnrollmentActivity::class.java)
-                        ids.firstOrNull()?.let { intent.putExtra(ServerEnrollmentActivity.EXTRA_SERVER_ID, it) }
-                        startActivity(intent)
-                    }
-                }
-            }
-        }
-        view.findViewById<MaterialButton>(R.id.openSourceLicensesButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.openSourceLicensesButton).setOnClickListener {
             startActivity(Intent(requireContext(), LicensesActivity::class.java))
         }
-        view.findViewById<MaterialButton>(R.id.privacyPolicyButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.privacyPolicyButton).setOnClickListener {
             startActivity(Intent(requireContext(), PlatformPolicyActivity::class.java))
         }
-        view.findViewById<MaterialButton>(R.id.studyWithdrawalSettingsButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.studyWithdrawalSettingsButton).setOnClickListener {
             activeStudyWithdrawalUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
         }
-        view.findViewById<MaterialButton>(R.id.reminderTimingButton).apply {
-            visibility = if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS && Build.VERSION.SDK_INT >= 31)
-                View.VISIBLE else View.GONE
+        view.findViewById<ActionRow>(R.id.reminderTimingButton).apply {
             setOnClickListener { showReminderTimingOptions() }
         }
-        view.findViewById<MaterialButton>(R.id.studyPrivacyPolicyButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.studyPrivacyPolicyButton).setOnClickListener {
             activeStudyPrivacyUrl?.let { url -> ExternalLinks.openHttps(requireContext(), url) }
         }
     }
@@ -207,22 +194,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             }
         }
 
-        view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
-            // The toggle group forces each child to one ellipsized line when it is added; the
-            // stacked full-width choices wrap instead, so long translations and large fonts fit.
-            for (index in 0 until childCount) (getChildAt(index) as TextView).maxLines = Int.MAX_VALUE
-        }
-            .addOnButtonCheckedListener { _, checkedId, isChecked ->
-                if (!isChecked || refreshingControls) return@addOnButtonCheckedListener
-                val user = when (checkedId) {
-                    R.id.deviceUserParticipant -> DeviceUser.STUDY_PARTICIPANT
-                    R.id.deviceUserSomeoneElse -> DeviceUser.SOMEONE_ELSE
-                    else -> DeviceUser.NOT_SET
-                }
-                persistTargetUser(user)
-            }
-
-        view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).setOnClickListener {
+        view.findViewById<ActionRow>(R.id.identifyUserNotificationSettingsButton).setOnClickListener {
             openIdentifyUserNotificationSettings()
         }
     }
@@ -259,6 +231,11 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                     studyAuthorized = settings.isUserIdentificationStudyAuthorized() &&
                         CollectionGate.collects(appContext, AndroidCollectionSource.USER_IDENTIFICATION)
                     if (!studyAuthorized) return@persistIfActive
+                    // A study revision may have arrived while Settings was open.
+                    if (!enabled) {
+                        val current = CollectionLoopStore.of(appContext).loadAll()
+                        if (current[AndroidCollectionSource.USER_IDENTIFICATION]?.requiredApplied == true) return@persistIfActive
+                    }
                     check(
                         EncryptedPrefsHelper.getEncryptedPrefs(appContext)
                             .edit()
@@ -356,13 +333,22 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     private fun refresh(view: View) {
         refreshJob?.cancel()
         val appContext = requireContext().applicationContext
+        view.findViewById<View>(R.id.reminderTimingButton).visibility = View.GONE
+        view.findViewById<View>(R.id.surveyNotificationSettingsButton).visibility = View.GONE
+        view.findViewById<View>(R.id.settingsUnavailable).visibility = View.GONE
         // Lock participant controls until the Room-backed active-enrollment proof is read off-main.
+        view.findViewById<View>(R.id.deviceUserHeading).visibility = View.GONE
+        view.findViewById<View>(R.id.settingsIdentificationPanel).visibility = View.GONE
+        view.findViewById<View>(R.id.androidSettingsHeading).visibility = View.GONE
+        view.findViewById<View>(R.id.notificationAccessSwitchRow).visibility = View.GONE
+        view.findViewById<View>(R.id.phoneSharedSwitchRow).visibility = View.GONE
+        view.findViewById<MaterialSwitch>(R.id.phoneSharedSwitch).visibility = View.GONE
         view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).apply {
             visibility = View.GONE
             isEnabled = false
         }
         view.findViewById<TextView>(R.id.identifyUserStatus).visibility = View.GONE
-        view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).visibility = View.GONE
+        view.findViewById<ActionRow>(R.id.identifyUserNotificationSettingsButton).visibility = View.GONE
         view.findViewById<View>(R.id.deviceUserPanel).visibility = View.GONE
         view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).visibility = View.GONE
         refreshJob = viewLifecycleOwner.lifecycleScope.launch(storageFailureHandler()) {
@@ -374,16 +360,14 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                     renderStudy(view, study?.first, study?.second.orEmpty())
                 }
             }
+            sharingSave?.join()
             readSettingsCard({
                 readSettingsState(appContext)
             }) { state ->
                 if (state != null) {
                     renderRefresh(view, state)
                 } else {
-                    view.findViewById<TextView>(R.id.identifyUserStatus).apply {
-                        setText(R.string.dashboard_settings_unavailable)
-                        visibility = View.VISIBLE
-                    }
+                    view.findViewById<View>(R.id.settingsUnavailable).visibility = View.VISIBLE
                 }
             }
         }
@@ -401,8 +385,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         return SettingsRefreshState(
             withdrawal = WithdrawalStateStore(appContext).state(),
             access = SettingsAccessState(
-                surveyReminderEnabled = BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS &&
-                    (settings.getAwarenessNotificationsEnabled() || settings.getMobileReminderRequestCodes().isNotEmpty()),
+                surveyReminderEnabled = activeEnrollment && studyRemindersEnabled(appContext),
                 surveyNotificationGranted = hasNotificationPermission(appContext, CHANNEL_ID),
                 batteryExempt = hasIgnoreBatteryOptimization(appContext),
                 monitoringAuthorized = deviceMonitoringMayRun(appContext),
@@ -416,10 +399,13 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             currentUser = settings.getCurrentUser(),
             moduleStates = DashboardDataRepository.collectionModules(appContext),
             notificationListenerGranted = hasNotificationListenerAccess(appContext),
+            sharedDevice = settings.getSharedDevice(),
+            sharingOwner = if (activeEnrollment) DeviceSharingReporter.ownerKey(appContext) else null,
         )
     }
 
     private fun renderRefresh(view: View, state: SettingsRefreshState) {
+        view.findViewById<View>(R.id.settingsUnavailable).visibility = View.GONE
         val withdrawalState = state.withdrawal
         val activeEnrollment = state.activeEnrollment
         renderPlatformAccess(view, state.access, activeEnrollment)
@@ -427,18 +413,23 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         try {
             renderIdentificationControls(view, state)
             view.findViewById<MaterialSwitch>(R.id.notificationAccessSwitch).apply {
-                val shown = notificationAccessControlShown(
-                    buildAllows = BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
-                    mayBeRequested = notificationAccessMayBeRequested(
-                        activeEnrollment = activeEnrollment,
-                        withdrawalState = withdrawalState,
-                        moduleStates = state.moduleStates,
-                    ),
-                    granted = state.notificationListenerGranted,
-                )
+                val shown = notificationAccessControlShown(BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS,
+                    activeEnrollment && withdrawalState == WithdrawalState.NONE, state.moduleStates)
+                isEnabled = state.notificationListenerGranted ||
+                    notificationAccessMayBeRequested(activeEnrollment, withdrawalState, state.moduleStates)
                 visibility = if (shown) View.VISIBLE else View.GONE
+                view.findViewById<View>(R.id.notificationAccessSwitchRow).visibility = visibility
                 isChecked = state.notificationListenerGranted
             }
+            view.findViewById<MaterialSwitch>(R.id.phoneSharedSwitch).apply {
+                val shown = activeEnrollment && withdrawalState == WithdrawalState.NONE
+                visibility = if (shown) View.VISIBLE else View.GONE
+                view.findViewById<View>(R.id.phoneSharedSwitchRow).visibility = visibility
+                bindSharingSwitch(requireActivity(), state.sharedDevice == true, state.sharingOwner) { sharingSave = it }
+            }
+            val androidRows = view.findViewById<Panel>(R.id.androidSettingsPanel)
+            view.findViewById<View>(R.id.androidSettingsHeading).visibility =
+                if (androidRows.children.any { it.visibility == View.VISIBLE }) View.VISIBLE else View.GONE
         } finally {
             refreshingControls = false
         }
@@ -459,19 +450,26 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             runtimeStartDeferred = state.runtimeStartDeferred,
             promptPopsUp = state.promptPopsUp,
         )
+        val identification = state.moduleStates.firstOrNull { it.moduleId == AndroidCollectionSource.USER_IDENTIFICATION }
         val userIdentificationControls = userIdentificationControlState(
             activeEnrollment = state.activeEnrollment,
             studyAuthorized = state.userIdentificationAuthorized,
             participantEnabled = userIdentificationRuntime.effective,
+            studyEnabled = identification?.serverEnabled == true,
+            required = identification?.requiredApplied == true,
         )
+        view.showIdentityRow(userIdentificationControls.visible,
+            userIdentificationRuntime != UserIdentificationRuntimeState.OFF &&
+                userIdentificationRuntime != UserIdentificationRuntimeState.RUNNING)
         view.findViewById<MaterialSwitch>(R.id.identifyUserSwitch).apply {
             visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
-            isChecked = userIdentificationRuntime.effective
+            isChecked = userIdentificationControls.switchChecked
             isEnabled = userIdentificationControls.switchEnabled
         }
         view.findViewById<TextView>(R.id.identifyUserStatus).apply {
             visibility = if (userIdentificationControls.visible) View.VISIBLE else View.GONE
-            text = getString(
+            text = if (!state.userIdentificationAuthorized) getString(R.string.user_identification_unavailable)
+            else getString(
                 when (userIdentificationRuntime) {
                     UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ->
                         R.string.identify_user_status_notification_recovery
@@ -482,7 +480,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 },
             )
         }
-        view.findViewById<MaterialButton>(R.id.identifyUserNotificationSettingsButton).visibility =
+        view.findViewById<ActionRow>(R.id.identifyUserNotificationSettingsButton).visibility =
             if (userIdentificationControls.visible &&
                 (userIdentificationRuntime == UserIdentificationRuntimeState.NEEDS_NOTIFICATION_RECOVERY ||
                     userIdentificationRuntime == UserIdentificationRuntimeState.RUNNING_SILENT)
@@ -490,7 +488,7 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         val currentUser = state.currentUser
         view.findViewById<View>(R.id.deviceUserPanel).visibility =
             if (userIdentificationControls.deviceUserChoiceVisible) View.VISIBLE else View.GONE
-        view.findViewById<MaterialButtonToggleGroup>(R.id.deviceUserGroup).apply {
+        view.findViewById<RadioGroup>(R.id.deviceUserGroup).apply {
             check(
                 when (DeviceUser.fromStored(currentUser)) {
                     DeviceUser.STUDY_PARTICIPANT -> R.id.deviceUserParticipant
@@ -503,12 +501,22 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
 
     private fun renderStudy(view: View, enrollment: DashboardEnrollment?, servers: List<UploadServerSummary>) {
         val server = servers.firstOrNull()
-        view.findViewById<TextView>(R.id.settingsServerSummary).text =
-            if (enrollment == null) getString(R.string.dashboard_study_unavailable)
-            else activeEnrollmentSummary(enrollment.studyId, enrollment.participantId, server, requireContext().copyResolver())
+        view.findViewById<TextView>(R.id.settingsServerSummary).setText(when {
+            enrollment == null -> R.string.dashboard_study_unavailable
+            server == null -> R.string.summary_no_enrollment
+            else -> R.string.summary_header
+        })
+        view.findViewById<ReadingGroup>(R.id.enrollmentFacts).apply {
+            removeAllViews()
+            if (enrollment != null && server != null) {
+                activeEnrollmentSummary(enrollment.studyId, enrollment.participantId, server, context.copyResolver())
+                    .forEach { (name, value) -> fact(getString(name), value, mono = name == R.string.summary_study_id) }
+            }
+            visibility = if (childCount == 0) View.GONE else View.VISIBLE
+        }
         activeStudyPrivacyUrl = server?.privacyPolicyUrl
         activeStudyWithdrawalUrl = server?.withdrawalUrl
-        view.findViewById<MaterialButton>(R.id.studyWithdrawalSettingsButton).apply {
+        view.findViewById<ActionRow>(R.id.studyWithdrawalSettingsButton).apply {
             visibility = if (activeStudyWithdrawalUrl == null) View.GONE else View.VISIBLE
             isEnabled = activeStudyWithdrawalUrl != null
         }
@@ -517,12 +525,11 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
             visibility = if (effective == null) View.GONE else View.VISIBLE
             text = effective?.let { getString(R.string.study_policy_effective_at, it) }
         }
-        view.findViewById<MaterialButton>(R.id.studyPrivacyPolicyButton).apply {
+        view.findViewById<ActionRow>(R.id.studyPrivacyPolicyButton).apply {
             visibility = if (activeStudyPrivacyUrl == null) View.GONE else View.VISIBLE
             isEnabled = activeStudyPrivacyUrl != null
         }
         bindServerList(view, servers)
-        view.findViewById<MaterialButton>(R.id.openServerSettingsButton).isEnabled = server != null
     }
 
     private fun confirmNotificationAccess() {
@@ -573,35 +580,18 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
     }
 
     private fun bindServerList(view: View, servers: List<UploadServerSummary>) {
-        val container = view.findViewById<LinearLayout>(R.id.settingsServerList)
+        val container = view.findViewById<ReadingGroup>(R.id.settingsServerList)
         container.removeAllViews()
-
         servers.forEach { server ->
-            val row = LinearLayout(requireContext()).apply {
-                orientation = LinearLayout.VERTICAL
-                val spacing = resources.getDimensionPixelSize(R.dimen.eq_space_4)
-            setPadding(spacing, spacing, spacing, spacing)
-                setBackgroundResource(R.drawable.bg_panel)
-            }
-            row.addView(TextView(requireContext()).apply {
-                setTextAppearance(R.style.Chronicle_Body)
-                text = getString(
-                    R.string.settings_server_row,
-                    server.name,
-                    server.healthLabel,
-                    server.url,
-                )
-                setOnClickListener { openServer(server.id) }
-            })
+            val row = container.card()
+            row.heading(server.name.ifBlank { getString(R.string.settings_study_server_details) })
+            row.fact(getString(R.string.summary_connection), server.healthLabel)
+            row.fact(getString(R.string.summary_origin), server.url, mono = true)
+            row.link(getString(R.string.settings_study_server_details), 0) { openServer(server.id) }
+            row.getChildAt(row.childCount - 1).id = R.id.openServerSettingsButton
             if (DistributionChannel.current() == DistributionChannel.RESEARCH) row.addView(MaterialButton(requireContext()).apply {
                 text = getString(if (server.enabled) R.string.settings_pause_uploads else R.string.settings_enable_uploads)
                 setOnClickListener { setServerEnabled(server.id, !server.enabled) }
-            })
-            container.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = 12
             })
         }
     }
@@ -644,20 +634,34 @@ internal fun identifyUserNotificationAction(
     else -> IdentifyUserNotificationAction.OPEN_SETTINGS
 }
 
+// A reminder can be enabled before the first survey has been scheduled.
+internal fun studyRemindersEnabled(context: Context): Boolean {
+    val settings = EnrollmentSettings(context)
+    val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() ?: return false
+    return configuredStudyModuleEnabled(server, settings.getStudyId(), settings.getParticipantId(),
+        AndroidCollectionSource.QUESTIONNAIRE, appliedOperationalModules = AppliedOperationalModules.load(context, server))
+}
+
+internal fun reminderTimingVisible(active: Boolean, reminders: Boolean, supported: Boolean, sdk: Int) =
+    active && reminders && supported && sdk >= 31
+
 private fun renderPlatformAccess(view: View, access: SettingsAccessState, activeEnrollment: Boolean) {
     val remindersVisible = activeEnrollment && access.surveyReminderEnabled
+    view.findViewById<View>(R.id.reminderTimingButton).visibility = if (reminderTimingVisible(
+        activeEnrollment, access.surveyReminderEnabled, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, Build.VERSION.SDK_INT
+    )) View.VISIBLE else View.GONE
     view.findViewById<TextView>(R.id.surveyNotificationStatus).apply {
         visibility = if (remindersVisible) View.VISIBLE else View.GONE
         setText(if (access.surveyNotificationGranted) R.string.survey_notifications_granted else R.string.survey_notifications_denied)
     }
     view.findViewById<View>(R.id.surveyNotificationSettingsButton).visibility =
         if (remindersVisible) View.VISIBLE else View.GONE
-    view.findViewById<MaterialButton>(R.id.batterySettingsButton).apply {
+    view.findViewById<ActionRow>(R.id.batterySettingsButton).apply {
         visibility = if (activeEnrollment) View.VISIBLE else View.GONE
         showAccessAllowed(access.batteryExempt)
     }
     val oem = activeEnrollment && OemBackgroundGuidance.matches(Build.MANUFACTURER)
-    view.findViewById<MaterialButton>(R.id.oemSettingsButton).apply {
+    view.findViewById<ActionRow>(R.id.oemSettingsButton).apply {
         visibility = if (oem) View.VISIBLE else View.GONE
         // Vendor autostart switches are not observable through Android's battery exemption.
         showAccessAllowed(false)
@@ -676,6 +680,9 @@ private data class SettingsRefreshState(
     val currentUser: String?,
     val moduleStates: List<CollectionModuleState>,
     val notificationListenerGranted: Boolean,
+    /** Whether anyone else uses the phone, as the participant last said; null before any answer. */
+    val sharedDevice: Boolean?,
+    val sharingOwner: String?,
 )
 
 private data class SettingsAccessState(
@@ -714,51 +721,41 @@ internal data class UserIdentificationControlState(
     val switchEnabled: Boolean,
     /** The device-user panel: its answer labels collection only while the participant's switch is on. */
     val deviceUserChoiceVisible: Boolean,
-)
+) {
+    val switchChecked: Boolean get() = deviceUserChoiceVisible
+}
 
 /** The local toggle narrows authenticated study scope; it can never make the controls authoritative. */
 internal fun userIdentificationControlState(
     activeEnrollment: Boolean,
     studyAuthorized: Boolean,
     participantEnabled: Boolean,
+    studyEnabled: Boolean = studyAuthorized,
+    required: Boolean = false,
 ): UserIdentificationControlState {
-    val available = activeEnrollment && studyAuthorized
+    val available = activeEnrollment && studyEnabled && studyAuthorized
     return UserIdentificationControlState(
-        visible = available,
-        switchEnabled = available,
-        deviceUserChoiceVisible = available && participantEnabled,
+        visible = activeEnrollment && studyEnabled,
+        switchEnabled = available && !required,
+        deviceUserChoiceVisible = available && (required || participantEnabled),
     )
 }
 
 internal fun activeEnrollmentSummary(
     studyId: UUID?,
     participantId: String,
-    server: UploadServerSummary?,
+    server: UploadServerSummary,
     copy: CopyResolver,
-): String {
-    fun s(id: Int, vararg args: Any) = copy(id, args)
-    if (server == null) return s(R.string.summary_no_enrollment)
-    val unavailable = s(R.string.summary_unavailable)
-    val host = runCatching { URI(server.url).host }
-        .getOrNull()
-        ?.takeIf(String::isNotBlank)
-        ?: unavailable
-    val displayStudyId = studyId?.toString() ?: s(R.string.overview_no_study)
-    val displayParticipantId = participantId.ifBlank { unavailable }
-    val displayServerName = server.name.ifBlank { host }
+): List<Pair<Int, String>> {
+    fun s(id: Int) = copy(id, emptyArray())
     return buildList {
-        add(s(R.string.summary_header))
-        add(s(R.string.summary_study_id, displayStudyId))
-        add(s(R.string.summary_participant, displayParticipantId))
-        add(s(R.string.summary_server, displayServerName))
-        add(s(R.string.summary_host, host))
-        add(s(R.string.summary_origin, server.url))
-        server.responsibleInstitution?.takeIf(String::isNotBlank)?.let { add(s(R.string.summary_institution, it)) }
-        server.researchContact?.takeIf(String::isNotBlank)?.let { add(s(R.string.summary_contact, it)) }
-        server.disclosureVersion?.takeIf(String::isNotBlank)?.let { add(s(R.string.summary_disclosure_version, it)) }
-        add(s(R.string.summary_uploads, s(server.uploadsLabel)))
-        add(s(R.string.summary_connection, server.healthLabel))
-    }.joinToString("\n")
+        add(R.string.summary_study_id to (studyId?.toString() ?: s(R.string.overview_no_study)))
+        add(R.string.summary_participant to participantId.ifBlank { s(R.string.summary_unavailable) })
+        server.responsibleInstitution?.takeIf(String::isNotBlank)?.let { add(R.string.summary_institution to it) }
+        server.researchContact?.takeIf(String::isNotBlank)?.let { add(R.string.summary_contact to it) }
+        server.disclosureVersion?.takeIf(String::isNotBlank)?.let { add(R.string.summary_disclosure_version to it) }
+        add(R.string.summary_uploads to s(server.uploadsLabel))
+    }
 }
 
 internal fun notificationAccessMayBeRequested(

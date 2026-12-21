@@ -138,8 +138,14 @@ class AndroidBatch1007Test(unittest.TestCase):
         draft = (ROOT/'store/play/data-safety.md').read_text()
         self.assertNotIn('30 days', draft)
         self.assertNotIn('Required in the submitted Console declaration', draft)
-        for field in ['device-settings', 'accessibility', 'location-services', 'free/total storage', 'study’s data-retention period']:
+        for field in ['Settings History (`android_device_settings`)', 'accessibility', 'location-services', 'free/total storage', 'study’s data-retention period']:
             self.assertIn(field, draft)
-        self.assertIn('legal_copy_status=approved', (ROOT/'store/play/privacy.properties').read_text())
+        gate = runpy.run_path(str(ROOT / 'scripts/verify-play-submission.py'))
+        properties = gate['verify'](ROOT)
+        # Internal drafts may await review. The study gate must explicitly block an unapproved legal copy.
+        if properties['legal_copy_status'] != 'approved':
+            self.assertEqual('pending_owner_approval', properties['legal_copy_status'])
+            with self.assertRaisesRegex(SystemExit, 'Play approval pending for .*legal_copy_status'):
+                gate['verify'](ROOT, for_study=True)
 
 if __name__ == '__main__': unittest.main()

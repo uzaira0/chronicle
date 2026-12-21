@@ -14,7 +14,6 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
-import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 
 /**
  * Device state (battery and charging, Battery Saver, network, low memory) as a sample of the current values; only a
@@ -25,41 +24,45 @@ import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 class DeviceStateSampler(private val context: Context) {
 
     companion object {
-        /** Samples now and records what changed, off the caller's thread, under the device-state module's gate. */
+        /** Samples now and records what changed, off the caller's thread, under each owner's gate. */
         fun record(context: Context) {
-            DeviceLifecycleEventRecorder.recordObserved(context) { DeviceStateSampler(context).poll() }
+            val sampler = DeviceStateSampler(context.applicationContext)
+            for (source in snapshotSources) {
+                DeviceLifecycleEventRecorder.recordObserved(context, source) { sampler.poll(source) }
+            }
         }
     }
 
-    fun poll(timestampMillis: Long = System.currentTimeMillis()): List<ExtractedUsageEvent> {
-        val origin = ResearchPersistenceGate.captureObservation(
-            context, AndroidCollectionSource.DEVICE_LIFECYCLE)
-        val observed = observe(origin, timestampMillis)
+    fun recordAtReceipt() {
+        for (source in snapshotSources) {
+            DeviceLifecycleEventRecorder.recordBroadcast(context, source) { observe(source) }
+        }
+    }
+
+    private fun observe(source: AndroidCollectionSource, timestampMillis: Long = System.currentTimeMillis()): ExtractedUsageEvent? = when (source) {
+        AndroidCollectionSource.BATTERY -> batteryEvent(timestampMillis)
+        AndroidCollectionSource.CONNECTIVITY -> networkState().let {
+            DeviceLifecycleEventRecorder.buildEvent(it.activityClass, it.interactionType, timestampMillis)
+        }
+        AndroidCollectionSource.DEVICE_SETTINGS -> powerSaveEvent(timestampMillis)
+        AndroidCollectionSource.DEVICE_LIFECYCLE -> lowMemoryEvent(timestampMillis)
+        else -> error("Not a snapshot source")
+    }
+
+    internal fun poll(source: AndroidCollectionSource, timestampMillis: Long = System.currentTimeMillis()): List<ExtractedUsageEvent> {
+        val origin = ResearchPersistenceGate.captureObservation(context, source)
         var events = emptyList<ExtractedUsageEvent>()
         origin.persist {
+            val observed = observe(source, timestampMillis)
             val db = ChronicleDb.getInstance(context)
-            // Low memory is a row only while it lasts; its end clears the marker so the next episode is recorded.
-            if (observed.none { sampledState(it)?.first == LOW_MEMORY_STATE_KEY }) forgetLowMemory(db)
-            val dedupe = RoomLifecycleDedupeStore(db)
-            events = observed.filter { dedupe.shouldPersist(it, timestampMillis) }
+            if (source == AndroidCollectionSource.DEVICE_LIFECYCLE && observed == null) forgetLowMemory(db)
+            if (observed != null && RoomLifecycleDedupeStore(db).shouldPersist(observed, timestampMillis)) {
+                events = listOf(observed)
+            }
         }
         return events
     }
 
-    internal fun observe(origin: CollectionPersistenceGuard,
-                         timestampMillis: Long = System.currentTimeMillis()): List<ExtractedUsageEvent> {
-        if (!origin.isCurrent()) return emptyList()
-        val states = listOf(networkState(), powerSaveState()).map { state ->
-            DeviceLifecycleEventRecorder.buildEvent(
-                activityClass = state.activityClass,
-                interactionType = state.interactionType,
-                timestampMillis = timestampMillis
-            )
-        }
-        return listOfNotNull(batteryEvent(timestampMillis)) + states + listOfNotNull(lowMemoryEvent(timestampMillis))
-    }
-
-    /** Android's own low-memory flag (ActivityManager.MemoryInfo.lowMemory); nothing while memory is normal. */
     private fun lowMemoryEvent(timestampMillis: Long): ExtractedUsageEvent? {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
         val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)

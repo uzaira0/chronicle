@@ -3,11 +3,13 @@ package com.openlattice.chronicle.services.upload
 import com.openlattice.chronicle.base.OK
 import com.openlattice.chronicle.collection.AndroidCollectionAcknowledgment
 import com.openlattice.chronicle.security.ResponseSizeLimitInterceptor
+import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.JsonReader
 import java.io.IOException
 import java.security.MessageDigest
 import okhttp3.Headers
 import okhttp3.Interceptor
+import okhttp3.Response
 
 internal enum class Restoration { PRESENTED, RETRY }
 
@@ -32,13 +34,8 @@ internal data class BackupResponse(
                 active.response = parse(response.headers)
                 // Retrofit still decodes the shared OK model, including its legacy msg field.
                 if (active.version != null && active.sequence != null) {
-                    try {
-                        response.peekBody(ResponseSizeLimitInterceptor.MAX_RESPONSE_BYTES).use {
-                            require(!active.restore || response.code == 200)
-                            active.receipt = readReceipt(JsonReader.of(it.source()), active)
-                            active.verified = true
-                        }
-                    } catch (failure: Exception) {
+                    val failure = verifyReceipt(response, active)
+                    if (failure != null) {
                         response.close()
                         throw IOException("Invalid collection decision receipt")
                     }
@@ -85,51 +82,84 @@ internal data class BackupResponse(
 
         private val restored = Regex("Restored collection acknowledgment [0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
-        private fun readReceipt(reader: JsonReader, decision: Exchange): String? {
-            var token: String? = null
-            var message = false
-            val fields = mutableSetOf<String>()
-            reader.beginObject()
-            while (reader.hasNext()) {
-                when (val field = reader.nextName()) {
-                    "msg" -> {
-                        require(!message && reader.peek() == JsonReader.Token.STRING)
-                        val text = reader.nextString()
-                        require(if (decision.restore) restored.matches(text) else text.isNotBlank())
-                        message = true
-                    }
-                    "settingsVersion", "decisionSeq" -> {
-                        require(fields.add(field) && reader.peek() == JsonReader.Token.NUMBER)
-                        val expected = if (field == "settingsVersion") decision.version?.toLong() else decision.sequence
-                        require(expected != null && expected > 0 && reader.nextString() == expected.toString())
-                    }
+        /** Returns why the receipt was rejected, or null once [Exchange.verified] is set. */
+        private fun verifyReceipt(response: Response, active: Exchange): Exception? = try {
+            response.peekBody(ResponseSizeLimitInterceptor.MAX_RESPONSE_BYTES).use {
+                require(!active.restore || response.code == 200)
+                active.receipt = ReceiptReader(JsonReader.of(it.source()), active).read()
+                active.verified = true
+            }
+            null
+        } catch (failure: IOException) {
+            failure
+        } catch (failure: JsonDataException) {
+            failure
+        } catch (failure: IllegalArgumentException) {
+            failure
+        } catch (failure: IllegalStateException) {
+            failure
+        }
+
+        private class ReceiptReader(private val reader: JsonReader, private val decision: Exchange) {
+            private var token: String? = null
+            private var message = false
+            private val fields = mutableSetOf<String>()
+
+            fun read(): String? {
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    readField(reader.nextName())
+                }
+                reader.endObject()
+                require(message && reader.peek() == JsonReader.Token.END_DOCUMENT)
+                require(if (decision.restore) fields.size == 2 else fields.isEmpty() || fields.size == 3)
+                return token
+            }
+
+            private fun readField(field: String) {
+                when (field) {
+                    "msg" -> readMessage()
+                    "settingsVersion", "decisionSeq" -> readDecisionNumber(field)
                     "retryReceiptSha256" -> {
                         require(decision.restore && decision.retryReceiptSha256 == null && reader.peek() == JsonReader.Token.STRING)
                         decision.retryReceiptSha256 = reader.nextString()
                     }
                     "receipt" -> {
                         require(!decision.restore && fields.add(field) && reader.peek() == JsonReader.Token.STRING)
-                        token = reader.nextString()
-                        require(token.length in 41..(ResponseSizeLimitInterceptor.MAX_RESPONSE_BYTES.toInt() - 1024))
-                        require(token.startsWith("v1.") && (token.length - 3) % 4 != 1)
-                        // Reject nonzero trailing pad bits just as the server does.
-                        when ((token.length - 3) % 4) {
-                            2 -> require(token.last() in "AQgw")
-                            3 -> require(token.last() in "AEIMQUYcgkosw048")
-                        }
-                        for (i in 3 until token.length) {
-                            val ch = token[i]
-                            require(ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-')
-                        }
+                        token = reader.nextString().also(::requireReceiptToken)
                     }
                     else -> reader.skipValue()
                 }
             }
-            reader.endObject()
-            require(message && reader.peek() == JsonReader.Token.END_DOCUMENT)
-            require(if (decision.restore) fields.size == 2 else fields.isEmpty() || fields.size == 3)
-            return token
+
+            private fun readMessage() {
+                require(!message && reader.peek() == JsonReader.Token.STRING)
+                val text = reader.nextString()
+                require(if (decision.restore) restored.matches(text) else text.isNotBlank())
+                message = true
+            }
+
+            private fun readDecisionNumber(field: String) {
+                require(fields.add(field) && reader.peek() == JsonReader.Token.NUMBER)
+                val expected = if (field == "settingsVersion") decision.version?.toLong() else decision.sequence
+                require(expected != null && expected > 0 && reader.nextString() == expected.toString())
+            }
         }
+
+        private fun requireReceiptToken(token: String) {
+            require(token.length in 41..(ResponseSizeLimitInterceptor.MAX_RESPONSE_BYTES.toInt() - 1024))
+            require(token.startsWith("v1.") && (token.length - 3) % 4 != 1)
+            // Reject nonzero trailing pad bits just as the server does.
+            when ((token.length - 3) % 4) {
+                2 -> require(token.last() in "AQgw")
+                3 -> require(token.last() in "AEIMQUYcgkosw048")
+            }
+            for (i in 3 until token.length) {
+                require(token[i].isBase64Url())
+            }
+        }
+
+        private fun Char.isBase64Url() = this in 'A'..'Z' || this in 'a'..'z' || this in '0'..'9' || this == '_' || this == '-'
 
         private val lsn = Regex("[0-9a-fA-F]{1,8}/[0-9a-fA-F]{1,8}")
 

@@ -31,7 +31,7 @@ class UiResourceContracts(unittest.TestCase):
         for path in (ROOT / "res/layout").glob("*.xml"):
             for node in ET.parse(path).iter("TextView"):
                 appearance = node.get("style", "") + node.get(ANDROID + "textAppearance", "")
-                if re.search(r"(?:Headline|Title|MetricValue)", appearance):
+                if re.search(r"(?:Headline|Heading|Title|MetricValue)", appearance):
                     if node.get(ANDROID + "accessibilityHeading") != "true":
                         problems.append(f"{path.name} {node.get(ANDROID + 'id')}")
         self.assertEqual([], problems)
@@ -59,14 +59,34 @@ class UiResourceContracts(unittest.TestCase):
             self.assertGreaterEqual((light + .05) / (dark + .05), 4.5, background)
 
     def test_expanded_content_is_centered_and_bounded(self):
-        styles = ET.parse(ROOT / "res/values-w840dp/styles.xml")
-        content = styles.find("style[@name='Chronicle.Content']")
-        self.assertIsNotNone(content)
-        items = {item.get("name"): item.text for item in content}
-        self.assertEqual("@dimen/chronicle_content_max_width", items["android:layout_width"])
-        for name in ("activity_enrollment", "fragment_overview", "fragment_uploads", "fragment_settings_home", "fragment_data_sharing"):
+        for folder in ("values-w840dp", "values-sw600dp-w900dp"):
+            styles = ET.parse(ROOT / f"res/{folder}/styles.xml")
+            content = styles.find("style[@name='Chronicle.Content']")
+            self.assertIsNotNone(content, folder)
+            items = {item.get("name"): item.text for item in content}
+            self.assertEqual("@dimen/chronicle_content_max_width", items["android:layout_width"])
+            self.assertEqual("center_horizontal", items["android:layout_gravity"])
+
+        styles = ET.parse(ROOT / "res/values/styles.xml")
+        facts = styles.find("style[@name='Chronicle.FactColumn']")
+        self.assertEqual("Chronicle.Content", facts.get("parent"))
+        for key in ("layout_width", "layout_gravity"):
+            self.assertIsNone(facts.find(f"item[@name='android:{key}']"))
+        for name in ("fragment_overview", "fragment_uploads", "fragment_settings_home", "fragment_data_sharing"):
             root = ET.parse(ROOT / f"res/layout/{name}.xml").getroot()
-            self.assertEqual("@style/Chronicle.Content", root[0].get("style"), name)
+            self.assertEqual("ScrollView", root.tag, name)
+            self.assertIn(root[0].get("style"), ("@style/Chronicle.Content", "@style/Chronicle.FactColumn"), name)
+            self.assertIsNone(root[0].get(ANDROID + "layout_width"), name)
+            self.assertIsNone(root[0].get(ANDROID + "layout_gravity"), name)
+
+    def test_enrollment_uses_measured_reading_column(self):
+        # FlowColumn centers with symmetric padding, measured in ScreenContentChecks.
+        root = ET.parse(ROOT / "res/layout/activity_enrollment.xml").getroot()
+        self.assertEqual("com.openlattice.chronicle.ui.FlowFrame", root.tag)
+        self.assertEqual("ScrollView", root[0].tag)
+        self.assertEqual("com.openlattice.chronicle.ui.FlowColumn", root[0][0].tag)
+        for node in (root, root[0], root[0][0]):
+            self.assertEqual("match_parent", node.get(ANDROID + "layout_width"))
 
 
 if __name__ == "__main__":

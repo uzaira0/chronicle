@@ -5,74 +5,92 @@
   "modules": [
     {
       "id": "android_usage_events",
-      "fields": ["appPackageName", "applicationLabel", "eventType", "interactionType", "timestamp", "timezone", "user"],
+      "fields": ["@class", "clientEventId", "appPackageName", "applicationLabel", "interactionType", "eventType", "timestamp", "timezone", "timezoneProvenance", "serviceClass", "standbyBucket", "uncertainReread", "usageIdentityVersion"],
       "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
       "upload": {"family": "usage", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
-      "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+      "deletion": {"decline": "clear_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_usage_events_activity_class",
-      "fields": ["activityClass"],
+      "fields": ["clientEventId", "appPackageName", "eventType", "timestamp", "timezone", "activityClass"],
       "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
-      "upload": {"family": "usage", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
-      "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+      "upload": {"family": "in_app_sections", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_device_lifecycle",
-      "fields": ["appPackageName", "applicationLabel", "activityClass", "eventType", "interactionType", "timestamp", "timezone", "user"],
-      "permissions": ["android.permission.RECEIVE_BOOT_COMPLETED"],
+      "fields": ["id", "eventType", "interactionType", "appPackageName", "timestamp", "timezone", "timezoneProvenance", "uncertainReread", "usageIdentityVersion", "androidVersion", "androidSdk", "androidBuild", "securityPatch", "previousAndroidVersion", "clockShiftMillis", "memoryTrimLevel"],
+      "permissions": ["android.permission.PACKAGE_USAGE_STATS", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
-      "upload": {"family": "usage", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
-      "deletion": {"decline": "clear_shared_usage_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+      "upload": {"family": "system_events", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_user_identification",
-      "fields": ["user"],
-      "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.RECEIVE_BOOT_COMPLETED"],
+      "fields": ["id", "promptedAt", "answeredAt", "answer", "appliesFrom", "appliesUntil", "timezone"],
+      "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.PACKAGE_USAGE_STATS"],
       "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
-      "upload": {"family": "usage", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
-      "deletion": {"decline": "clear_user_identification_queue", "localToggleOff": "append_local_unassigned_transition_and_stop_future_unlock_prompts", "queuedUsageAfterLocalToggle": "preserve_pre_disable_usage_until_delivery_or_uninstall", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+      "upload": {"family": "shared_device_use", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_upload_diagnostics",
-      "fields": ["usageQueueDepth", "sensorQueueDepth", "uploadStatsRowCount", "enabledServerCount", "disabledServerCount", "serversWithUsageError", "serversWithSensorError", "usagePartialFailureCount", "sensorPartialFailureCount", "periodicWork", "immediateWork", "destinationIssueDay", "destinationIssueModuleFamily", "destinationIssueCode", "destinationIssueCount", "destinationIssueFirstOccurredAt", "destinationIssueLastOccurredAt", "destinationHttpStatus", "destinationErrorType"],
+      "fields": ["id", "day", "moduleFamily", "issueCode", "count", "firstOccurredAt", "lastOccurredAt", "httpStatus", "errorType", "captureHoldReason", "exitReason", "appVersionBefore", "appVersionAfter", "readWindowStart", "readWindowEnd", "rowsReturned", "standbyBucket", "backgroundRestricted", "promptId", "promptOutcome"],
       "permissions": [],
-      "retention": {"local": "study_retention_or_explicit_erasure", "server": "study_retention_or_explicit_erasure"},
-      "destinations": ["local_app_diagnostics_view", "exact_enrolled_study_server"],
-      "upload": {"family": "upload_diagnostics", "authentication": "device_api_key_and_optional_request_signature", "retry": "immutable_batches_with_retained_history_and_upgrade_replay"},
-      "deletion": {"disable": "preserve_scoped_local_history_until_study_retention_or_explicit_erasure", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+      "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
+      "destinations": ["active_enrollment_https_origin"],
+      "upload": {"family": "upload_diagnostics", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "deletion": {"discard": "erase_scoped_diagnostics", "hold": "retain_pending_queue_and_stop_collection", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+    },
+    {
+      "id": "android_questionnaire",
+      "fields": [],
+      "permissions": ["android.permission.POST_NOTIFICATIONS"],
+      "retention": {"local": "scheduled_reminders_until_cancelled_erased_or_uninstall", "server": "no_android_response_upload"},
+      "destinations": ["local_questionnaire_reminders"],
+      "upload": {"family": "none", "authentication": "none", "retry": "none"},
+      "deletion": {"discard": "erase_survey_artifacts_and_cancel_alarms", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_battery",
-      "fields": ["id", "timestamp", "timezone", "levelPercent", "chargingState", "plugType", "temperatureDeciC", "voltageMillivolts", "health"],
-      "permissions": [],
-      "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},
+      "fields": ["id", "timestamp", "timezone", "levelPercent", "chargingState", "plugType", "temperatureDeciC", "voltageMillivolts", "health", "producerVersion", "trigger"],
+      "permissions": ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"],
+      "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
-      "upload": {"family": "battery", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "upload": {"family": "battery_telemetry", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
       "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_connectivity",
-      "fields": ["id", "connected", "eventType", "metered", "timestamp", "timezone", "transport", "validated"],
-      "permissions": ["android.permission.ACCESS_NETWORK_STATE"],
-      "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},
+      "fields": ["id", "connected", "eventType", "metered", "timestamp", "timezone", "transport", "validated", "airplaneMode"],
+      "permissions": ["android.permission.ACCESS_NETWORK_STATE", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"],
+      "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
       "upload": {"family": "connectivity_state", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
       "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     },
     {
       "id": "android_device_settings",
-      "fields": ["id", "accessibilityEnabled", "alarmVolume", "alarmVolumeMax", "autoRotate", "batterySaver", "darkMode", "dndActive", "fontScale", "locationServicesEnabled", "mediaVolume", "mediaVolumeMax", "notificationVolume", "notificationVolumeMax", "ringVolume", "ringVolumeMax", "ringerMode", "screenBrightness", "screenBrightnessAuto", "storageFreeBytes", "storageTotalBytes", "thermalStatus", "timestamp", "timezone"],
-      "permissions": [],
-      "retention": {"local": "14_day_ttl_except_encryption_fail_closed_or_delivery_or_uninstall", "server": "study_policy"},
+      "fields": ["id", "timestamp", "timezone", "trigger", "configurationChanges", "accessibilityEnabled", "alarmVolume", "alarmVolumeMax", "autoRotate", "batterySaver", "darkMode", "dndActive", "fontScale", "locationServicesEnabled", "mediaVolume", "mediaVolumeMax", "notificationVolume", "notificationVolumeMax", "ringVolume", "ringVolumeMax", "ringerMode", "screenBrightness", "screenBrightnessAuto", "storageFreeBytes", "storageTotalBytes", "thermalStatus", "screenTimeoutMillis", "stayAwakeWhileCharging", "autoTime", "autoTimeZone", "screenLockSet", "chronicleBatteryOptimized", "dataSaverEnabled", "homeScreenApp", "screenWidthPixels", "screenHeightPixels", "screenDensityDpi", "screenXdpi", "screenYdpi", "displayRotation"],
+      "permissions": ["android.permission.PACKAGE_USAGE_STATS", "android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_SPECIAL_USE"],
+      "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
       "destinations": ["active_enrollment_https_origin"],
       "upload": {"family": "device_settings", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
+      "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
+    },
+    {
+      "id": "android_notifications",
+      "fields": ["clientEventId", "appPackageName", "applicationLabel", "interactionType", "eventType", "timestamp", "timezone", "timezoneProvenance", "uncertainReread", "usageIdentityVersion"],
+      "permissions": ["android.permission.PACKAGE_USAGE_STATS"],
+      "retention": {"local": "until_all_destinations_acknowledge_decline_or_uninstall", "server": "study_policy"},
+      "destinations": ["active_enrollment_https_origin"],
+      "upload": {"family": "notifications", "authentication": "per_device_api_key", "retry": "durable_at_least_once"},
       "deletion": {"decline": "clear_module_queue", "uninstall": "android_removes_app_local_data", "server": "not_requested_by_uninstall"}
     }
   ]

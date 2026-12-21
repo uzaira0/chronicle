@@ -1,182 +1,205 @@
-<?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<?xml version="1.0" ?>
+<com.openlattice.chronicle.ui.FlowFrame
+    xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
-
-<androidx.constraintlayout.widget.ConstraintLayout
-    style="@style/Chronicle.Content"
-    android:layout_height="wrap_content"
-    android:layout_marginEnd="@dimen/page_horizontal_padding"
-    android:paddingTop="@dimen/eq_space_4"
-    android:paddingBottom="@dimen/eq_space_4"
-    android:layout_marginStart="@dimen/page_horizontal_padding"
-    tools:context=".Enrollment"
-    tools:layout_editor_absoluteY="81dp">
-
-    <TextView
-        android:id="@+id/studyIdTextView"
-        android:accessibilityHeading="true"
+    android:orientation="vertical"
+    style="@style/Chronicle.Flow">
+    <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/study_id"
-        style="@style/Chronicle.SectionTitle"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        android:layout_marginBottom="@dimen/eq_space_1"/>
-
-    <com.google.android.material.textfield.TextInputLayout
-        android:id="@+id/studyIdTextLayout"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        style="@style/Chronicle.Input"
-        android:hint="@string/prompt_study_id"
-        android:layout_marginBottom="@dimen/eq_space_5"
-        app:errorEnabled="true"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/studyIdTextView">
-
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/studyIdText"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            style="@style/Enrollment.InputText"
-            />
-
-    </com.google.android.material.textfield.TextInputLayout>
-
-    <TextView android:accessibilityHeading="true"
-        android:id="@+id/participantIdTextView"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/participant_id"
-        style="@style/Chronicle.SectionTitle"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/studyIdTextLayout"
-        android:layout_marginBottom="@dimen/eq_space_1"/>
-
-    <com.google.android.material.textfield.TextInputLayout
-        android:id="@+id/participantIdTextLayout"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:hint="@string/prompt_participant_id"
-        style="@style/Chronicle.Input"
-        android:layout_marginBottom="@dimen/eq_space_5"
-        app:errorEnabled="true"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/participantIdTextView">
-
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/participantIdText"
+        android:layout_height="0dp"
+        android:fillViewport="true"
+        android:layout_weight="1">
+        <com.openlattice.chronicle.ui.FlowColumn
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            style="@style/Enrollment.InputText" />
-    </com.google.android.material.textfield.TextInputLayout>
-
-    <TextView android:accessibilityHeading="true"
-        android:id="@+id/serverUrlTextView"
+            android:orientation="vertical"
+            style="@style/Chronicle.FlowBody">
+            <ImageButton
+                android:layout_width="@dimen/chronicle_touch_target"
+                android:layout_height="@dimen/chronicle_touch_target"
+                android:contentDescription="@string/orientation_go_back"
+                android:id="@+id/flowBack"
+                style="@style/Chronicle.Back"/>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:id="@+id/enrollmentFields">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textAppearance="@style/Chronicle.MetricValue"
+                    android:accessibilityHeading="true"
+                    style="@style/Chronicle.AfterBack"/>
+                <com.openlattice.chronicle.ui.Callout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:id="@+id/enrollmentInstruction"
+                    style="@style/Chronicle.Group">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/enrollment_link_required"
+                        android:textAppearance="@style/Chronicle.ReadingBody"/>
+                </com.openlattice.chronicle.ui.Callout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/study_id"
+                    android:textAppearance="@style/Chronicle.SectionTitle"
+                    android:accessibilityHeading="true"
+                    android:id="@+id/studyIdTextView"
+                    style="@style/Chronicle.Group"/>
+                <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:hintEnabled="false"
+                    android:id="@+id/studyIdTextLayout"
+                    style="@style/Chronicle.Input">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text"
+                        android:selectAllOnFocus="true"
+                        android:hint="@string/prompt_study_id"
+                        android:id="@+id/studyIdText"
+                        style="@style/Enrollment.InputText"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/participant_id"
+                    android:textAppearance="@style/Chronicle.SectionTitle"
+                    android:accessibilityHeading="true"
+                    android:id="@+id/participantIdTextView"
+                    style="@style/Chronicle.Group"/>
+                <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:hintEnabled="false"
+                    android:id="@+id/participantIdTextLayout"
+                    style="@style/Chronicle.Input">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="text"
+                        android:selectAllOnFocus="true"
+                        android:hint="@string/prompt_participant_id"
+                        android:id="@+id/participantIdText"
+                        style="@style/Enrollment.InputText"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/server_url_hint"
+                    android:textAppearance="@style/Chronicle.SectionTitle"
+                    android:accessibilityHeading="true"
+                    android:id="@+id/serverUrlTextView"
+                    style="@style/Chronicle.Group"/>
+                <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:hintEnabled="false"
+                    android:id="@+id/serverUrlTextLayout"
+                    style="@style/Chronicle.Input">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="textUri"
+                        android:selectAllOnFocus="true"
+                        android:hint="@string/enrollment_server_hint"
+                        android:id="@+id/serverUrlText"
+                        style="@style/Enrollment.InputText"/>
+                </com.google.android.material.textfield.TextInputLayout>
+            </LinearLayout>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone"
+                android:accessibilityHeading="true"
+                android:text="@string/enrolling_title"
+                android:textAppearance="@style/Chronicle.SectionTitle"
+                android:id="@+id/enrollingTitle"
+                style="@style/Chronicle.Group"/>
+            <!-- No spinner: Remove animations and a zero animator scale freeze one into what looks like a button. -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:id="@+id/enrollmentWait"
+                style="@style/Chronicle.Group">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/eq_space_1"
+                    android:orientation="horizontal"
+                    android:importantForAccessibility="no"
+                    android:id="@+id/enrollmentWaitSegments"/>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:textAppearance="@style/Chronicle.Label"
+                    android:id="@+id/enrollmentWaitStep"
+                    style="@style/Chronicle.Paragraph"/>
+            </LinearLayout>
+            <com.openlattice.chronicle.ui.FlowIcon
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:id="@+id/enrolledMark"
+                style="@style/Chronicle.Intro"/>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:textAppearance="@style/Chronicle.ReadingBody"
+                android:id="@+id/statusMessage"
+                style="@style/Chronicle.Group"/>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone"
+                android:textAppearance="@style/Chronicle.Label"
+                android:id="@+id/enrollmentElapsed"
+                style="@style/Chronicle.Paragraph"/>
+            <com.openlattice.chronicle.ui.Panel
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:id="@+id/enrolledInstructions"
+                style="@style/Chronicle.StartSection"/>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone"
+                android:textAppearance="@style/Chronicle.ReadingBody"
+                android:id="@+id/terminalDeletedCount"
+                android:accessibilityLiveRegion="polite"
+                android:saveEnabled="false"
+                style="@style/Chronicle.Box"/>
+        </com.openlattice.chronicle.ui.FlowColumn>
+    </ScrollView>
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/server_url_hint"
-        style="@style/Chronicle.SectionTitle"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/participantIdTextLayout"
-        android:layout_marginBottom="@dimen/eq_space_1"/>
-
-    <com.google.android.material.textfield.TextInputLayout
-        android:id="@+id/serverUrlTextLayout"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:hint="@string/enrollment_server_hint"
-        style="@style/Chronicle.Input"
-        app:errorEnabled="true"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/serverUrlTextView">
-
-        <com.google.android.material.textfield.TextInputEditText
-            android:id="@+id/serverUrlText"
+        android:orientation="vertical"
+        style="@style/Chronicle.FlowActions">
+        <com.google.android.material.button.MaterialButton
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:inputType="textUri"
-            style="@style/Enrollment.InputText" />
-    </com.google.android.material.textfield.TextInputLayout>
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/button"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:minWidth="@dimen/chronicle_enrollment_button_min_width"
-        app:layout_constrainedWidth="true"
-        app:layout_constraintHorizontal_bias="1.0"
-        app:layout_constraintStart_toStartOf="parent"
-        android:layout_marginTop="@dimen/eq_space_4"
-        android:text="@string/action_start_collection"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/serverUrlTextLayout" />
-
-    <ProgressBar
-        android:id="@+id/enrollmentProgress"
-        style="@style/ProgressBar"
-        android:layout_width="match_parent"
-        android:layout_height="@dimen/chronicle_progress_height"
-        android:layout_marginEnd="@dimen/eq_space_4"
-        android:layout_marginStart="@dimen/eq_space_4"
-        android:layout_marginTop="@dimen/eq_space_6"
-        android:visibility="invisible"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.0"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/button" />
-
-    <TextView android:accessibilityHeading="true"
-        android:id="@+id/statusMessage"
-        android:accessibilityLiveRegion="polite"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="@dimen/eq_space_4"
-        android:layout_marginTop="@dimen/eq_space_6"
-        android:layout_marginEnd="@dimen/eq_space_4"
-        android:text="@string/device_enroll_success"
-        android:textAlignment="center"
-        android:textAppearance="@style/Chronicle.SectionTitle"
-        android:visibility="invisible"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="1.0"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/button" />
-
-    <TextView
-        android:id="@+id/terminalDeletedCount"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="@dimen/eq_space_4"
-        android:layout_marginTop="@dimen/eq_space_4"
-        android:accessibilityLiveRegion="polite"
-        android:saveEnabled="false"
-        android:textAlignment="center"
-        android:visibility="gone"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/statusMessage" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/doneButton"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="@dimen/eq_space_6"
-        android:text="@string/enrollment_done"
-        android:visibility="invisible"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/terminalDeletedCount" />
-
-</androidx.constraintlayout.widget.ConstraintLayout>
-</ScrollView>
+            android:text="@string/action_start_collection"
+            android:id="@+id/button"
+            style="@style/Chronicle.Button"/>
+        <com.google.android.material.button.MaterialButton
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:text="@string/enrollment_done"
+            android:id="@+id/doneButton"
+            style="@style/Chronicle.Button"/>
+    </LinearLayout>
+</com.openlattice.chronicle.ui.FlowFrame>

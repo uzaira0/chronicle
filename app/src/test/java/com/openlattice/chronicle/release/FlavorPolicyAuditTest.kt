@@ -7,6 +7,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
+import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 import java.util.Locale
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,14 +32,21 @@ class FlavorPolicyAuditTest {
     }
 
     /**
-     * The sensor availability report carries the screen's size in pixels, density and rotation (launch audit 2026-10-20,
-     * legal-compliance P2: the policy named only the sensor list), so every flavor that sends it says so, in each language.
+     * Settings History includes screen dimensions in pixels, density and rotation. Chronicle sends the hardware
+     * sensor list only while the study collects a hardware sensor. Every flavor discloses both in each language.
      */
-    @Test fun aFlavorThatReportsSensorAvailabilityDisclosesTheScreenContext() {
-        assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.SENSOR_AVAILABILITY))
+    @Test fun everyFlavorDisclosesTheScreenFieldsAndWhenTheSensorListIsSent() {
+        assumeTrue(DistributionModulePolicy.supports(AndroidCollectionSource.DEVICE_SETTINGS))
+        val sensorFlavor = SENSOR_SOURCES.any { DistributionModulePolicy.supports(it) }
         val phrases = mapOf(
-            "en" to listOf("hardware sensors the device has", "size in pixels", "pixel density", "rotation"),
-            "es" to listOf("sensores de hardware del dispositivo", "tamaño de la pantalla en píxeles", "densidad de píxeles", "rotación"),
+            "en" to listOf("screen's size in pixels, pixel density and rotation") +
+                if (sensorFlavor) listOf("hardware sensors the device has, while the study collects a hardware sensor") else emptyList(),
+            "es" to listOf("tamaño de la pantalla en píxeles, su densidad de píxeles y su rotación") +
+                if (sensorFlavor) {
+                    listOf("sensores de hardware del dispositivo, mientras el estudio recopila algún sensor de hardware")
+                } else {
+                    emptyList()
+                },
         )
         phrases.forEach { (language, required) ->
             val localized = context.createConfigurationContext(

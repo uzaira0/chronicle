@@ -1,119 +1,81 @@
-<?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/serverEnrollmentScrollView"
+<?xml version="1.0" ?>
+<com.openlattice.chronicle.ui.FlowFrame
+    xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:clipToPadding="false">
-
-    <LinearLayout
-        android:id="@+id/serverEnrollmentContent"
-        style="@style/Chronicle.Content"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="@dimen/page_horizontal_padding"
-        android:paddingTop="@dimen/eq_space_6"
-        android:paddingEnd="@dimen/page_horizontal_padding"
-        android:paddingBottom="@dimen/chronicle_bottom_clearance">
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/server_name_hint"
-            style="@style/Chronicle.Input"
-            app:errorEnabled="true"
-            android:layout_marginBottom="@dimen/eq_space_2">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/serverNameText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textMultiLine" />
-        </com.google.android.material.textfield.TextInputLayout>
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/server_url_hint"
-            style="@style/Chronicle.Input"
-            app:errorEnabled="true"
-            android:layout_marginBottom="@dimen/eq_space_2">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/serverUrlText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textUri|textMultiLine" />
-        </com.google.android.material.textfield.TextInputLayout>
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/server_study_id_hint"
-            style="@style/Chronicle.Input"
-            app:errorEnabled="true"
-            android:layout_marginBottom="@dimen/eq_space_2">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/serverStudyIdText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textMultiLine" />
-        </com.google.android.material.textfield.TextInputLayout>
-
-        <com.google.android.material.textfield.TextInputLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/server_participant_id_hint"
-            style="@style/Chronicle.Input"
-            app:errorEnabled="true"
-            android:layout_marginBottom="@dimen/eq_space_4">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/serverParticipantIdText"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:inputType="textMultiLine" />
-        </com.google.android.material.textfield.TextInputLayout>
-
-
-
-        <LinearLayout
-            android:id="@+id/statsContainer"
+    android:orientation="vertical"
+    style="@style/Chronicle.Flow">
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:fillViewport="true"
+        android:layout_weight="1"
+        android:id="@+id/serverEnrollmentScrollView">
+        <com.openlattice.chronicle.ui.FlowColumn
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginBottom="@dimen/eq_space_4"
-            android:padding="@dimen/eq_space_3"
-            android:background="@drawable/server_stats_background"
-            android:visibility="gone">
-
+            android:id="@+id/serverEnrollmentContent"
+            style="@style/Chronicle.FlowBody">
+            <ImageButton
+                android:layout_width="@dimen/chronicle_touch_target"
+                android:layout_height="@dimen/chronicle_touch_target"
+                android:contentDescription="@string/orientation_go_back"
+                android:id="@+id/flowBack"
+                style="@style/Chronicle.Back"/>
             <TextView
-                android:id="@+id/statsText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Mono" />
-        </LinearLayout>
-
-
-        <TextView android:accessibilityHeading="true" android:accessibilityLiveRegion="polite"
-            android:id="@+id/serverStatusMessage"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textAlignment="center"
-            android:textAppearance="@style/Chronicle.SectionTitle"
-            android:visibility="invisible"
-            android:layout_marginBottom="@dimen/eq_space_4" />
-
-
+                android:text="@string/title_server_settings"
+                android:textAppearance="@style/Chronicle.MetricValue"
+                android:accessibilityHeading="true"
+                style="@style/Chronicle.AfterBack"/>
+            <com.openlattice.chronicle.ui.ReadingGroup
+                android:id="@+id/serverFacts"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                style="@style/Chronicle.Group"/>
+            <LinearLayout
+                android:id="@+id/statsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+                <TextView
+                    android:id="@+id/statsText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    android:textAppearance="@style/Chronicle.ReadingBody"
+                    style="@style/Chronicle.Padded"/>
+            </LinearLayout>
+            <com.openlattice.chronicle.ui.Panel
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                style="@style/Chronicle.Box">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:visibility="gone"
+                    android:textAppearance="@style/Chronicle.ReadingBody"
+                    android:id="@+id/serverStatusMessage"
+                    android:accessibilityHeading="true"
+                    style="@style/Chronicle.Padded"/>
+            </com.openlattice.chronicle.ui.Panel>
+        </com.openlattice.chronicle.ui.FlowColumn>
+    </ScrollView>
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        style="@style/Chronicle.FlowActions">
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/serverDeleteButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:visibility="gone"
             android:text="@string/server_delete"
-            android:backgroundTint="@color/eq_danger_bg"
-            android:textColor="@color/eq_danger"
-            android:visibility="gone" />
-
+            android:id="@+id/serverDeleteButton"
+            style="@style/Chronicle.Button.Withdraw"/>
     </LinearLayout>
-</ScrollView>
+</com.openlattice.chronicle.ui.FlowFrame>

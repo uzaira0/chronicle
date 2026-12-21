@@ -99,7 +99,11 @@ object AuditStores {
                 manifestDigest = preview.manifestDigest,
             ),
         )
-        db.recordDecisionDelivery(checkNotNull(db.uploadServerDao().getConfiguredServer()), manifest.collectionSettings.settingsVersion, db.nextDecisionSeq())
+        db.recordDecisionDelivery(
+            checkNotNull(db.uploadServerDao().getConfiguredServer()),
+            manifest.collectionSettings.settingsVersion,
+            db.nextDecisionSeq(),
+        )
         db.collectionModuleStateDao().upsertAll(
             (EIGHT_MODULES + manifestOverrides.filterValues { it.enabled }.keys).distinct().map {
                 CollectionModuleStateEntity(

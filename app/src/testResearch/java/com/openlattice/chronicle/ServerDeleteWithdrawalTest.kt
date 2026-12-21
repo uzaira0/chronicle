@@ -86,7 +86,7 @@ class ServerDeleteWithdrawalTest {
             assertEquals(View.VISIBLE, status.visibility)
             assertEquals(expected, status.text.toString())
             assertEquals(View.VISIBLE, controller.get().findViewById<View>(R.id.statsContainer).visibility)
-            assertEquals(View.INVISIBLE, controller.get().findViewById<View>(R.id.serverStatusMessage).visibility)
+            assertEquals(View.GONE, controller.get().findViewById<View>(R.id.serverStatusMessage).visibility)
             assertEquals("study", controller.get().findViewById<TextView>(R.id.serverNameText).text.toString())
             val logs = ShadowLog.getLogs().filter { it.throwable is SQLiteException }
             assertEquals("one log owns the storage failure", 1, logs.size)

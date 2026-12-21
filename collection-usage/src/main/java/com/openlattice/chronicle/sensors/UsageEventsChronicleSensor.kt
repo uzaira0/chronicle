@@ -2,6 +2,7 @@ package com.openlattice.chronicle.sensors
 
 import android.app.usage.UsageEvents
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.collection.identification.DeviceUser
@@ -33,8 +34,9 @@ internal fun usageInteractionType(eventType: Int): String = when (eventType) {
     UsageEvents.Event.DEVICE_SHUTDOWN -> "Device Shutdown"
     UsageEvents.Event.DEVICE_STARTUP -> "Device Startup"
     UsageEvents.Event.NONE -> "None"
-    // Hidden platform event types (no public SDK constant) that OEM builds such as MIUI still
-    // surface through queryEvents; keep them named rather than leaking the raw code.
+    // Hidden in the SDK (no public constant), yet stock Android delivers both to every Usage Access app:
+    // NotificationManagerService reports 10 when a notification comes into view and 12 when an
+    // interruptive one is posted (fact check 19 Dec, android-15.0.0_r1 NotificationManagerService.java:3282,3358).
     USAGE_EVENT_NOTIFICATION_SEEN -> "Notification Seen"
     USAGE_EVENT_NOTIFICATION_INTERRUPTION -> "Notification Interruption"
     // The remaining hidden types, spelled as the preprocessing app's interaction normalizer names them
@@ -112,6 +114,10 @@ class UsageEventsChronicleSensor(context: Context) : ChronicleSensor {
                 timezoneProvenance = zone.provenance,
                 applicationLabel = getAppFullName(appContext, event.packageName),
                 user = getTargetUser(event.timeStamp, sessionStart, users),
+                standbyBucket = if (event.eventType == UsageEvents.Event.STANDBY_BUCKET_CHANGED &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) event.appStandbyBucket else null,
+                configurationChanges = if (event.eventType == UsageEvents.Event.CONFIGURATION_CHANGE)
+                    configurationChanges(event.configuration) else null,
             )
         }
         Log.i(javaClass.name, "Collected ${result.size} usage events.")
@@ -127,7 +133,7 @@ class UsageEventsChronicleSensor(context: Context) : ChronicleSensor {
 
     /**
      * The latest selection before [eventTimestamp] inside its session, in its current spelling (a legacy
-     * "Target child" selection labels new rows "Study participant"); none, or [DeviceUser.NOT_SET], is unlabelled.
+     * "Target child" or "Study participant" selection labels new rows "Study Participant"); none, or [DeviceUser.NOT_SET], is unlabelled.
      */
     private fun getTargetUser(eventTimestamp: Long, sessionStart: Long, users: NavigableMap<Long, String>): String {
         val user = users.lowerEntry(eventTimestamp)?.takeIf { it.key >= sessionStart }?.value ?: return ""

@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.upload
 
 import android.app.Application
 import com.openlattice.chronicle.api.ChronicleStudyApi
+import com.openlattice.chronicle.preferences.getDevice
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.utils.Utils
 import java.io.IOException
@@ -27,6 +28,22 @@ class RetryAfterTest : UsageUploadFixture() {
     private fun MockWebServer.status(path: String): Int {
         val factory = Utils.createRetrofitAdapter(url("/").toString()).callFactory()
         return factory.newCall(Request.Builder().url(url(path)).build()).execute().use { it.code }
+    }
+
+    @Test fun enrollmentSignalsTheTypedFiveSecondWaitOnlyWithRetryAfter() {
+        MockWebServer().use { mock ->
+            val api = Utils.createRetrofitAdapter(mock.url("/").toString()).create(ChronicleStudyApi::class.java)
+            fun enroll() = api.enroll(
+                UUID.randomUUID(), "participant", "device", getDevice(), "a".repeat(64), "b".repeat(64),
+                UUID.randomUUID().toString(), "ck_AAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )
+            mock.enqueue(MockResponse().setResponseCode(503).setBody(outage))
+            assertThrows(ChronicleCallException::class.java) { enroll() }
+            mock.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "5").setBody(outage))
+            val wait = assertThrows(UncheckedIOException::class.java) { enroll() }
+            assertEquals(EnrollmentConsentWait::class.java, wait.cause?.javaClass)
+            assertThrows(IOException::class.java) { mock.status("/other") }
+        }
     }
 
     @Test fun typedOutageKeepsUsageAndPausesAllCallsOnlyOnItsOrigin() {

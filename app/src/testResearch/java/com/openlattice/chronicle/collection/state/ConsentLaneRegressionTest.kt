@@ -16,24 +16,19 @@ import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.AndroidSourceSetting
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.ConsentTrigger
-import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.data.ParticipationStatus
-import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.PARTICIPATION_STATUS
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.serialization.ChronicleJson
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.UploadWorkerDelegate
 import com.openlattice.chronicle.services.upload.decodedUploadBody
-import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.generated.CollectionConsentContracts
 import java.io.IOException
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import com.openlattice.chronicle.services.upload.decisionDelivered
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -230,7 +225,10 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         assertEquals(emptyList<PendingCollectionAckRecord>(), pendingAcks())
     }
 
-    /** A field the study adds and the participant accepts later is not attached to events captured before. */
+    /**
+     * A type the study adds and the participant accepts later (In-App Sections) gets no row for usage captured before
+     * the acceptance; App Usage keeps both rows.
+     */
     @Test fun aFieldAcceptedMidStudyIsStrippedFromEventsCapturedBeforeTheAcceptance() {
         enroll(settings(1).let { it.copy(sources = it.sources + (activity to AndroidSourceSetting(enabled = false))) })
         decideOffline(setOf(AndroidCollectionSource.USAGE_EVENTS), emptySet())
@@ -238,15 +236,11 @@ class ConsentLaneRegressionTest : ResearchErasureTestFixture() {
         val before = event(System.currentTimeMillis() - 60_000)
         decideOffline(setOf(activity), emptySet())
         val after = event(System.currentTimeMillis() + 1_000)
-        assertEquals(ModuleResult.Ok(1), ResearchPersistenceGate.usageSink(context)
-            .write(listOf(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(before, after))))))
+        val scopes = ResearchPersistenceGate.usageOwnerScopes(context)
+        val routed = routeUsageRows(listOf(before, after)) { owner, at -> scopes[owner]?.admits(at) == true }
 
-        val stored = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10)
-            .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
-            .sortedBy { it.timestamp }
-        assertEquals(2, stored.size)
-        assertNull(stored.first().activityClass)
-        assertEquals("MainActivity", stored.last().activityClass)
+        assertEquals(listOf(before.clientEventId, after.clientEventId), routed.appUsage.map { it.clientEventId })
+        assertEquals(listOf(after.clientEventId.toString() to "MainActivity"), routed.inAppSections.map { it.id to it.activityClass })
     }
 
     /** A row captured under a decision the server has not received waits for it, then carries its sequence number. */

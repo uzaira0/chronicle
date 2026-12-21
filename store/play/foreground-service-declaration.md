@@ -1,22 +1,32 @@
 # Foreground service declarations
 
 The open artifact Play ships has two `specialUse` services. Each needs a Play Console declaration
-and a durable unlisted demo-video URL. Each runs only while enrolled and its module is active, shows
-an ongoing notification, and stops when the module is turned off, access is revoked, enrollment
-becomes inactive, or the app is uninstalled.
+and a durable unlisted demo-video URL. Each posts an ongoing notification. Use synthetic enrollments
+and show the study settings, consent and relevant Android permissions in each demonstration.
 
 ## DeviceUnlockMonitoringService
 
-- Functionality: on an explicitly configured shared research tablet, display a prompt after unlock so
-  the current device user can choose exactly one of two categories: study participant or someone
-  else. It does not identify a person biometrically and does not capture screen content.
-- Why immediate/continuous: the prompt must correspond to the unlock event; delayed work cannot
-  reliably associate later device data with the intended user category.
-- Why specialUse: shared-device attribution for a longitudinal research protocol does not match a
-  standard FGS type.
-- Video: turn on Identify device user in Settings (allow notifications, and keep Pop on screen on
-  for Device user prompts), lock/unlock, show the prompt and ongoing notification, turn off
-  Identify device user, and show that the service stops.
+The service listens for device changes covered by the participant's consent. Battery, Connection
+Status, Settings History and System Events can each require it independently. It records the timing
+of changes such as charging, network connections, Battery Saver, airplane mode, user switches,
+clock changes and Doze. Periodic checks can miss changes between checks.
+
+With Shared Device Use and unlock prompts enabled, it also asks who is using the device after
+unlock. The two choices are Study Participant and Someone Else. A delayed prompt
+could attribute activity to the wrong user. Chronicle uses
+neither biometrics nor screen content. These research functions do not fit a standard service type.
+
+The service can stay running during a study pause so it can resume in the background. It records
+no new study observations and issues no prompts while paused. It stops when enrollment ends or
+when neither prompts nor any of the four device data types needs it.
+
+### Demonstration
+
+1. Accept Shared Device Use and Battery. Allow notifications and turn on Identify Device User.
+   Lock and unlock, show the prompt and the Study Data Collection notification, then answer.
+2. Turn off Identify Device User. Show that prompts stop but the notification remains for Battery.
+3. Turn off the last optional device data type in a study where none is required, or withdraw.
+   Show that the ongoing notification disappears.
 
 ## HardwareSensorService
 

@@ -7,6 +7,7 @@ import com.openlattice.chronicle.storage.nextDecisionSeq
 import android.app.Application
 import com.openlattice.chronicle.services.upload.CollectedUploadBody
 import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupRow
 import com.openlattice.chronicle.services.upload.BackupResponse
 import com.openlattice.chronicle.services.upload.uploadedBodyBytes
 import com.openlattice.chronicle.sensor.SensorUpload
@@ -64,11 +65,11 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
-class SensorUploadWorkerDelegateTest {
-    private val context: Context = ApplicationProvider.getApplicationContext()
-    private lateinit var db: ChronicleDb
-    private lateinit var server: UploadServerEntity
-    private val posts = mutableListOf<List<AndroidSensorSample>>()
+internal abstract class SensorUploadFixture {
+    protected val context: Context = ApplicationProvider.getApplicationContext()
+    protected lateinit var db: ChronicleDb
+    protected lateinit var server: UploadServerEntity
+    protected val posts = mutableListOf<List<AndroidSensorSample>>()
 
     @Before fun setUp() {
         val prefs = context.getSharedPreferences("sensor-uploader-test", Context.MODE_PRIVATE)
@@ -90,12 +91,12 @@ class SensorUploadWorkerDelegateTest {
         db.close()
     }
 
-    private fun sample(id: String, type: String = "accelerometer") = SensorSampleEntry(UUID.nameUUIDFromBytes(id.toByteArray()).toString(),
+    protected fun sample(id: String, type: String = "accelerometer") = SensorSampleEntry(UUID.nameUUIDFromBytes(id.toByteArray()).toString(),
         type, "2026-10-01T00:00:00Z", "UTC", 1f, 2f, 3f, null, 3)
 
-    private fun ids(samples: List<AndroidSensorSample>) = samples.mapTo(linkedSetOf()) { it.id }
+    protected fun ids(samples: List<AndroidSensorSample>) = samples.mapTo(linkedSetOf()) { it.id }
 
-    private fun uploader(respond: (List<AndroidSensorSample>) -> UploadReceipt = {
+    protected fun uploader(respond: (List<AndroidSensorSample>) -> UploadReceipt = {
         UploadReceipt(ids(it), emptySet(), 1)
     }): SensorUploadWorkerDelegate {
         val api = Proxy.newProxyInstance(RestrictedChronicleStudyApi::class.java.classLoader,
@@ -108,10 +109,23 @@ class SensorUploadWorkerDelegateTest {
         return SensorUploadWorkerDelegate(context, db, restrictedApiFor = { api })
     }
 
-    private fun httpError(status: Int, body: String = "refused"): Nothing =
+    protected fun httpError(status: Int, body: String = "refused"): Nothing =
         throw retrofit2.HttpException(retrofit2.Response.error<Any>(status, body.toResponseBody()))
 
-    private fun burstApi(reply: (SensorUpload, Response.Builder) -> Unit): RestrictedChronicleStudyApi {
+    protected fun reopen() {
+        db.close()
+        db = Room.databaseBuilder(context, ChronicleDb::class.java, "burst-retry-test")
+            .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
+        EnrollmentTestStores.db = db
+    }
+
+    protected fun quarantined() = db.localDataQuarantineDao().forSource(UploadQueueTable.SENSOR.tableName)
+        .associate { it.sourceId.substringAfterLast(':') to it.reason }
+
+    protected fun newRelease(release: String) = ServerRelease.resendRefusedRows(context, db,
+        ResearchErasureFence(context).queuedCaptureWindows(), db.uploadServerDao().getById(server.id)!!, release)
+
+    protected fun burstApi(reply: (SensorUpload, Response.Builder) -> Unit): RestrictedChronicleStudyApi {
         db.runInTransaction { BackupHolds(db, server).observe(BackupResponse("12:3", null, null, false, protobuf = true), false) }
         val client = OkHttpClient.Builder().addInterceptor(BackupResponse.interceptor).addInterceptor { chain ->
             val request = chain.request()
@@ -130,8 +144,10 @@ class SensorUploadWorkerDelegateTest {
             .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
     }
 
-    private fun elapse(seconds: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(seconds))
+    protected fun elapse(seconds: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(seconds))
+}
 
+internal class SensorUploadRetryTest : SensorUploadFixture() {
     private fun enrollOnDisk() {
         reopen()
         db.uploadServerDao().insert(server)
@@ -385,12 +401,30 @@ class SensorUploadWorkerDelegateTest {
         assertTrue(quarantined().isEmpty())
         assertEquals(0, db.sensorSampleDao().count())
     }
+}
 
-    private fun reopen() {
-        db.close()
-        db = Room.databaseBuilder(context, ChronicleDb::class.java, "burst-retry-test")
-            .allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
-        EnrollmentTestStores.db = db
+internal class SensorBurstReplayTest : SensorUploadFixture() {
+    private fun retryApi(bodies: MutableList<SensorUpload>, timeline: () -> String): RestrictedChronicleStudyApi {
+        val client = OkHttpClient.Builder().addInterceptor(BackupResponse.interceptor).addInterceptor { chain ->
+            val request = chain.request()
+            val reply = run {
+                assertEquals("3", request.header(CollectionUploadEvidence.SETTINGS_VERSION_HEADER))
+                assertEquals("4", request.header(CollectionUploadEvidence.DECISION_SEQ_HEADER))
+                check(request.body?.contentType().toString() == "application/x-protobuf")
+                val upload = SensorUpload.parseFrom(uploadedBodyBytes(request.body))
+                bodies += upload
+                val seq = upload.burstsList.single().captureSeq
+                val item = """{"source":"android_sensor_accelerometer","captureSeq":$seq,"trimmed":0}"""
+                val accepted = if (bodies.size == 1) "" else item
+                """{"accepted":[$accepted],"discarded":[],"settingsVersion":3}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("X-Chronicle-System-ID", "12").header("X-Chronicle-Timeline", timeline())
+                .header("X-Chronicle-Accepted-LSN", "0/FF").body(reply.toResponseBody()).build()
+        }.build()
+        return Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
+            .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi))
+            .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
     }
 
     @Test fun protobufRetryPreservesBurstIdentityBitsAndBackupUntilStrictCoverage() {
@@ -408,26 +442,7 @@ class SensorUploadWorkerDelegateTest {
         val advertised = BackupResponse("12:3", null, null, false, protobuf = true)
         db.runInTransaction { BackupHolds(db, server).observe(advertised, false) }
         val bodies = mutableListOf<SensorUpload>()
-        val client = OkHttpClient.Builder().addInterceptor(BackupResponse.interceptor).addInterceptor { chain ->
-            val request = chain.request()
-            val reply = run {
-                assertEquals("3", request.header(CollectionUploadEvidence.SETTINGS_VERSION_HEADER))
-                assertEquals("4", request.header(CollectionUploadEvidence.DECISION_SEQ_HEADER))
-                check(request.body?.contentType().toString() == "application/x-protobuf")
-                val upload = SensorUpload.parseFrom(uploadedBodyBytes(request.body))
-                bodies += upload
-                val seq = upload.burstsList.single().captureSeq
-                val item = """{"source":"android_sensor_accelerometer","captureSeq":$seq,"trimmed":0}"""
-                val accepted = if (bodies.size == 1) "" else item
-                """{"accepted":[$accepted],"discarded":[],"settingsVersion":3}"""
-            }
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .header("X-Chronicle-System-ID", "12").header("X-Chronicle-Timeline", timeline)
-                .header("X-Chronicle-Accepted-LSN", "0/FF").body(reply.toResponseBody()).build()
-        }.build()
-        val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
-            .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi))
-            .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
+        val api = retryApi(bodies) { timeline }
         fun run() = SensorUploadWorkerDelegate(context, db, restrictedApiFor = { api }).execute()
         assertEquals(1, run())
         assertTrue(posts.isEmpty())
@@ -496,7 +511,7 @@ class SensorUploadWorkerDelegateTest {
             holds.observe(accepted, true)
             rows.forEach {
                 val key = "SENSOR:${it.id}"
-                holds.save(key, key, 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER), it.timestamp,
+                holds.save(BackupRow(key, key, 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER)), it.timestamp,
                     serializeMalformedRow(it), 3, 4, accepted)
             }
             holds.observe(accepted.copy(lineage = "12:4", accepted = null), false)
@@ -520,7 +535,9 @@ class SensorUploadWorkerDelegateTest {
             assertEquals(rows.size, it.getInt(0))
         }
     }
+}
 
+internal class SensorUploadWorkerDelegateTest : SensorUploadFixture() {
     @Test fun backlogDrainsPastTheFirstBatchInOneRun() {
         db.sensorSampleDao().insertAll((0..SENSOR_UPLOAD_BATCH_SIZE).map { sample("row-$it") })
         assertEquals(0, uploader().execute())
@@ -617,12 +634,6 @@ class SensorUploadWorkerDelegateTest {
                 val (code, field) = reason.split(':').let { it[0] to it.getOrNull(1) }
                 """{"id":"$id","reason":"$code"""" + (field?.let { ""","field":"$it"""" } ?: "") + "}"
             } + "]}")
-
-    private fun quarantined() = db.localDataQuarantineDao().forSource(UploadQueueTable.SENSOR.tableName)
-        .associate { it.sourceId.substringAfterLast(':') to it.reason }
-
-    private fun newRelease(release: String) = ServerRelease.resendRefusedRows(context, db,
-        ResearchErasureFence(context).queuedCaptureWindows(), db.uploadServerDao().getById(server.id)!!, release)
 
     @Test fun theReleaseCheckpointDoesNotStoreAnEnrollmentIdentifierInPlaintext() {
         newRelease("2026.12.3")
@@ -747,6 +758,8 @@ class SensorUploadWorkerDelegateTest {
     }
 
     @Test fun malformedSampleMovesToQuarantineWithoutBlockingItsSibling() {
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id,
+            true, ParticipantDecision.ACCEPTED.name, 0, false, 1))
         val malformed = sample("malformed").copy(timestamp = "not-a-timestamp")
         val valid = sample("valid")
         db.sensorSampleDao().insertAll(listOf(malformed, valid))

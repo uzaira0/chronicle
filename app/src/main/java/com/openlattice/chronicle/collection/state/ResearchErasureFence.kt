@@ -119,12 +119,13 @@ class ResearchErasureFence(
         checkLocalStoreWrite(editor.commit())
     }
 
-    val suspendedIntervals: List<LongRange>
-        get() {
-            val frame = clockFrame.observe()
-            return prefs.closedIntervals(SUSPENSIONS, frame) + captureWindows() +
-                if (prefs.contains(SUSPENDED_AT)) listOf(prefs.openedAt(SUSPENDED_AT, frame)..Long.MAX_VALUE) else emptyList()
-        }
+    val suspendedIntervals: List<LongRange> get() = localSuspensions() + captureWindows()
+
+    private fun localSuspensions(): List<LongRange> {
+        val frame = clockFrame.observe()
+        return prefs.closedIntervals(SUSPENSIONS, frame) +
+            if (prefs.contains(SUSPENDED_AT)) listOf(prefs.openedAt(SUSPENDED_AT, frame)..Long.MAX_VALUE) else emptyList()
+    }
 
     /**
      * The server's closed capture windows as its status poll published them, kept on the server's clock and
@@ -210,13 +211,15 @@ class ResearchErasureFence(
     }
 
     /** [suspendedIntervals] plus [module]'s own stopped intervals; a consent-gated module not collecting now is open-ended. */
-    fun suspendedIntervals(module: AndroidCollectionSource): List<LongRange> {
-        if (module !in CollectionStateMachine.ACK_GATED_MODULES) return suspendedIntervals
+    fun suspendedIntervals(module: AndroidCollectionSource, live: Boolean = false): List<LongRange> {
+        // Live writes resolve server windows in the queue transaction, which can quarantine an uncertain clock.
+        val pauses = if (live) localSuspensions() else suspendedIntervals
+        if (module !in CollectionStateMachine.ACK_GATED_MODULES) return pauses
         val frame = clockFrame.observe()
         val stops = prefs.closedIntervals(STOPS + module.id, frame)
         val open = if (module.id in prefs.getStringSet(COLLECTING, emptySet()).orEmpty()) emptyList()
             else listOf(prefs.openedAt(STOPPED_AT + module.id, frame)..Long.MAX_VALUE)
-        return suspendedIntervals + stops + open
+        return pauses + stops + open
     }
 
     /**

@@ -42,10 +42,10 @@ class CrashDataSafetyContractTest {
                 dataSafety.lineSequence().any { "App info and performance > Crash logs" in it && "Collected and shared" in it })
         }
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val disclosures = listOf(context.getString(R.string.disclosure_function_upload_telemetry),
+        val disclosures = listOf(context.resources.getStringArray(R.array.consent_upload_telemetry_collects).joinToString(" "),
             context.getString(R.string.platform_privacy_policy_full), disclosureResource("listing.md"))
         disclosures.forEach { disclosure ->
-            listOf("crash", "not responding", "count", "time").forEach { term ->
+            listOf("crash", "responding", "count", "time").forEach { term ->
                 assertTrue("upload diagnostics disclosure must describe $term", term in disclosure.lowercase())
             }
         }

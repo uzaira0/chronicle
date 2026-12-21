@@ -14,10 +14,14 @@ import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_NOTIFICATION_TAG
 import com.openlattice.chronicle.services.notifications.NOTIFICATION_DELETED_ACTION
+import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcomes
 import com.openlattice.chronicle.services.notifications.postNotificationIfPermitted
 import com.openlattice.chronicle.services.notifications.notificationContext
 import com.openlattice.chronicle.services.notifications.userIdentificationMayRun
 import com.openlattice.chronicle.services.notifications.userIdentificationMonitorRetained
+import com.openlattice.chronicle.services.upload.LocalOperationalIssue
+import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
+import com.openlattice.chronicle.services.upload.recordForExpectedOwner
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -60,8 +64,17 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
             if (!userIdentificationMonitorRetained(context)) DeviceUnlockMonitoringService.reconcile(context)
             return
         }
-        ResearchPersistenceGate.persistIfActive(context) {
-            postIdentifyNotification(context, intent)
+        // Keep the enrollment lease, but do not hold Room's writer across notify() or shown().
+        // A concurrent diagnostics writer can already hold the diagnostics lock while waiting for Room.
+        val owner = ResearchPersistenceGate.captureOwner(context) ?: return
+        runCatching {
+            ResearchPersistenceGate.runIfExpectedOwner(context, owner) {
+                if (userIdentificationMayRun(context)) postIdentifyNotification(context, intent)
+            }
+        }.onFailure { error ->
+            if (error !is Exception) throw error
+            Log.e(javaClass.name, "Identify-user notification failed", error)
+            recordForExpectedOwner(context, owner, LocalUploadModuleFamily.LOCAL_STORE, LocalOperationalIssue.LOCAL_WRITE_FAILED, 1)
         }
     }
 
@@ -104,7 +117,9 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
             .setAutoCancel(true) // remove when user taps on notification
 
         return postNotificationIfPermitted(context, context.resources.getInteger(R.integer.identify_user_notification_id),
-            notificationBuilder.build(), IDENTIFY_USER_NOTIFICATION_TAG)
+            notificationBuilder.build(), IDENTIFY_USER_NOTIFICATION_TAG).also { posted ->
+            if (posted) SharedDevicePromptOutcomes.of(context).shown()
+        }
     }
 
     private fun createOnDismissedIntent(): PendingIntent {

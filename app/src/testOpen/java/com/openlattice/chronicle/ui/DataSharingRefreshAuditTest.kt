@@ -99,8 +99,9 @@ class DataSharingRefreshAuditTest {
             store.save(listOf(store.loadAll().getValue(AndroidCollectionSource.USAGE_EVENTS).copy(decision = ParticipantDecision.DECLINED)))
         }
         val summary = DashboardDataRepository.load(context).collection
-        assertEquals(context.getString(R.string.ds_status_paused_required) + "\n" +
-            context.getString(R.string.collection_status_counts, 0, 0, 1), summary.message)
+        assertEquals(context.getString(R.string.ds_status_paused_required), summary.message)
+        assertEquals(true, summary.showCounts)
+        assertEquals(0, summary.waitingReview)
         assertEquals(0, summary.active)
         assertEquals(1, summary.disabled)
     }

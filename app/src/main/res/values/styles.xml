@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Shared semantic colors follow the system light/dark preference. -->
     <style name="Base.AppTheme" parent="Theme.Material3.DayNight">
@@ -22,6 +22,7 @@
         <item name="android:navigationBarColor">@android:color/black</item>
         <item name="android:fontFamily">@font/atkinson_hyperlegible</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
+        <item name="materialAlertDialogTheme">@style/Chronicle.Dialog</item>
         <item name="materialButtonStyle">@style/Chronicle.Button</item>
         <item name="bottomNavigationStyle">@style/Chronicle.BottomNavigation</item>
     </style>
@@ -39,12 +40,14 @@
     </style>
 
     <style name="Chronicle.Button" parent="Widget.Material3.Button">
+        <item name="android:textSize">@dimen/study_body</item>
+        <item name="android:textStyle">bold</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="cornerRadius">@dimen/eq_radius_md</item>
         <item name="android:minHeight">@dimen/chronicle_touch_target</item>
-        <item name="backgroundTint">@color/eq_primary</item>
-        <item name="android:textColor">@color/eq_primary_ink</item>
-        <item name="iconTint">@color/eq_primary_ink</item>
+        <item name="backgroundTint">@color/button_primary_fill</item>
+        <item name="android:textColor">@color/button_primary_content</item>
+        <item name="iconTint">@color/button_primary_content</item>
         <item name="rippleColor">@color/eq_ripple_on_primary</item>
     </style>
 
@@ -53,6 +56,8 @@
          "?android:attr/borderlessButtonStyle" had no fill/outline and inherited a text colour with
          no contrast, making it invisible on the dark background (and bare text on light). -->
     <style name="Chronicle.Button.Secondary" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:textSize">@dimen/study_body</item>
+        <item name="android:textStyle">bold</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="cornerRadius">@dimen/eq_radius_md</item>
         <item name="android:minHeight">@dimen/chronicle_touch_target</item>
@@ -62,27 +67,11 @@
         <item name="rippleColor">@color/eq_ripple</item>
     </style>
 
-    <!-- A button that opens a system access screen and shows on itself whether that access is allowed:
-         activated = allowed (success fill and check icon), otherwise the Secondary look. -->
-    <style name="Chronicle.Button.Access" parent="Chronicle.Button.Secondary">
-        <item name="backgroundTint">@color/button_access_fill</item>
-        <item name="android:textColor">@color/button_access_content</item>
-        <item name="iconTint">@color/button_access_content</item>
-        <item name="strokeColor">@color/button_access_stroke</item>
-    </style>
-
-    <!-- One choice in a MaterialButtonToggleGroup: the checked one is filled with a check icon, the others
-         outlined; disabled choices keep readable text. -->
-    <style name="Chronicle.Button.Choice" parent="Chronicle.Button.Secondary">
-        <item name="backgroundTint">@color/button_choice_fill</item>
-        <item name="android:textColor">@color/button_choice_content</item>
-        <item name="icon">@drawable/device_user_check</item>
-        <item name="iconTint">@color/button_choice_content</item>
-        <item name="strokeColor">@color/button_choice_stroke</item>
-    </style>
-
     <style name="Chronicle.BottomNavigation" parent="Widget.Material3.BottomNavigationView">
         <item name="android:background">@color/eq_surface</item>
+        <item name="itemTextAppearanceActive">@style/Chronicle.Caption</item>
+        <item name="itemTextAppearanceInactive">@style/Chronicle.Caption</item>
+        <item name="itemIconSize">@dimen/study_icon</item>
         <item name="itemIconTint">@color/bottom_nav_item_tint</item>
         <item name="itemTextColor">@color/bottom_nav_item_tint</item>
         <item name="itemRippleColor">@color/eq_ripple</item>
@@ -90,28 +79,37 @@
     </style>
 
     <style name="Chronicle.SectionTitle" parent="TextAppearance.Material3.TitleMedium">
+        <item name="android:textSize">@dimen/study_body</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/chronicle_text_primary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="Chronicle.MetricValue" parent="TextAppearance.Material3.HeadlineLarge">
+        <item name="android:textSize">@dimen/study_metric</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/chronicle_text_primary</item>
         <item name="android:textStyle">bold</item>
     </style>
 
+    <!-- Preserve visual emphasis without treating explanatory text or counts as headings. -->
+    <style name="Chronicle.EmphasizedBody" parent="Chronicle.SectionTitle" />
+    <style name="Chronicle.StatusCount" parent="Chronicle.MetricValue" />
+
     <style name="Chronicle.Body" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:textSize">@dimen/study_body</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/chronicle_text_secondary</item>
     </style>
 
     <style name="Chronicle.Mono" parent="TextAppearance.Material3.BodyLarge">
+        <item name="android:textSize">@dimen/study_label</item>
         <item name="fontFamily">@font/ibm_plex_mono</item>
         <item name="android:textColor">@color/chronicle_text_secondary</item>
     </style>
 
     <style name="Enrollment.InputText" parent="TextAppearance.Material3.TitleMedium">
+        <item name="android:textSize">@dimen/study_body</item>
         <item name="android:textColor">@color/eq_ink</item>
         <item name="android:textColorHint">@color/eq_muted</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
@@ -127,26 +125,200 @@
         <item name="android:textColorHint">@color/eq_muted</item>
     </style>
 
-    <style name="ProgressBar" parent="Widget.AppCompat.ProgressBar">
-        <item name="android:indeterminateTint">@color/colorPrimary</item>
-    </style>
-
     <style name="Chronicle.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textSize">@dimen/study_body</item>
+        <item name="android:textStyle">bold</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/colorPrimary</item>
         <item name="iconTint">@color/colorPrimary</item>
         <item name="android:minHeight">@dimen/chronicle_touch_target</item>
     </style>
     <style name="Chronicle.Caption" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:textSize">@dimen/study_caption</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/chronicle_text_secondary</item>
     </style>
     <style name="Chronicle.Title" parent="TextAppearance.Material3.HeadlineSmall">
+        <item name="android:textSize">@dimen/study_title</item>
         <item name="fontFamily">@font/atkinson_hyperlegible</item>
         <item name="android:textColor">@color/chronicle_text_primary</item>
     </style>
     <style name="Chronicle.Content" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_gravity">center_horizontal</item>
+    </style>
+    <style name="Chronicle.ReadingBody" parent="Chronicle.Body">
+        <item name="android:textColor">@color/eq_ink</item>
+    </style>
+    <style name="Chronicle.ReadingMono" parent="Chronicle.ReadingMonoBase" />
+    <style name="Chronicle.ReadingMonoBase" parent="Chronicle.Mono">
+        <item name="android:fontFamily">@font/ibm_plex_mono</item>
+        <item name="android:textSize">@dimen/study_label</item>
+        <item name="android:textColor">@color/eq_ink</item>
+    </style>
+    <style name="Chronicle.ReadingHeading" parent="Chronicle.SectionTitle">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:accessibilityHeading" tools:targetApi="28">true</item>
+        <item name="android:textSize">@dimen/study_item</item>
+    </style>
+    <style name="Chronicle.ReadingList" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">@dimen/eq_space_2</item>
+    </style>
+    <style name="Chronicle.ReadingColumn" parent="Chronicle.Content">
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:padding">@dimen/eq_space_4</item>
+    </style>
+    <style name="Chronicle.FactColumn" parent="Chronicle.Content">
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:paddingStart">@dimen/page_horizontal_padding</item>
+        <item name="android:paddingEnd">@dimen/page_horizontal_padding</item>
+        <item name="android:paddingTop">@dimen/eq_space_4</item>
+        <item name="android:paddingBottom">@dimen/eq_space_4</item>
+    </style>
+    <style name="Chronicle.ActionNote" parent="">
+        <item name="android:layout_marginBottom">@dimen/eq_space_3</item>
+    </style>
+    <style name="Chronicle.ReadingLink" parent="Chronicle.Button.Text">
+        <item name="android:paddingStart">@dimen/eq_space_3</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:textAlignment">viewStart</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+    </style>
+    <style name="Chronicle.ReadingPlaceholder" parent="Chronicle.ReadingBody">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:text">@string/dashboard_reading_local_data</item>
+    </style>
+    <style name="Chronicle.Label" parent="TextAppearance.Material3.BodyMedium">
+        <item name="fontFamily">@font/atkinson_hyperlegible</item>
+        <item name="android:fontFamily">@font/atkinson_hyperlegible</item>
+        <item name="android:textSize">@dimen/study_label</item>
+        <item name="android:textColor">@color/chronicle_text_secondary</item>
+    </style>
+    <style name="Chronicle.FlowTitle" parent="Chronicle.Title">
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Chronicle.Flow" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:background">@color/eq_bg</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="Chronicle.FlowBody" parent="Chronicle.ReadingColumn">
+        <item name="android:paddingTop">0dp</item>
+    </style>
+    <style name="Chronicle.FlowActions" parent="Chronicle.ReadingColumn">
+        <item name="android:paddingTop">@dimen/eq_space_3</item>
+        <item name="android:background">@color/eq_surface</item>
+    </style>
+    <style name="Chronicle.AlignEndRadio" parent="Widget.Material3.CompoundButton.RadioButton">
+        <item name="android:minHeight">@dimen/chronicle_touch_target</item>
+        <item name="android:textAppearance">@style/Chronicle.ReadingBody</item>
+        <item name="android:layoutDirection">rtl</item>
+        <item name="android:textDirection">locale</item>
+        <item name="android:gravity">end|center_vertical</item>
+        <item name="android:textAlignment">viewEnd</item>
+    </style>
+    <style name="Chronicle.Group" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_4</item>
+    </style>
+    <style name="Chronicle.Box" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_2</item>
+    </style>
+    <style name="Chronicle.StartSection" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_5</item>
+    </style>
+    <style name="Chronicle.Intro" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_6</item>
+    </style>
+    <style name="Chronicle.AfterBack" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_2</item>
+    </style>
+    <style name="Chronicle.Paragraph" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_3</item>
+    </style>
+    <style name="Chronicle.Within" parent="">
+        <item name="android:layout_marginTop">@dimen/eq_space_1</item>
+    </style>
+    <style name="Chronicle.Back" parent="">
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:src">@drawable/symbol_arrow_back</item>
+        <item name="android:tint">@color/eq_ink</item>
+    </style>
+    <style name="Chronicle.Padded" parent="">
+        <item name="android:padding">@dimen/eq_space_4</item>
+    </style>
+    <style name="Chronicle.Heading" parent="Chronicle.SectionTitle">
+        <item name="android:textColor">@color/eq_muted</item>
+    </style>
+    <style name="Chronicle.Eyebrow" parent="Chronicle.SectionTitle">
+        <item name="android:textColor">@color/eq_focus</item>
+    </style>
+    <style name="Chronicle.Pill" parent="Chronicle.Label">
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Chronicle.Accept" parent="Chronicle.Button">
+        <item name="android:minHeight">@dimen/chronicle_touch_target_large</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+    <style name="Chronicle.Button.Withdraw" parent="Chronicle.Button.Secondary">
+        <item name="android:textColor">@color/eq_danger</item>
+        <item name="strokeColor">@color/eq_danger</item>
+    </style>
+
+    <style name="Chronicle.Decline" parent="Chronicle.Button.Secondary">
+        <item name="android:minHeight">@dimen/chronicle_touch_target_large</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+    <style name="Chronicle.Attest" parent="Widget.Material3.CompoundButton.CheckBox">
+        <item name="android:textAppearance">@style/Chronicle.ReadingBody</item>
+        <item name="android:textColor">@color/eq_ink</item>
+        <item name="android:layout_margin">@dimen/eq_space_4</item>
+    </style>
+    <style name="Chronicle.Identity" parent="Chronicle.Button.Secondary">
+        <item name="android:layout_gravity">center_horizontal</item>
+        <item name="android:layout_marginTop">@dimen/eq_space_6</item>
+        <item name="android:minHeight">@dimen/study_choice</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">@color/eq_ink</item>
+        <item name="backgroundTint">@color/eq_surface</item>
+        <item name="strokeColor">@color/eq_primary</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+    <style name="Chronicle.Identity.Other">
+        <item name="android:layout_marginTop">@dimen/eq_space_7</item>
+    </style>
+
+    <style name="Chronicle.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:windowMinWidthMinor">@dimen/dialog_width_portrait</item>
+        <item name="android:windowMinWidthMajor">@dimen/dialog_width_landscape</item>
+        <item name="dialogPreferredPadding">@dimen/eq_space_4</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/Chronicle.Dialog.Title</item>
+        <item name="materialAlertDialogBodyTextStyle">@style/Chronicle.ReadingBody</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Chronicle.Dialog.Button</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Chronicle.Dialog.Button</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Chronicle.Dialog.Button</item>
+    </style>
+    <style name="Chronicle.Dialog.Title" parent="Chronicle.SectionTitle">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">@dimen/study_item</item>
+        <item name="android:singleLine">false</item>
+        <item name="android:ellipsize">none</item>
+        <item name="android:accessibilityHeading" tools:targetApi="28">true</item>
+    </style>
+    <style name="Chronicle.Dialog.Button" parent="Chronicle.Button.Text">
+        <item name="android:singleLine">false</item>
+        <item name="android:ellipsize">none</item>
+        <item name="android:paddingHorizontal">@dimen/eq_space_3</item>
     </style>
 </resources>

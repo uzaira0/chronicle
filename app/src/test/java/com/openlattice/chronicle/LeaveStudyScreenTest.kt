@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.view.View
 import android.widget.TextView
+import android.view.ViewGroup
+import androidx.core.view.descendants
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
@@ -72,10 +74,13 @@ class LeaveStudyScreenTest {
             db.uploadStatsDao().incrementUsageCount(serverId, today.toString(), 12)
         }
         screen { controller ->
-            val line = context.getString(R.string.server_upload_stat_line, uploadStatDay(today), 12, 0, 0, 0, 0, 0)
-            val expected = context.getString(R.string.server_upload_history, line)
-            val stats = controller.get().findViewById<TextView>(R.id.statsText)
-            awaitDashboardUi { stats.text.toString() == expected }
+            val stats = controller.get().findViewById<ViewGroup>(R.id.statsContainer)
+            fun fields() = stats.descendants.filterIsInstance<TextView>().map { it.text.toString() }.toList()
+            awaitDashboardUi { uploadStatDay(today) in fields() }
+            val words = fields().joinToString(" ")
+            assertTrue(words, "App Usage 12 Succeeded 0 Failed Attempts" in words)
+            assertTrue(words, "Battery 0 Succeeded 0 Failed Attempts" in words)
+            assertTrue("Sensors" !in words)
         }
     }
 

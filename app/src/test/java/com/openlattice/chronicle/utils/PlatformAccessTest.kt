@@ -24,7 +24,6 @@ import com.openlattice.chronicle.PermissionActivity
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
-import com.openlattice.chronicle.services.lifecycle.deviceLifecycleIntentFilter
 import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleReceiver
 import com.openlattice.chronicle.services.notifications.NOTIFICATION_DELETED_ACTION
 import com.openlattice.chronicle.services.notifications.hasNotificationListenerAccess
@@ -230,8 +229,12 @@ class PlatformAccessTest {
         try {
             startMonitoringCommand(controller.get(), Intent(), 1)
             registrations = shadowOf(app).registeredReceivers.filterNot { it in before }
-            // User identification only: device state is sampled, and its broadcast receiver lives in the sensor service.
-            assertEquals(3, registrations.size)
+            // User identification (unlock, reboot prompt, dismissal, screen-off ending the answer's span) plus the shared
+            // device-state receiver, so battery, power and network changes are timed at the change (19 Dec).
+            assertEquals(5, registrations.size)
+            val screenOff = registrations.single { it.intentFilter.hasAction(Intent.ACTION_SCREEN_OFF) }
+            assertEquals(1, screenOff.intentFilter.countActions())
+            assertReceiverExport(screenOff, exported = true)
             val unlock = registrations.single { it.intentFilter.hasAction(Intent.ACTION_USER_PRESENT) }
             // Unlock only: a screen-on behind the lock screen must not post a second, earlier prompt.
             assertFalse(unlock.intentFilter.hasAction(Intent.ACTION_SCREEN_ON))
@@ -242,17 +245,16 @@ class PlatformAccessTest {
             assertReceiverExport(identify, exported = false)
             assertNotSame(unlock.broadcastReceiver, identify.broadcastReceiver)
             assertReceiverExport(registrations.single { it.intentFilter.hasAction(NOTIFICATION_DELETED_ACTION) }, exported = false)
-            assertTrue(registrations.none {
-                it.intentFilter.hasAction(Intent.ACTION_POWER_CONNECTED) || it.intentFilter.hasAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
-            })
-            // Where it is registered (HardwareSensorService), the lifecycle receiver takes Android's system broadcasts.
-            val lifecycle = DeviceLifecycleReceiver()
-            registerSystemBroadcastReceiver(app, lifecycle, deviceLifecycleIntentFilter())
-            try {
-                assertReceiverExport(shadowOf(app).registeredReceivers.single { it.broadcastReceiver === lifecycle }, exported = true)
-            } finally { app.unregisterReceiver(lifecycle) }
+            // The device-state receiver takes Android's system broadcasts, airplane mode included.
+            val lifecycle = registrations.single { it.broadcastReceiver is DeviceLifecycleReceiver }
+            assertTrue(lifecycle.intentFilter.hasAction(Intent.ACTION_POWER_CONNECTED))
+            assertTrue(lifecycle.intentFilter.hasAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+            assertTrue(lifecycle.intentFilter.hasAction(Intent.ACTION_AIRPLANE_MODE_CHANGED))
+            assertReceiverExport(lifecycle, exported = true)
         } finally {
             controller.destroy()
+            // Stopping the monitor releases the device-state receiver with the identification receivers.
+            assertTrue(shadowOf(app).registeredReceivers.none { it.broadcastReceiver is DeviceLifecycleReceiver })
             onPersistenceWorker {
                 ChronicleDb.getInstance(app).close()
                 EnrollmentTestStores.db = null

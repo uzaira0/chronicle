@@ -87,11 +87,9 @@ internal object EnrolledWork {
     private fun schedules(): List<EnrolledWorkSchedule> = buildList {
         add(EnrolledWorkSchedule(syncWorkNames(), collects = true, enqueue = ::rescheduleSync))
         add(EnrolledWorkSchedule(setOf(ENROLLMENT_MONITOR_WORK_NAME), enqueue = ::scheduleEnrollmentMonitoringWork))
-        if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-            add(EnrolledWorkSchedule(setOf(NOTIFICATIONS_WORK_NAME), collects = true) {
-                scheduleNotificationsWorker(it, ExistingPeriodicWorkPolicy.KEEP)
-            })
-        }
+        add(EnrolledWorkSchedule(setOf(NOTIFICATIONS_WORK_NAME), collects = true) {
+            scheduleNotificationsWorker(it, ExistingPeriodicWorkPolicy.KEEP)
+        })
         if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) {
             add(EnrolledWorkSchedule(DistributionRestrictedRuntime.sensorSettingsWorkNames) { target ->
                 DistributionRestrictedRuntime.scheduleSensorSettingsRefresh(target)

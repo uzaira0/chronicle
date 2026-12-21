@@ -55,7 +55,12 @@ class EnrollmentFailureAuditTest {
     }
     @After fun closeStores() { if (::db.isInitialized) db.close() }
     private fun await(condition: () -> Boolean) {
-        repeat(100) { shadowOf(Looper.getMainLooper()).idle(); if (condition()) return; Thread.sleep(20) }
+        repeat(100) {
+            shadowOf(Looper.getMainLooper()).idle()
+            EnrollmentTestStores.answerSharedDeviceQuestion()
+            if (condition()) return
+            Thread.sleep(20)
+        }
         assertTrue("UI did not settle", condition())
     }
 
@@ -135,7 +140,9 @@ class EnrollmentFailureAuditTest {
             assertEquals(context.getString(R.string.enrollment_finish_current_first),
                 activity.findViewById<TextView>(R.id.statusMessage).text.toString())
             assertFalse(activity.findViewById<View>(R.id.button).isEnabled)
-            assertEquals(View.INVISIBLE, activity.findViewById<View>(R.id.enrollmentProgress).visibility)
+            // Nothing is running on this screen and its button cannot be pressed: no seconds line, no button.
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.enrollmentElapsed).visibility)
+            assertEquals(View.INVISIBLE, activity.findViewById<View>(R.id.button).visibility)
         } finally { controller.pause().stop().destroy(); db.close() }
     }
 
@@ -294,7 +301,8 @@ class EnrollmentFailureAuditTest {
             beforeEnroll()
             shadowOf(activity).receiveResult(disclosure, Activity.RESULT_OK, null)
             val status = activity.findViewById<TextView>(R.id.statusMessage)
-            await { status.visibility == View.VISIBLE }
+            val waiting = activity.findViewById<View>(R.id.enrollingTitle)
+            await { status.visibility == View.VISIBLE && waiting.visibility == View.GONE }
             assertEquals(context.getString(message), status.text.toString())
         } finally { controller.pause().stop().destroy(); db.close() }
     }
@@ -360,7 +368,7 @@ class EnrollmentFailureAuditTest {
             val spanish = android.content.res.Configuration(context.resources.configuration).apply {
                 setLocale(java.util.Locale.forLanguageTag("es"))
             }
-            assertEquals("Este ID de participante ya tiene un dispositivo registrado. Comuníquese con el equipo del estudio.",
+            assertEquals("Ya hay un dispositivo registrado con este ID del participante. Contacte al equipo del estudio.",
                 context.createConfigurationContext(spanish).getString(R.string.enrollment_participant_device_exists))
         } finally { controller.pause().stop().destroy(); db.close() }
     }

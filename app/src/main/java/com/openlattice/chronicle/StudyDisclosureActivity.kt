@@ -3,6 +3,12 @@ package com.openlattice.chronicle
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.ui.ReadingGroup
+import com.openlattice.chronicle.ui.asLink
+import com.openlattice.chronicle.ui.callout
+import com.openlattice.chronicle.ui.section
+import com.openlattice.chronicle.ui.stack
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -31,19 +37,25 @@ internal fun nonChoiceModuleDisclosureLines(
 
 /** Resource id of a non-choice module's disclosure line, or null when the module has none. */
 private fun nonChoiceModuleDisclosureRes(moduleId: AndroidCollectionSource): Int? = when (moduleId) {
-    AndroidCollectionSource.UPLOAD_DIAGNOSTICS -> R.string.disclosure_function_upload_telemetry
-    AndroidCollectionSource.SENSOR_AVAILABILITY -> R.string.disclosure_function_sensor_availability
     AndroidCollectionSource.QUESTIONNAIRE -> R.string.disclosure_function_questionnaire
     else -> null
 }
 
 data class StudyDisclosureCopy(
     val title: String,
-    val body: String,
+    val body: Body,
     val privacyPolicyUrl: String,
     val consentDocumentUrl: String?,
     val withdrawalUrl: String? = null,
 ) {
+    data class Body(
+        val identity: List<String>,
+        val introduction: List<Pair<String, String>>,
+        val functions: List<String>,
+        val details: List<Pair<String, String>>,
+        val footer: String,
+    )
+
     /** Section headings and enabled-function lines of the disclosure body: the app resources ([fromResources]). */
     data class Labels(
         val responsibleInstitution: (String) -> String,
@@ -67,10 +79,10 @@ data class StudyDisclosureCopy(
     ) {
         companion object {
             fun fromResources(context: Context) = Labels(
-                responsibleInstitution = { context.getString(R.string.disclosure_responsible_institution, it) },
-                serverOperator = { context.getString(R.string.disclosure_server_operator, it) },
-                researchContact = { context.getString(R.string.disclosure_research_contact, it) },
-                dataDestination = { context.getString(R.string.disclosure_data_destination, it) },
+                responsibleInstitution = { context.getString(R.string.disclosure_responsible_institution) + ": " + it },
+                serverOperator = { context.getString(R.string.disclosure_server_operator) + ": " + it },
+                researchContact = { context.getString(R.string.disclosure_research_contact) + ": " + it },
+                dataDestination = { context.getString(R.string.disclosure_data_destination) + ": " + it },
                 purpose = context.getString(R.string.disclosure_purpose),
                 expectedDuration = context.getString(R.string.disclosure_expected_duration),
                 whatHappens = context.getString(R.string.disclosure_what_happens),
@@ -83,7 +95,7 @@ data class StudyDisclosureCopy(
                 withdrawalPolicy = context.getString(R.string.disclosure_withdrawal_policy),
                 withdrawalKeeps = context.getString(R.string.disclosure_withdrawal_keeps),
                 effectiveAt = { context.getString(R.string.study_policy_effective_at, it) },
-                version = { context.getString(R.string.disclosure_version, it) },
+                version = { context.getString(R.string.disclosure_version) + ": " + it },
                 nonChoiceDisclosure = { moduleId ->
                     nonChoiceModuleDisclosureRes(moduleId)?.let(context::getString)
                 },
@@ -97,46 +109,28 @@ data class StudyDisclosureCopy(
             val policy = manifest.participantPolicy
             return StudyDisclosureCopy(
                 title = manifest.studyTitle,
-                body = buildString {
-                    appendLine(labels.responsibleInstitution(policy.responsibleInstitution))
-                    appendLine(labels.serverOperator(policy.serverOperator))
-                    appendLine(labels.researchContact(policy.researchContact))
-                    appendLine(labels.dataDestination(URI(manifest.serverOrigin).host))
-                    appendLine()
-                    appendLine(labels.purpose)
-                    appendLine(policy.purpose)
-                    appendLine()
-                    appendLine(labels.expectedDuration)
-                    appendLine(policy.expectedDuration)
-                    appendLine()
-                    appendLine(labels.whatHappens)
-                    appendLine(policy.procedures)
-                    appendLine()
-                    val nonChoiceDisclosures =
-                        nonChoiceModuleDisclosureLines(preview, labels.nonChoiceDisclosure)
-                    if (nonChoiceDisclosures.isNotEmpty()) {
-                        appendLine(labels.enabledFunctions)
-                        appendLine(labels.enabledFunctionsBody)
-                        nonChoiceDisclosures.forEach { disclosure -> appendLine("• $disclosure") }
-                        appendLine()
-                    }
-                    appendLine(labels.risks)
-                    appendLine(policy.foreseeableRisks)
-                    appendLine()
-                    appendLine(labels.benefits)
-                    appendLine(policy.expectedBenefits)
-                    appendLine()
-                    appendLine(labels.useAndSharing)
-                    appendLine(policy.dataUseAndSharing)
-                    appendLine()
-                    appendLine(labels.retention)
-                    appendLine(policy.retentionAndDeletion)
-                    appendLine(if (manifest.withdrawalMode == WithdrawalMode.ERASE)
-                        labels.withdrawalPolicy else labels.withdrawalKeeps)
-                    appendLine()
-                    appendLine(labels.effectiveAt(Utils.formatPolicyDate(policy.effectiveAt)))
-                    append(labels.version(policy.version))
-                },
+                body = Body(
+                    identity = listOf(
+                        labels.responsibleInstitution(policy.responsibleInstitution),
+                        labels.serverOperator(policy.serverOperator),
+                        labels.researchContact(policy.researchContact),
+                        labels.dataDestination(URI(manifest.serverOrigin).host),
+                    ),
+                    introduction = listOf(
+                        labels.purpose to policy.purpose,
+                        labels.expectedDuration to policy.expectedDuration,
+                        labels.whatHappens to policy.procedures,
+                    ),
+                    functions = nonChoiceModuleDisclosureLines(preview, labels.nonChoiceDisclosure),
+                    details = listOf(
+                        labels.risks to policy.foreseeableRisks,
+                        labels.benefits to policy.expectedBenefits,
+                        labels.useAndSharing to policy.dataUseAndSharing,
+                        labels.retention to (policy.retentionAndDeletion + "\n\n" +
+                            if (manifest.withdrawalMode == WithdrawalMode.ERASE) labels.withdrawalPolicy else labels.withdrawalKeeps),
+                    ),
+                    footer = labels.effectiveAt(Utils.formatPolicyDate(policy.effectiveAt)) + "\n" + labels.version(policy.version),
+                ),
                 privacyPolicyUrl = policy.privacyPolicyUrl,
                 consentDocumentUrl = policy.consentDocumentUrl,
                 withdrawalUrl = policy.withdrawalUrl,
@@ -145,6 +139,10 @@ data class StudyDisclosureCopy(
     }
 }
 
+/** An https URL with a host and no user info; anything unparseable is not one. */
+private fun isPlainHttpsUrl(url: String): Boolean =
+    runCatching { URI(url).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.rawUserInfo == null } }.getOrDefault(false)
+
 /** Prominent, affirmative study disclosure shown before any module-specific choice or enrollment. */
 class StudyDisclosureActivity : AppCompatActivity() {
 
@@ -152,31 +150,65 @@ class StudyDisclosureActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_study_disclosure)
 
-        val title = intent.getStringExtra(EXTRA_TITLE)
-        val body = intent.getStringExtra(EXTRA_BODY)
-        val privacyUrl = intent.getStringExtra(EXTRA_PRIVACY_URL)
-        if (title.isNullOrBlank() || body.isNullOrBlank() || privacyUrl.isNullOrBlank()) {
+        val preview = intent.getStringExtra(EXTRA_PREVIEW)?.let { runCatching { adapter.fromJson(it) }.getOrNull() }
+        if (preview == null) {
             setResult(RESULT_CANCELED)
             finish()
             return
         }
+        val copy = StudyDisclosureCopy.from(preview, StudyDisclosureCopy.Labels.fromResources(this))
+        findViewById<TextView>(R.id.studyDisclosureTitle).text = copy.title
+        renderBody(copy.body)
+        findViewById<TextView>(R.id.disclosureVersion).text = copy.body.footer
+        bindDocumentLinks(copy)
+        bindDecision()
+    }
 
-        findViewById<TextView>(R.id.studyDisclosureTitle).text = title
-        findViewById<TextView>(R.id.studyDisclosureBody).text = body
-        findViewById<MaterialButton>(R.id.studyPrivacyButton).setOnClickListener { openHttps(privacyUrl) }
-
-        val withdrawalUrl = intent.getStringExtra(EXTRA_WITHDRAWAL_URL)?.takeIf { url ->
-            runCatching { URI(url).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.rawUserInfo == null } }.getOrDefault(false)
+    private fun renderBody(body: StudyDisclosureCopy.Body) {
+        findViewById<ReadingGroup>(R.id.studyDisclosureBody).apply {
+            val identity = card()
+            body.identity.forEach { identity.fact(it) }
+            val information = card()
+            body.introduction.forEach { (title, value) -> information.section(title, value) }
+            body.details.forEachIndexed { i, (title, value) ->
+                information.section(title, if (i == body.details.lastIndex) value.substringBeforeLast("\n\n") else value)
+            }
+            if (body.functions.isNotEmpty()) renderFunctions(body.functions)
+            stack(callout(R.drawable.symbol_help, body.details.last().second.substringAfterLast("\n\n")), R.dimen.eq_space_4)
         }
+    }
+
+    private fun ReadingGroup.renderFunctions(functions: List<String>) {
+        section(getString(R.string.disclosure_enabled_functions))
+        caption(getString(R.string.disclosure_enabled_functions_body))
+        functions.forEach {
+            val separator = if ('—' in it) '—' else ':'
+            val content = it.substringAfter(separator, "").trim()
+            if (content.isEmpty()) card().heading(it)
+            else card().section(it.substringBefore(separator).trim(), content)
+        }
+    }
+
+    private fun bindDocumentLinks(copy: StudyDisclosureCopy) {
+        listOf(R.id.studyPrivacyButton, R.id.studyWithdrawalButton, R.id.studyConsentDocumentButton).forEach {
+            findViewById<MaterialButton>(it).asLink(R.drawable.symbol_description)
+        }
+        val privacyUrl = copy.privacyPolicyUrl
+        findViewById<MaterialButton>(R.id.studyPrivacyButton).setOnClickListener { openHttps(privacyUrl) }
+        val withdrawalUrl = copy.withdrawalUrl?.takeIf(::isPlainHttpsUrl)
         findViewById<MaterialButton>(R.id.studyWithdrawalButton).apply {
             visibility = if (withdrawalUrl == null) View.GONE else View.VISIBLE
             setOnClickListener { withdrawalUrl?.let(::openHttps) }
         }
-        val consentUrl = intent.getStringExtra(EXTRA_CONSENT_URL)
+        val consentUrl = copy.consentDocumentUrl
         findViewById<MaterialButton>(R.id.studyConsentDocumentButton).apply {
             visibility = if (consentUrl == null) View.GONE else View.VISIBLE
             setOnClickListener { consentUrl?.let(::openHttps) }
         }
+    }
+
+    /** Accept is enabled only while the eligibility attestation is checked; either button ends the screen. */
+    private fun bindDecision() {
         val attestation = findViewById<com.google.android.material.checkbox.MaterialCheckBox>(R.id.studyEligibilityAttestation)
         val accept = findViewById<MaterialButton>(R.id.acceptStudyDisclosureButton)
         accept.isEnabled = attestation.isChecked
@@ -197,21 +229,11 @@ class StudyDisclosureActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val EXTRA_TITLE = "study_disclosure_title"
-        private const val EXTRA_BODY = "study_disclosure_body"
-        private const val EXTRA_PRIVACY_URL = "study_privacy_url"
-        private const val EXTRA_CONSENT_URL = "study_consent_url"
-        private const val EXTRA_WITHDRAWAL_URL = "study_withdrawal_url"
+        private const val EXTRA_PREVIEW = "study_disclosure_preview"
+        private val adapter = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
 
-        fun intent(context: Context, preview: EnrollmentPreviewResponse): Intent {
-            val copy = StudyDisclosureCopy.from(preview, StudyDisclosureCopy.Labels.fromResources(context))
-            return Intent(context, StudyDisclosureActivity::class.java).apply {
-                putExtra(EXTRA_TITLE, copy.title)
-                putExtra(EXTRA_BODY, copy.body)
-                putExtra(EXTRA_PRIVACY_URL, copy.privacyPolicyUrl)
-                copy.withdrawalUrl?.let { putExtra(EXTRA_WITHDRAWAL_URL, it) }
-                copy.consentDocumentUrl?.let { putExtra(EXTRA_CONSENT_URL, it) }
-            }
-        }
+        // Resolve participant labels on each creation, including a change of app language.
+        fun intent(context: Context, preview: EnrollmentPreviewResponse): Intent =
+            Intent(context, StudyDisclosureActivity::class.java).putExtra(EXTRA_PREVIEW, adapter.toJson(preview))
     }
 }

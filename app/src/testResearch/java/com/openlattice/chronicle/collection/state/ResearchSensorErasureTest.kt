@@ -12,6 +12,7 @@ import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.data.ParticipationStatus
@@ -60,8 +61,10 @@ class ResearchSensorErasureTest : ResearchErasureTestFixture() {
         val controller = SensorRuntimeController(gateway, FakeSensorRuntimeSettings(sensors = setOf(sensor)),
             SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)), scheduler,
             collectionGate = { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(it)) },
-            observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
-            sampleLease = { ResearchPersistenceGate.withReadLease(it) })
+            persistence = SensorPersistence(
+                observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
+                sampleLease = { ResearchPersistenceGate.withReadLease(it) },
+            ))
         controller.start()
         scheduler.runNextExecution()
         assertEquals(1, gateway.persistentRegistrationAttempts.size)

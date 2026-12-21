@@ -42,7 +42,7 @@ class SensorHourDeviceTest {
 
     @Test fun localAccelerometerAndLightHour() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("localSensorHour") == "true")
-        capture(null)
+        Capture(null).run()
     }
 
     @Test fun liveAccelerometerAndLightHour() {
@@ -50,25 +50,28 @@ class SensorHourDeviceTest {
         assumeTrue(args.getString("liveSensorHour") == "true")
         check(args.getString("localSensorHour") != "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        capture(LiveSensorHour(context, args))
+        Capture(LiveSensorHour(context, args)).run()
     }
 
-    private fun capture(live: LiveSensorHour?) {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        check(context.packageName == "com.bcm.chronicle.queueproof1213")
-        val output = File(context.filesDir, "hour")
-        check(output.mkdir())
-        val index = File(output, "index.tsv")
-        index.writeText("file\tsource_id\tcapture_seq\tutc_start\treadings\tvalue_count\n")
-        val startNs = SystemClock.elapsedRealtimeNanos()
-        val clock = Instant.now()
-        val zone = if (live == null) ZoneId.of("UTC") else ZoneId.systemDefault()
+    private class Capture(private val live: LiveSensorHour?) {
+        private val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        private val output = File(context.filesDir, "hour")
+        private val index = File(output, "index.tsv")
+        init {
+            check(context.packageName == "com.bcm.chronicle.queueproof1213")
+            check(output.mkdir())
+            index.writeText("file\tsource_id\tcapture_seq\tutc_start\treadings\tvalue_count\n")
+        }
+
+        private val startNs = SystemClock.elapsedRealtimeNanos()
+        private val clock = Instant.now()
+        private val zone = if (live == null) ZoneId.of("UTC") else ZoneId.systemDefault()
         // Keep callbacks bounded while an admitted network exchange retries. Drain in 20s groups below.
-        val pending = ArrayBlockingQueue<Reading>(if (live == null) 512 else 4096)
-        val overflow = AtomicBoolean(false)
-        val accel = AndroidSensorType.accelerometer
-        val light = AndroidSensorType.light
-        val gateway = AndroidSensorGateway(context, object : SensorGateway.SampleListener {
+        private val pending = ArrayBlockingQueue<Reading>(if (live == null) 512 else 4096)
+        private val overflow = AtomicBoolean(false)
+        private val accel = AndroidSensorType.accelerometer
+        private val light = AndroidSensorType.light
+        private val gateway = AndroidSensorGateway(context, object : SensorGateway.SampleListener {
             override fun onCapturedSample(sensorType: AndroidSensorType, values: FloatArray, accuracy: Int?,
                                           timestamp: OffsetDateTime, origin: CollectionPersistenceGuard, elapsedNanos: Long) {
                 if (!pending.offer(Reading(sensorType, elapsedNanos, values.copyOf(), accuracy ?: -128, origin))) overflow.set(true)
@@ -78,8 +81,8 @@ class SensorHourDeviceTest {
             override fun onTrigger(sensorType: AndroidSensorType, values: FloatArray,
                                    timestamp: OffsetDateTime) = error("No trigger sensors registered")
         }, captureAdmission = { live?.admit(it) ?: CollectionPersistenceGuard.ALLOW })
-        var wire = byteArrayOf()
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        private var wire = byteArrayOf()
+        private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             wire = Buffer().also { checkNotNull(request.body).writeTo(it) }.readByteArray()
             val burst = SensorUpload.parseFrom(wire).burstsList.single()
@@ -89,33 +92,37 @@ class SensorHourDeviceTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(reply.toResponseBody()).build()
         }.build()
-        val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
+        private val api = Retrofit.Builder().baseUrl("https://example.invalid/").client(client)
             .addConverterFactory(MoshiConverterFactory.create(ChronicleJson.moshi))
             .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
-        val study = UUID.randomUUID()
-        val headers = mapOf(CollectionUploadEvidence.SETTINGS_VERSION_HEADER to "3",
+        private val study = UUID.randomUUID()
+        private val headers = mapOf(CollectionUploadEvidence.SETTINGS_VERSION_HEADER to "3",
             CollectionUploadEvidence.DECISION_SEQ_HEADER to "4")
-        val local = if (live == null) ChronicleDb.openEncryptedDatabase(context, "hour.db") else null
-        var serial = 0
-        var first = Long.MAX_VALUE
-        var last = Long.MIN_VALUE
-        var lightCount = 0
-        fun hex(v: Float) = v.toRawBits().toUInt().toString(16).padStart(8, '0')
-        fun store(group: List<Reading>) {
+        private val local = if (live == null) ChronicleDb.openEncryptedDatabase(context, "hour.db") else null
+        private var serial = 0
+        private var first = Long.MAX_VALUE
+        private var last = Long.MIN_VALUE
+        private var lightCount = 0
+
+        private fun hex(v: Float) = v.toRawBits().toUInt().toString(16).padStart(8, '0')
+
+        private fun rows(group: List<Reading>, type: AndroidSensorType, width: Int) = group.map {
+            val v = it.values
+            check(v.size == width && it.type == type)
+            val time = clock.plusNanos(it.ns - startNs).atZone(zone).toOffsetDateTime()
+            SensorSampleEntry(UUID.randomUUID().toString(), type.name, time.toString(), zone.id,
+                v[0], v.getOrNull(1), v.getOrNull(2), null, it.accuracy,
+                v.joinToString(prefix = "[", postfix = "]") { value ->
+                    if (value.isFinite()) value.toString() else "bits:" + hex(value)
+                })
+        }
+
+        private fun store(group: List<Reading>) {
             val base = group.first().ns
             val type = group.first().type
             val width = if (type == accel) 3 else 1
             check(type == accel || type == light)
-            val rows = group.map {
-                val v = it.values
-                check(v.size == width && it.type == type)
-                val time = clock.plusNanos(it.ns - startNs).atZone(zone).toOffsetDateTime()
-                SensorSampleEntry(UUID.randomUUID().toString(), type.name, time.toString(), zone.id,
-                    v[0], v.getOrNull(1), v.getOrNull(2), null, it.accuracy,
-                    v.joinToString(prefix = "[", postfix = "]") { value ->
-                        if (value.isFinite()) value.toString() else "bits:" + hex(value)
-                    })
-            }
+            val rows = rows(group, type, width)
             val stem = (++serial).toString().padStart(6, '0')
             if (live != null) {
                 check(group.all { it.origin === group.first().origin })
@@ -152,7 +159,8 @@ class SensorHourDeviceTest {
                 last = maxOf(last, group.last().ns)
             }
         }
-        fun flush() {
+
+        private fun flush() {
             check(!overflow.get())
             val buffer = mutableListOf<Reading>()
             pending.drainTo(buffer)
@@ -160,10 +168,8 @@ class SensorHourDeviceTest {
                 group.groupBy { (it.ns - startNs) / 20_000_000_000L }.values.forEach { store(it) }
             }
         }
-        try {
-            check(gateway.batteryLevelPercent() >= 40)
-            check(gateway.registerContinuousSensor(accel, 200_000, 0))
-            check(gateway.registerPersistentSensor(light, 1))
+
+        private fun collectReadings() {
             val started = SystemClock.elapsedRealtimeNanos()
             var lightArmed = true
             while (SystemClock.elapsedRealtimeNanos() - started < 3_605_000_000_000L) {
@@ -180,15 +186,24 @@ class SensorHourDeviceTest {
                 if (pending.size >= 90 || (first == Long.MAX_VALUE && now - started >= 5_000_000_000L)) flush()
                 if (now - started > 10_000_000_000L) check(last != Long.MIN_VALUE && now - last < 40_000_000_000L)
             }
-        } finally {
-            gateway.unregisterAll()
-            try {
-                flush()
-            } finally {
-                local?.close()
-            }
         }
-        check(!overflow.get() && lightCount > 0 && first < last && last - first >= 3_600_000_000_000L)
-        live?.complete(serial, last - first)
+
+        fun run() {
+            try {
+                check(gateway.batteryLevelPercent() >= 40)
+                check(gateway.registerContinuousSensor(accel, 200_000, 0))
+                check(gateway.registerPersistentSensor(light, 1))
+                collectReadings()
+            } finally {
+                gateway.unregisterAll()
+                try {
+                    flush()
+                } finally {
+                    local?.close()
+                }
+            }
+            check(!overflow.get() && lightCount > 0 && first < last && last - first >= 3_600_000_000_000L)
+            live?.complete(serial, last - first)
+        }
     }
 }

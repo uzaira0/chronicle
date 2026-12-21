@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Primary action fill; a resting (disabled) action is drawn muted so it does not look tappable. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="@color/eq_surface_muted" android:state_enabled="false" />
+    <item android:color="@color/eq_primary" />
+</selector>

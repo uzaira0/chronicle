@@ -31,6 +31,8 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.insertOwnedDay
+import com.openlattice.chronicle.utils.recoverCallFailure
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import java.time.LocalDate
 import java.lang.reflect.Type
 import java.time.OffsetDateTime
@@ -59,7 +61,7 @@ class BatteryUploadWorker(context: Context, workerParameters: WorkerParameters) 
     Worker(context, workerParameters) {
 
     override fun doWork(): Result {
-        return try {
+        return recoverCallFailure({
             runEnrolledUpload(applicationContext, TAG) {
                 if (!UploadQueueSingleFlight.tryAcquire(BATTERY_UPLOAD_WORK_NAME)) {
                     Log.i(TAG, "Battery upload deferred because the queue is already being drained")
@@ -77,7 +79,7 @@ class BatteryUploadWorker(context: Context, workerParameters: WorkerParameters) 
                     UploadQueueSingleFlight.release(BATTERY_UPLOAD_WORK_NAME)
                 }
             }
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Battery upload worker failed", e)
             Result.failure()
         }
@@ -126,7 +128,7 @@ class BatteryUploadWorkerDelegate(
             override fun delivered(items: List<BatterySampleEntry>) =
                 recordDelivered(db, server, UploadQueueTable.BATTERY, items.size)
         }
-        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error ->
+        return QueueUpload(context, db, server, BatterySampleEntry::class.java, stream).execute(stopped, onFailure = { error ->
             recordFailure(server, error)
             onFailure(error)
         })
@@ -137,11 +139,11 @@ class BatteryUploadWorkerDelegate(
             server.batteryConsecutiveFailures) { failures, _ ->
             db.uploadServerDao().recordBatteryUploadFailure(server.id, OffsetDateTime.now().toString(), failures)
         }
-        try {
+        recoverLocalFailure({
             val today = LocalDate.now().toString()
             db.uploadStatsDao().insertOwnedDay(server, today)
             db.uploadStatsDao().incrementBatteryFailureCount(server.id, today, 1)
-        } catch (statsError: Exception) {
+        }) { statsError ->
             Log.e(TAG, "Failed to record BATTERY upload failure stats", statsError)
         }
     }

@@ -93,6 +93,9 @@ class FreshEnrollmentNavigationRegressionTest {
                 assertScheduledBackgroundWork()
                 assertTrue(enrollment.findViewById<View>(R.id.doneButton).performClick())
                 val mainIntent = shadowOf(enrollment).nextStartedActivity
+                assertEquals(Intent.ACTION_MAIN, mainIntent.action)
+                assertTrue(mainIntent.hasCategory(Intent.CATEGORY_LAUNCHER))
+                assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK, mainIntent.flags)
                 assertEquals(MainActivity::class.java.name, mainIntent.component!!.className)
                 while (shadowOf(enrollment).nextStartedActivity != null) { /* consume prior disclosure/consent launches */ }
                 mainController = Robolectric.buildActivity(MainActivity::class.java, mainIntent).setup()
@@ -319,6 +322,7 @@ class FreshEnrollmentNavigationRegressionTest {
         assertEquals(Activity.RESULT_OK, shadowOf(orientation).resultCode)
         shadowOf(enrollment).receiveResult(orientationIntent, shadowOf(orientation).resultCode, shadowOf(orientation).resultIntent)
         orientationController.pause().stop().destroy()
+        EnrollmentTestStores.answerSharedDeviceQuestion()
     }
 
     private fun waitUntil(message: String = "enrollment did not advance before the deadline", predicate: () -> Boolean) {

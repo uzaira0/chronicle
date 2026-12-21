@@ -12,6 +12,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
+import androidx.core.view.children
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
@@ -78,6 +79,16 @@ class AppDecisionSurfaceContractTest {
                     activity.findViewById<View>(id))
             }
         }
+    }
+
+    @Test fun immediateDeviceUserChoicesMatchTheUnlockPromptAndSettingsOnlyAddsReset() = withLayout { activity ->
+        fun choices(container: Int) = activity.findViewById<ViewGroup>(container)
+            .children.filterIsInstance<Button>().map { it.id }.toList()
+
+        activity.setContentView(R.layout.activity_user_identification)
+        assertEquals(listOf(R.id.participant_user_btn, R.id.someone_else_user_btn), choices(R.id.user_identification_content))
+        activity.setContentView(R.layout.fragment_settings_home)
+        assertEquals(listOf(R.id.deviceUserUnset, R.id.deviceUserParticipant, R.id.deviceUserSomeoneElse), choices(R.id.deviceUserGroup))
     }
 
     @Test fun navigationSelectsEachOfTheFourDashboardPagesWithoutRequestingUsageAccess() {

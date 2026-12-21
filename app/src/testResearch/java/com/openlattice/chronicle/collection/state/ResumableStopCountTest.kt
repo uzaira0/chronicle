@@ -10,6 +10,7 @@ import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.PARTICIPATION_STATUS
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.BackupHolds
+import com.openlattice.chronicle.services.upload.BackupRow
 import com.openlattice.chronicle.services.upload.BackupResponse
 import com.openlattice.chronicle.services.upload.backupDestination
 import com.openlattice.chronicle.services.upload.holdUnknownDecision
@@ -194,7 +195,7 @@ class ResumableStopCountTest : ResearchErasureTestFixture() {
         db.runInTransaction {
             val holds = BackupHolds(db, owner)
             holds.observe(mark, true)
-            holds.save("SENSOR:${held.id}", "SENSOR:${held.id}", 0, listOf(module),
+            holds.save(BackupRow("SENSOR:${held.id}", "SENSOR:${held.id}", 0, listOf(module)),
                 held.timestamp, byteArrayOf(1), 1, 1, mark)
         }
         stopOnPersistenceWorker {
@@ -241,7 +242,7 @@ class ResumableStopCountTest : ResearchErasureTestFixture() {
         fun save(server: UploadServerEntity, id: String) {
             val holds = BackupHolds(db, server)
             holds.observe(mark, true)
-            holds.save("SENSOR:$id", "SENSOR:$id", 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER),
+            holds.save(BackupRow("SENSOR:$id", "SENSOR:$id", 0, listOf(AndroidCollectionSource.SENSOR_ACCELEROMETER)),
                 "2026-01-01T12:00:00Z", byteArrayOf(1), 1, 1, mark)
         }
         val pending = sensor()

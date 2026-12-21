@@ -3,7 +3,6 @@ package com.openlattice.chronicle
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
-import android.text.InputType
 import android.view.View
 import android.widget.EditText
 import android.widget.TextView
@@ -52,14 +51,14 @@ class ServerEnrollmentBoundaryTest {
             Intent(context, ServerEnrollmentActivity::class.java).putExtra(ServerEnrollmentActivity.EXTRA_SERVER_ID, id)).setup()
         val activity = controller.get()
         try {
-            awaitDashboardUi { activity.findViewById<EditText>(R.id.serverNameText).text.toString() == "study" }
+            awaitDashboardUi { activity.findViewById<TextView>(R.id.serverNameText)?.text.toString() == "study" }
             awaitDashboardUi { activity.findViewById<TextView>(R.id.statsText).text.isNotBlank() }
             assertFalse(activity.isFinishing)
             listOf(R.id.serverNameText, R.id.serverUrlText, R.id.serverStudyIdText,
                 R.id.serverParticipantIdText).forEach {
-                    val field = activity.findViewById<EditText>(it)
-                    assertFalse(field.isEnabled)
-                    assertTrue(field.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
+                    val field = activity.findViewById<TextView>(it)
+                    assertFalse(field is EditText)
+                    assertTrue(field.text.isNotBlank())
                 }
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.serverDeleteButton).visibility)
         } finally { controller.destroy() }

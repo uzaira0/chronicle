@@ -8,6 +8,7 @@ import com.openlattice.chronicle.preferences.InteractionPolicySettings
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
 import com.openlattice.chronicle.services.lifecycle.DeviceStateSampler
+import com.openlattice.chronicle.services.lifecycle.LifecycleReadings
 import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.interactionSampleDao
@@ -80,12 +81,12 @@ class ResearchInteractionErasureTest : ResearchErasureTestFixture() {
     }
 
     @Test fun lifecycleSamplerCannotWriteDeclinedStateAndDiscardClearsItsPreferences() {
-        val events = DeviceStateSampler(context).poll()
+        val events = DeviceStateSampler(context).poll(AndroidCollectionSource.CONNECTIVITY)
         persistLifecycleEntries(db, listOf(
-            QueueEntry(System.currentTimeMillis(), 1, JsonSerializer.serializeQueueEntry(events))))
+            QueueEntry(System.currentTimeMillis(), 1, JsonSerializer.serializeQueueEntry(events))), LifecycleReadings(context))
         assertNotNull(db.lifecycleStateDao().get("network_state"))
-        decide(AndroidCollectionSource.DEVICE_LIFECYCLE, false)
-        DeviceStateSampler(context).poll()
+        decide(AndroidCollectionSource.CONNECTIVITY, false)
+        DeviceStateSampler(context).poll(AndroidCollectionSource.CONNECTIVITY)
         assertNull(db.lifecycleStateDao().get("network_state"))
         assertTrue(context.getSharedPreferences("chronicle_device_state", Context.MODE_PRIVATE).all.isEmpty())
         assertTrue(context.getSharedPreferences("chronicle_lifecycle_recorder", Context.MODE_PRIVATE).all.isEmpty())

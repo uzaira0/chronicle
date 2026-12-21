@@ -63,18 +63,12 @@ class SupportedCollectionPolicyTest {
     }
 
     @Test
-    fun publicReleaseRejectsDisabledMandatoryUploadDiagnostics() {
-        assumeTrue(DistributionChannel.current().minimalPublic)
-        val result = runCatching {
-            requireSupportedCollectionPolicies(
-                minimalPlaySetting(
-                    enabled = mapOf(
-                        AndroidCollectionSource.UPLOAD_DIAGNOSTICS to AndroidSourceSetting(enabled = false),
-                    ),
-                ),
-            )
+    fun diagnosticsCanBeDisabledOptionalOrRequired() {
+        val source = AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+        assertTrue(source.consentGated)
+        for (setting in listOf(AndroidSourceSetting(false), AndroidSourceSetting(true), AndroidSourceSetting(true, required = true))) {
+            requireSupportedCollectionPolicies(minimalPlaySetting(mapOf(source to setting)))
         }
-        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test
@@ -86,9 +80,12 @@ class SupportedCollectionPolicyTest {
             AndroidCollectionSource.DEVICE_LIFECYCLE,
             AndroidCollectionSource.USER_IDENTIFICATION,
             AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+            // Questionnaire reminders run in the Amazon build without exact alarms (contract 7a60ce6).
+            AndroidCollectionSource.QUESTIONNAIRE,
             AndroidCollectionSource.BATTERY,
             AndroidCollectionSource.CONNECTIVITY,
             AndroidCollectionSource.DEVICE_SETTINGS,
+            AndroidCollectionSource.NOTIFICATIONS,
         )
         assertEquals(supported, AndroidCollectionSource.activeSources.filter(DistributionModulePolicy::supports).toSet())
         (AndroidCollectionSource.activeSources - supported).forEach { source ->

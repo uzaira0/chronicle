@@ -8,8 +8,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 
-@Dao
-interface UploadDiagnosticDao : BoundedQueueWriter {
+interface UploadDiagnosticQueries {
     @Query(
         "SELECT * FROM upload_diagnostics WHERE studyId = :studyId AND participantId = :participantId AND randomDeviceId = :randomDeviceId AND " +
         "enrollmentEpoch = :epoch ORDER BY firstOccurredAt, id")
@@ -29,15 +28,18 @@ interface UploadDiagnosticDao : BoundedQueueWriter {
     @Query("SELECT * FROM upload_diagnostics WHERE id IN (:ids)")
     fun byIds(ids: Set<String>): List<UploadDiagnosticEntity>
 
+    @Query("SELECT * FROM upload_diagnostics WHERE id = :id")
+    fun get(id: String): UploadDiagnosticEntity?
+}
+
+@Dao
+interface UploadDiagnosticDao : BoundedQueueWriter, UploadDiagnosticQueries {
     /** Settles only this enrollment's PENDING rows; a late receipt never rewrites an earlier outcome. */
     @Query(
         "UPDATE upload_diagnostics SET deliveryState = :outcome WHERE id IN (:ids) AND studyId = :studyId AND " +
         "participantId = :participantId AND randomDeviceId = :randomDeviceId AND enrollmentEpoch = :epoch AND deliveryState = 'PENDING'")
     fun settle(ids: Set<String>, outcome: DiagnosticDeliveryState, studyId: String, participantId: String, randomDeviceId: String,
         epoch: String): Int
-
-    @Query("SELECT * FROM upload_diagnostics WHERE id = :id")
-    fun get(id: String): UploadDiagnosticEntity?
 
     /** Both writes store occurrence times in the one sortable form: pending rows upload oldest first. */
     @Transaction
@@ -63,15 +65,12 @@ interface UploadDiagnosticDao : BoundedQueueWriter {
 
     @Query("DELETE FROM upload_diagnostics")
     fun eraseAll(): Int
-
-
 }
 
 private fun UploadDiagnosticEntity.stored() =
     copy(firstOccurredAt = storedInstant(firstOccurredAt), lastOccurredAt = storedInstant(lastOccurredAt))
 
-@Dao
-interface LocalDataQuarantineDao {
+interface QuarantineQueries {
     @Query("""
         SELECT q.reason, (e.settingsVersion IS NOT NULL AND e.decisionSeq IS NOT NULL) AS hasOriginalAuthorization,
                COUNT(*) AS count
@@ -106,14 +105,6 @@ interface LocalDataQuarantineDao {
     @Query("SELECT * FROM local_data_quarantine WHERE id=:id")
     fun byId(id: String): LocalDataQuarantineEntity?
 
-    @Query("DELETE FROM local_data_quarantine WHERE studyId=:study AND participantId=:participant " +
-        "AND randomDeviceId=:device AND (reason IN (:reasons) " +
-        "OR ('SERVER_DISCARDED_CAPTURE' IN (:reasons) AND reason GLOB 'SERVER_DISCARDED_CAPTURE:*'))")
-    fun eraseCaptureHolds(study: String, participant: String, device: String, reasons: List<String>): Int
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insert(row: LocalDataQuarantineEntity): Long
-
     @Query("SELECT * FROM local_data_quarantine WHERE sourceTable = :sourceTable AND sourceId = :sourceId")
     fun get(sourceTable: String, sourceId: String): LocalDataQuarantineEntity?
 
@@ -132,6 +123,17 @@ interface LocalDataQuarantineDao {
         "q.participantId=:participantId AND q.randomDeviceId=:randomDeviceId AND q.reason=:reason AND " +
         "NOT EXISTS (SELECT 1 FROM upload_diagnostics d WHERE d.id=q.id)")
     fun unreportedOversizedRows(studyId: String, participantId: String, randomDeviceId: String, reason: String): List<QuarantinedQueueRow>
+}
+
+@Dao
+interface LocalDataQuarantineDao : QuarantineQueries {
+    @Query("DELETE FROM local_data_quarantine WHERE studyId=:study AND participantId=:participant " +
+        "AND randomDeviceId=:device AND (reason IN (:reasons) " +
+        "OR ('SERVER_DISCARDED_CAPTURE' IN (:reasons) AND reason GLOB 'SERVER_DISCARDED_CAPTURE:*'))")
+    fun eraseCaptureHolds(study: String, participant: String, device: String, reasons: List<String>): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insert(row: LocalDataQuarantineEntity): Long
 
     @Update
     fun update(row: LocalDataQuarantineEntity)

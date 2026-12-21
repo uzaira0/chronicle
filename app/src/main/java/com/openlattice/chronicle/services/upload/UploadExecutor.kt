@@ -14,7 +14,7 @@ import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.queueKey
 import com.openlattice.chronicle.storage.updateUsageData
-import com.openlattice.chronicle.utils.Utils.updateUploadInfo
+import com.openlattice.chronicle.utils.UploadTimes.updateUploadInfo
 import java.io.IOException
 import java.lang.reflect.Type
 import java.time.OffsetDateTime
@@ -44,7 +44,8 @@ class UploadExecutor(
             return 1
         }
         val stream = UsageStream(server, api)
-        val failures = QueueUpload(context, db, server, stream).execute(stopped, MAX_USAGE_BATCHES_PER_RUN, onFailure)
+        val failures = QueueUpload(context, db, server, UsageItem::class.java, stream)
+            .execute(stopped, MAX_USAGE_BATCHES_PER_RUN, onFailure)
         stream.latest?.let { updateUploadInfo(context, it) }
         return failures
     }

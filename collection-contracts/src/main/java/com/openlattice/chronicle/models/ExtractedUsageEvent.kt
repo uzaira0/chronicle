@@ -20,6 +20,10 @@ data class ExtractedUsageEvent @JsonCreator constructor(
     val usageIdentityVersion: Int? = null,
     val uncertainReread: Boolean? = null,
     val timezoneProvenance: String? = null,
+    /** Type 11 (Standby Bucket Changed) only: the bucket number Android moved the app to (`getAppStandbyBucket`). */
+    val standbyBucket: Int? = null,
+    /** Type 5 (Configuration Change) only: the Configuration fields that changed (configurationFieldNames). */
+    val configurationChanges: List<String>? = null,
 ) : ChronicleSample {
     init {
         require(usageIdentityVersion == null || clientEventId != null)

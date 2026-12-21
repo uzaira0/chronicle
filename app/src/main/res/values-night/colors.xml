@@ -7,10 +7,12 @@
     <color name="eq_border">#554F64</color>
     <color name="eq_focus">#C6B5FF</color>
     <color name="eq_danger">#FFACBA</color>
-    <color name="eq_danger_bg">#41202A</color>
-    <color name="neutral">#C0BACD</color>
     <color name="eq_ripple">#33C6B5FF</color>
     <color name="colorPrimaryDark">@color/eq_primary</color>
     <color name="colorPrimary">@color/eq_focus</color>
     <color name="colorOnPrimary">@color/eq_bg</color>
+    <color name="eq_ok_bg">#1C3023</color>
+    <color name="eq_ok_border">#2F5A3D</color>
+    <color name="eq_warn_bg">#3A1E25</color>
+    <color name="eq_warn_border">#6B3340</color>
 </resources>

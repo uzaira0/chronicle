@@ -268,6 +268,68 @@ if rg -qi 'android debug|androiddebugkey|debug\.keystore' "$output_dir/apksigner
   exit 1
 fi
 
+check_sensor_wire() (
+  # Run the candidate's protobuf implementation on ART. R8 may remove a field even when the mapping reports no rename.
+  local mapping="$1" apk="$2" build upload remote work
+  build="$(awk '$1=="com.openlattice.chronicle.sensor.SensorBuild" {sub(/:$/, "", $3); print $3; exit}' "$mapping")"
+  upload="$(awk '$1=="com.openlattice.chronicle.sensor.SensorUpload" {sub(/:$/, "", $3); print $3; exit}' "$mapping")"
+  [[ "$build" =~ ^[a-zA-Z0-9_.]+$ && "$upload" =~ ^[a-zA-Z0-9_.]+$ && "$apk" =~ ^/[a-zA-Z0-9_./=+~-]+$ ]] ||
+    { echo 'ERROR: missing or invalid minified sensor mapping or APK path' >&2; exit 1; }
+  work="$(mktemp -d "$output_dir/sensor.XXXXXXXX")"
+  cd "$work"
+  cleanup_sensor_wire() {
+    rm -f SensorWire.java SensorWire.class sensor-wire.zip
+    rmdir "$PWD"
+    if [[ "${remote:-}" =~ ^/data/local/tmp/sensor-wire\.[A-Za-z0-9]+$ ]]; then
+      adb -s "$serial" shell -n "rm -f $remote/probe.zip; rmdir $remote"
+    fi
+  }
+  trap cleanup_sensor_wire EXIT
+  cat >SensorWire.java <<'JAVA'
+import java.lang.reflect.*;
+import java.util.Arrays;
+
+public class SensorWire {
+    static byte[] serialize(Object message) throws Exception {
+        for (Method m : message.getClass().getMethods()) {
+            if (m.getReturnType() == byte[].class && m.getParameterCount() == 0 && !Modifier.isStatic(m.getModifiers()))
+                return (byte[]) m.invoke(message);
+        }
+        throw new AssertionError("Missing protobuf serializer");
+    }
+    public static void main(String[] args) throws Exception {
+        Class<?> build = Class.forName(args[0]), upload = Class.forName(args[1]);
+        byte[] wire = {10, 1, 'x'}; // SensorBuild.distribution = "x"
+        Object producer = null;
+        for (Method m : build.getDeclaredMethods()) {
+            if (m.getReturnType() == build && Arrays.equals(m.getParameterTypes(), new Class<?>[]{byte[].class})) {
+                m.setAccessible(true);
+                producer = m.invoke(null, wire);
+                break;
+            }
+        }
+        if (producer == null || !Arrays.equals(serialize(producer), wire)) throw new AssertionError("SensorBuild round trip");
+        for (Field f : upload.getDeclaredFields()) {
+            if (f.getType() == upload && Modifier.isStatic(f.getModifiers())) {
+                f.setAccessible(true);
+                if (serialize(f.get(null)).length == 0) {
+                    System.out.println("PASS minified SensorBuild and SensorUpload");
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("SensorUpload serialization");
+    }
+}
+JAVA
+  javac --release 8 -Xlint:-options SensorWire.java
+  "$(dirname "$apksigner_bin")/d8" --min-api 26 --output sensor-wire.zip SensorWire.class
+  remote="$(adb -s "$serial" shell -n mktemp -d /data/local/tmp/sensor-wire.XXXXXXXX)"
+  [[ "$remote" =~ ^/data/local/tmp/sensor-wire\.[A-Za-z0-9]+$ ]] || exit 1
+  adb -s "$serial" push sensor-wire.zip "$remote/probe.zip" >/dev/null
+  adb -s "$serial" shell -n "chmod 400 $remote/probe.zip && dalvikvm -cp $remote/probe.zip:$apk SensorWire $build $upload"
+)
+
 if [[ "$install_apk" -eq 1 ]]; then
   if ! command -v adb >/dev/null 2>&1; then
     echo "ERROR: adb not found on PATH." >&2
@@ -305,6 +367,10 @@ if [[ "$install_apk" -eq 1 ]]; then
     exit 1
   fi
   "$ROOT_DIR/scripts/verify-android-16kb-native-libs.sh" --release-abis-only "$installed_apk" | tee "$output_dir/verify-installed-16kb.txt"
+
+  if [[ "$flavor" != amazon && "$build_type" != debug ]]; then
+    check_sensor_wire "$ROOT_DIR/app/build/outputs/mapping/$variant/mapping.txt" "$base_apk" | tee "$output_dir/sensor-wire.txt"
+  fi
 
   if [[ -n "$enrollment_url_file" ]]; then
     if [[ ! -f "$enrollment_url_file" || -L "$enrollment_url_file" || ! -O "$enrollment_url_file" ]]; then

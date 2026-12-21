@@ -101,7 +101,7 @@ class RuntimeOperationsAuditTest {
         ShadowLog.clear()
         val db = ChronicleDb.getInstance(context)
         db.openHelper.writableDatabase.execSQL(
-            "CREATE TRIGGER refuse_lifecycle BEFORE INSERT ON dataQueue " +
+            "CREATE TRIGGER refuse_lifecycle BEFORE INSERT ON system_event_samples " + // lifecycle rows are System Events
                 "BEGIN SELECT RAISE(ABORT, 'UNIQUE_PRIVATE_EVENT_SENTINEL'); END",
         )
         DeviceLifecycleEventRecorder.recordAsync(context, DeviceLifecycleEventRecorder.lowMemoryEvent(10))

@@ -13,7 +13,7 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <com.google.android.material.bottomnavigation.BottomNavigationView
+    <com.openlattice.chronicle.ui.ReadingNavigation
         android:id="@+id/mainBottomNav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -21,7 +21,8 @@
         app:itemIconTint="@color/bottom_nav_item_tint"
         app:itemRippleColor="@color/chronicle_surface_high"
         app:itemTextColor="@color/bottom_nav_item_tint"
-        app:labelMaxLines="2"
+        app:itemHorizontalTranslationEnabled="false"
+        app:labelMaxLines="1"
         app:labelVisibilityMode="labeled"
         app:menu="@menu/bottom_nav_menu" />
 </LinearLayout>

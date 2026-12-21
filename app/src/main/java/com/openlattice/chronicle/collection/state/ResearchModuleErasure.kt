@@ -1,7 +1,10 @@
 package com.openlattice.chronicle.collection.state
 
+import com.openlattice.chronicle.services.upload.backupDestination
 import com.openlattice.chronicle.services.upload.pruneErasedSizeRetries
+import com.openlattice.chronicle.services.upload.HostedBuild
 import com.openlattice.chronicle.services.upload.ServerRelease
+import com.openlattice.chronicle.services.upload.SilenceForm
 import com.openlattice.chronicle.preferences.CURRENT_USER
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import android.content.Context
@@ -24,12 +27,24 @@ import com.openlattice.chronicle.collection.settings.SENSOR_SOURCES
 /** Non-table state is part of the same replayable erasure as the module's Room queue. */
 internal fun eraseModuleAuxiliaryState(context: Context, module: AndroidCollectionSource, queuesAlreadyCleared: Boolean = false) {
     val store = ChronicleDb.getInstance(context)
-    if (!queuesAlreadyCleared) store.runInTransaction {
-        store.openHelper.writableDatabase.execSQL("""DELETE FROM backup_copy WHERE item IN
-            (SELECT item FROM backup_payload WHERE instr(sources,?)>0)""", arrayOf(",${module.id},"))
-        store.pruneErasedSizeRetries()
-    }
+    if (!queuesAlreadyCleared) eraseModuleCopies(store, module)
+    eraseLifecycleObservations(store, module)
     when (module) {
+        AndroidCollectionSource.UPLOAD_DIAGNOSTICS -> {
+            store.uploadServerDao().getConfiguredServer()?.let {
+                val owner = it.backupDestination
+                store.runInTransaction {
+                    store.uploadDiagnosticDao().eraseEnrollment(it.studyId, it.participantId)
+                    val sql = store.openHelper.writableDatabase
+                    sql.execSQL("DELETE FROM release_span WHERE destination=?", arrayOf(owner))
+                    sql.execSQL("DELETE FROM release_count WHERE destination=?", arrayOf(owner))
+                    for (prefix in listOf("dropped", "deleted", "confirmed:dropped", "confirmed:deleted", "release-count")) {
+                        sql.execSQL("DELETE FROM lifecycle_state WHERE key GLOB ?", arrayOf("$prefix:$owner:*"))
+                    }
+                }
+                clearAccessLossEpisodes(context)
+            }
+        }
         AndroidCollectionSource.USAGE_EVENTS -> {
             val db = ChronicleDb.getInstance(context)
             db.runInTransaction {
@@ -51,14 +66,8 @@ internal fun eraseModuleAuxiliaryState(context: Context, module: AndroidCollecti
         }
         AndroidCollectionSource.USER_IDENTIFICATION -> {
             checkLocalStoreWrite(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().remove(CURRENT_USER).commit())
-            val db = ChronicleDb.getInstance(context)
-            if (!queuesAlreadyCleared) db.runInTransaction {
-                eraseSharedQueueModule(db, module)
-                eraseSharedQueueModuleQuarantine(db, module)
-            }
         }
         AndroidCollectionSource.DEVICE_LIFECYCLE -> {
-            eraseLifecycleObservations(ChronicleDb.getInstance(context))
             listOf("chronicle_device_state", "chronicle_lifecycle_recorder").forEach {
                 checkLocalStoreWrite(context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit())
             }
@@ -76,6 +85,9 @@ internal fun eraseModuleAuxiliaryState(context: Context, module: AndroidCollecti
 internal fun eraseResearchSourceState(context: Context, pendingCutoffKey: String? = null) {
     clearAccessLossEpisodes(context)
     ServerRelease.clear(context)
+    HostedBuild.clear(context)
+    StudyPhoneSettings.clear(context)
+    SilenceForm.clear(context)
     CaptureRegistrationStatus.clear(context)
     val db = ChronicleDb.getInstance(context)
     if (pendingCutoffKey == null) db.lifecycleStateDao().clear()
@@ -99,3 +111,20 @@ internal fun eraseResearchSourceState(context: Context, pendingCutoffKey: String
     checkLocalStoreWrite(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().remove(LAST_USAGE_QUERY_TIMESTAMP).commit())
     eraseSurveyArtifacts(context)
 }
+
+private fun eraseModuleCopies(store: ChronicleDb, module: AndroidCollectionSource) {
+    store.runInTransaction {
+        store.openHelper.writableDatabase.execSQL("""DELETE FROM backup_copy WHERE queueKey NOT GLOB 'ACK:*' AND item IN
+            (SELECT item FROM backup_payload WHERE instr(sources,?)>0)""", arrayOf(",${module.id},"))
+        if (module in sharedQueueModules) {
+            eraseSharedQueueModule(store, module)
+            eraseSharedQueueModuleQuarantine(store, module)
+        }
+        store.pruneErasedSizeRetries()
+    }
+}
+
+private val sharedQueueModules = setOf(
+    AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.DEVICE_SETTINGS,
+    AndroidCollectionSource.BATTERY, AndroidCollectionSource.CONNECTIVITY,
+)

@@ -5,7 +5,12 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.android.UploadReceipt
 import com.openlattice.chronicle.collection.AndroidCollectionSource
-import com.openlattice.chronicle.collection.AndroidCollectionSource.*
+import com.openlattice.chronicle.collection.AndroidCollectionSource.BATTERY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_GRAVITY
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_GYROSCOPE
+import com.openlattice.chronicle.collection.AndroidCollectionSource.SENSOR_LIGHT
+import com.openlattice.chronicle.collection.AndroidCollectionSource.UPLOAD_DIAGNOSTICS
+import com.openlattice.chronicle.collection.AndroidCollectionSource.USAGE_EVENTS
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.DiagnosticDeliveryState
@@ -22,7 +27,11 @@ import com.openlattice.chronicle.models.ExtractedUsageEvent
 import java.time.OffsetDateTime
 import okhttp3.Headers
 import org.junit.After
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +48,16 @@ class BackupHoldsTest {
     private val second = server.copy(id = 2)
     private val mark = BackupResponse("12:3", "00000000/000000FF", null, false)
 
+    init { policy(UPLOAD_DIAGNOSTICS, false) }
+
+    @Test fun pressureStillReleasesCopiesWithoutReportingWhenDiagnosticsAreDeclined() = db.runInTransaction {
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(UPLOAD_DIAGNOSTICS.id, true, "DECLINED", null, false, 1))
+        save("private", USAGE_EVENTS)
+        assertEquals(1, db.releasePage(true))
+        assertEquals(0, count("release_span"))
+        assertEquals(0, count("release_count"))
+    }
+
     @After fun close() = db.close()
 
     private fun scalar(statement: String) = sql.query(statement).use { check(it.moveToFirst()); it.getString(0) }
@@ -50,11 +69,11 @@ class BackupHoldsTest {
         sql.execSQL("INSERT OR IGNORE INTO capture_order(queueKey) VALUES(?)", arrayOf(id))
         val holds = BackupHolds(db, owner)
         holds.observe(mark, true)
-        holds.save(id, id, 0, listOf(source), "2026-01-01T00:00:${time}Z", byteArrayOf(1), version, 2, mark)
+        holds.save(BackupRow(id, id, 0, listOf(source)), "2026-01-01T00:00:${time}Z", byteArrayOf(1), version, 2, mark)
         holds.settle()
     }
 
-    private fun release() = db.runInTransaction { releasePage(sql, true, 1) }
+    private fun release() = db.runInTransaction { db.releasePage(true, 1) }
 
     @Test fun partialUsageRecoverySurvivesCrashAndEmptyRead() {
         val retry = UsageWriteRetry(db, "scope", UsageClockFrame(1, 0))
@@ -116,7 +135,7 @@ class BackupHoldsTest {
     @Test fun releaseAtZeroCoverageStillProducesADeliverableReport() = db.runInTransaction {
         save("BATTERY:early", BATTERY)
         BackupHolds(db, server).observe(mark.copy(boundary = "00000000/00000000"), false)
-        assertEquals(1, releasePage(sql, true))
+        assertEquals(1, db.releasePage(true))
         val report = checkNotNull(db.pendingReleases(server))
         assertEquals("0/FF", report.releaseSpans.single().acceptMark)
         assertNull(report.releaseSpans.single().coveredThroughAtRelease)
@@ -176,7 +195,7 @@ class BackupHoldsTest {
         assertFalse(reopened.observe(late, false))
         assertThrows(IllegalStateException::class.java) { reopened.observe(late, true) }
         reopened.settle()
-        assertEquals(0, releasePage(sql, pressure = true))
+        assertEquals(0, db.releasePage(pressure = true))
         assertEquals(1, count("backup_payload"))
         assertEquals(0, count("release_count"))
     }
@@ -188,7 +207,7 @@ class BackupHoldsTest {
         BackupHolds(db, server).apply { observe(changed, true); settle() }
         BackupHolds(db, second).apply { observe(mark.copy(release = true), false); settle() }
         assertEquals(2, count("backup_copy"))
-        assertEquals(0, releasePage(sql, pressure = true))
+        assertEquals(0, db.releasePage(pressure = true))
         val first = BackupHolds(db, server)
         first.observe(changed.copy(boundary = "00000000/00000100", release = false), false)
         first.settle()
@@ -197,7 +216,7 @@ class BackupHoldsTest {
         assertEquals("01", scalar("SELECT hex(payload) FROM backup_payload"))
         val fresh = changed.copy(accepted = "00000000/00000101", release = false)
         first.observe(fresh, true)
-        first.save("a", "a", 0, listOf(USAGE_EVENTS), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, fresh)
+        first.save(BackupRow("a", "a", 0, listOf(USAGE_EVENTS)), "2026-01-01T00:00:10Z", byteArrayOf(1), 1, 2, fresh)
         first.settle()
         assertEquals(1, count("backup_copy WHERE lineage='13:1' AND accepted='00000000/00000101'"))
         first.observe(fresh.copy(boundary = "00000000/00000102"), false)
@@ -228,7 +247,7 @@ class BackupHoldsTest {
         val holds = BackupHolds(db, server)
         holds.observe(mark.copy(boundary = "00000000/00000100", release = true), false)
         holds.settle()
-        assertEquals(0, releasePage(sql, true))
+        assertEquals(0, db.releasePage(true))
         assertEquals(1, count("backup_copy"))
         holds.observe(mark.copy(lineage = "13:4"), false)
         val windows = QueueCaptureWindows(emptyList(), Long.MIN_VALUE, 0, emptyList())
@@ -253,7 +272,7 @@ class BackupHoldsTest {
         assertEquals(1, count("backup_copy WHERE item='BATTERY:x'"))
         val windows = QueueCaptureWindows(emptyList(), Long.MIN_VALUE, 0, emptyList())
         assertEquals("BATTERY:x", db.replayPage(server, UploadQueueTable.BATTERY, windows, 10).single().item)
-        assertEquals(1, releasePage(sql, true))
+        assertEquals(1, db.releasePage(true))
         assertEquals(1, count("backup_copy WHERE item='BATTERY:x'"))
         holds.reaccepted("BATTERY:x", mark.copy(accepted = "00000000/00000101"))
         holds.settle()
@@ -282,7 +301,7 @@ class BackupHoldsTest {
         BackupHolds(db, second).apply { observe(covered, false); settle() }
         first.settle()
         assertEquals(1, count("backup_copy"))
-        assertEquals(0, releasePage(sql, true))
+        assertEquals(0, db.releasePage(true))
         assertEquals(1, count("backup_payload"))
         first.reaccepted("BATTERY:x", mark.copy(accepted = "00000000/00000101"))
         first.settle()
@@ -313,6 +332,16 @@ class BackupHoldsTest {
         assertEquals(2, count("release_count"))
     }
 
+    private fun assertPendingDiagnostic(pending: UploadDiagnosticEntity) {
+        val outstanding = db.uploadDiagnosticDao().pending(server.studyId, server.participantId,
+            server.sourceRandomDeviceId, server.backupDestination).single()
+        assertEquals(pending.id, outstanding.id)
+        assertEquals(pending.count, outstanding.count)
+        assertEquals(2, count("backup_copy WHERE item='ACK:pending'"))
+        assertEquals("synthetic-receipt", db.decisionReceipt(server, 1, 2))
+        assertTrue(db.decisionDelivered(server, 1, 2))
+    }
+
     @Test fun releaseOlderAcknowledgmentsAfterDiagnosticsWithoutTouchingPendingCopiesOrReceipts() {
         val pending = UploadDiagnosticEntity("pending", server.studyId, server.participantId, server.sourceRandomDeviceId,
             server.backupDestination, "2026-01-01", "BATTERY", "issue", 7, "2026-01-01T00:00:10Z",
@@ -325,7 +354,7 @@ class BackupHoldsTest {
             db.recordDeletions(second, mapOf((BATTERY.id to "STOP") to 11))
             // An earlier pressure release contributes to this day's cumulative diagnostics total.
             save("DIAGNOSTICS:prior", UPLOAD_DIAGNOSTICS)
-            assertEquals(1, releasePage(sql, true))
+            assertEquals(1, db.releasePage(true))
             save("ACK:old", UPLOAD_DIAGNOSTICS)
             save("ACK:new", UPLOAD_DIAGNOSTICS)
             save("DIAGNOSTICS:old", UPLOAD_DIAGNOSTICS)
@@ -366,13 +395,7 @@ class BackupHoldsTest {
         db.confirmReleases(server, after, UploadReceipt(after.releaseSpans.map { it.id }.toSet(), emptySet(), 0), mark)
         assertNull(db.pendingReleases(server))
         assertEquals(peer, db.pendingReleases(second))
-        val outstanding = db.uploadDiagnosticDao().pending(server.studyId, server.participantId,
-            server.sourceRandomDeviceId, server.backupDestination).single()
-        assertEquals(pending.id, outstanding.id)
-        assertEquals(pending.count, outstanding.count)
-        assertEquals(2, count("backup_copy WHERE item='ACK:pending'"))
-        assertEquals("synthetic-receipt", db.decisionReceipt(server, 1, 2))
-        assertTrue(db.decisionDelivered(server, 1, 2))
+        assertPendingDiagnostic(pending)
     }
 
     @Test fun rankBeforeAgeAndConservativePolicyAcrossBothChanges() {
@@ -429,7 +452,7 @@ class BackupHoldsTest {
         assertEquals("x", page(server).single().evidence.rowId)
         assertTrue(page(server.copy(createdAt = "other")).isEmpty())
         assertTrue(page(server.copy(participantId = "other")).isEmpty())
-        assertEquals(0, releasePage(sql, true))
+        assertEquals(0, db.releasePage(true))
         holds.reaccepted("BATTERY:x", changed)
         assertEquals(1, count("backup_copy WHERE lineage='12:3'"))
         holds.observe(changed.copy(boundary = "00000000/00000100"), false)
@@ -438,7 +461,7 @@ class BackupHoldsTest {
         assertEquals(1, count("backup_copy WHERE lineage='12:3'"))
         holds.reaccepted("BATTERY:x", changed)
         assertEquals(1, count("backup_copy"))
-        assertEquals(1, releasePage(sql, true))
+        assertEquals(1, db.releasePage(true))
         assertEquals(second.backupDestination, scalar("SELECT destination FROM release_span"))
     }
 
@@ -451,7 +474,7 @@ class BackupHoldsTest {
         val start = OffsetDateTime.parse("2026-01-01T00:00:10Z").toInstant().toEpochMilli()
         val windows = QueueCaptureWindows(listOf(start..start + 2000), Long.MIN_VALUE, 0, emptyList())
         assertEquals("allowed", db.replayPage(server, UploadQueueTable.BATTERY, windows, 1).single().evidence.rowId)
-        assertEquals(0, releasePage(sql, true))
+        assertEquals(0, db.releasePage(true))
         assertEquals(2, count("backup_payload"))
     }
 
@@ -489,7 +512,7 @@ class BackupHoldsTest {
         val allowed = db.replayPage(server, UploadQueueTable.SENSOR, windows, 500) { it.evidence.rowId != "500" }
         assertEquals("next", allowed.single().evidence.rowId)
         assertEquals(502, count("backup_payload"))
-        assertEquals(0, releasePage(sql, true))
+        assertEquals(0, db.releasePage(true))
     }
 
     @Test fun replaySkipsAnImpossibleBurstSizeBeforeDecodingWithoutRemovingIt() = db.runInTransaction {
@@ -513,10 +536,10 @@ class BackupHoldsTest {
         save("SENSOR:b", SENSOR_GRAVITY)
         sql.execSQL("UPDATE capture_order SET burstSeq=1,burstSize=2")
         sql.execSQL("INSERT INTO backup_copy(item,destination,required) VALUES('SENSOR:b','other',1)")
-        assertEquals(0, releasePage(sql, true, 1))
+        assertEquals(0, db.releasePage(true, 1))
         assertEquals(2, count("backup_payload"))
         sql.execSQL("DELETE FROM backup_copy WHERE destination='other'")
-        assertEquals(2, releasePage(sql, true, 1))
+        assertEquals(2, db.releasePage(true, 1))
         assertEquals(0, count("backup_payload"))
         assertEquals("2", scalar("SELECT releasedUnconfirmed FROM release_count"))
     }
@@ -526,7 +549,7 @@ class BackupHoldsTest {
         val holds = BackupHolds(db, server)
         holds.observe(mark, true)
         db.recordDecisionDelivery(server, 3, 4)
-        holds.save("ACK:key", "ACK:key", 0, listOf(UPLOAD_DIAGNOSTICS), "2026-01-01T00:00:10Z",
+        holds.save(BackupRow("ACK:key", "ACK:key", 0, listOf(UPLOAD_DIAGNOSTICS)), "2026-01-01T00:00:10Z",
             "original decision".toByteArray(), 3, 4, mark)
         val row = UploadDiagnosticEntity("event", server.studyId, server.participantId, server.sourceRandomDeviceId,
             server.backupDestination, "2026-01-01", "BATTERY", "issue", 1, "2026-01-01T00:00:10Z",
@@ -540,7 +563,7 @@ class BackupHoldsTest {
         assertEquals("original decision", db.pendingCollectionAckDao().getAll().single().record)
         assertEquals("event", scalar("SELECT id FROM upload_diagnostics WHERE deliveryState='PENDING'"))
         assertEquals(1, count("upload_diagnostics WHERE deliveryState='DELIVERED'"))
-        assertEquals(1, releasePage(sql, true))
+        assertEquals(1, db.releasePage(true))
         assertEquals(2, count("backup_payload"))
     }
 

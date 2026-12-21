@@ -9,7 +9,6 @@ import android.content.IntentFilter
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.ListenableWorker
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.audit.AuditStores
@@ -53,22 +52,19 @@ class SurveyReminderDeliveryTest {
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
     }
 
-    // Flavors without participant-form reminders (Amazon) arm and post nothing.
     @Test fun appUsageReminderPostsWhileAnEndedDayIsUnanswered() =
-        assertEquals("Daily survey".takeIf { BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS },
+        assertEquals("Daily survey",
             deliverWithQuestionnairesOff(ParticipantFormKind.APP_USAGE, null))
 
     /** Reminders repeat only until every ended day is answered; the alarm keeps recurring for the next day. */
     @Test fun appUsageReminderStaysSilentOnceEveryDayIsAnswered() {
         assertEquals(null, deliverWithQuestionnairesOff(ParticipantFormKind.APP_USAGE, null, unansweredDays = false))
-        if (BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-            assertTrue(reminderAlarms(context).single().triggerAtMs > armedAt)
-        }
+        assertTrue(reminderAlarms(context).single().triggerAtMs > armedAt)
     }
 
     /** A reminder writes no research data; a full disk does not silence it. */
     @Test fun appUsageReminderPostsWhileResearchStorageIsRefused() =
-        assertEquals("Daily survey".takeIf { BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS },
+        assertEquals("Daily survey",
             deliverWithQuestionnairesOff(ParticipantFormKind.APP_USAGE, null, storageWhenFired = false))
 
     /** The survey asks who used a shared phone: an alarm armed before the phone stopped being shared posts nothing. */
@@ -102,7 +98,6 @@ class SurveyReminderDeliveryTest {
                     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
             }
         }
-        if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) return alarm?.let { "armed" }
         if (!sharedWhenFired) onPersistenceWorker {
             check(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().putBoolean(IDENTIFY_USER, false).commit())
         }

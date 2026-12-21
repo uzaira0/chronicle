@@ -11,6 +11,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.base.OK
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
 import com.openlattice.chronicle.collection.state.validateEnrollmentModulePartition
 import com.openlattice.chronicle.reserveEnrollment
@@ -51,7 +52,8 @@ class RefusedStatusPollTest {
     /** A real enrollment: reserved, sent, issued and acknowledged, then one usage row waiting for upload. */
     @Before fun enroll() {
         db = EnrollmentTestStores.install(context)
-        val preview = EnrollmentTestStores.enrollmentPreview()
+        val preview = EnrollmentTestStores.enrollmentPreview(
+            setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS))
         val settings = preview.manifest.collectionSettings
         reserveEnrollment(context, EnrollmentSubmission(
             preview = preview,

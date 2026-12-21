@@ -19,6 +19,7 @@ import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.InAppSectionSampleEntry
 import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
@@ -84,31 +85,37 @@ class ModuleQuarantineErasureTest {
         }
     }
 
-    @Test fun identificationDiscardRedactsLiveAndQuarantinedUsers() {
+    /** An App Usage row as the separation stores it: no answer, no section name ([asAppUsageRow]). */
+    private fun stored() = usage().asAppUsageRow()
+
+    @Test fun identificationDiscardClearsTheAnswerAndLeavesAppUsageRowsAlone() {
         EncryptedPrefsHelper.getEncryptedPrefs(context).edit().putString(CURRENT_USER, "identified-user").commit()
-        val raw = JsonSerializer.serializeQueueEntry(listOf(usage()))
+        val raw = JsonSerializer.serializeQueueEntry(listOf(stored()))
         quarantine("identified", raw)
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
         discard(AndroidCollectionSource.USER_IDENTIFICATION)
         Assert.assertFalse(EncryptedPrefsHelper.getEncryptedPrefs(context).contains(CURRENT_USER))
-        val live = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single()
-        assertEquals("", (JsonSerializer.deserializeQueueEntry(live.data).single() as ExtractedUsageEvent).user)
-        val kept = db.localDataQuarantineDao().get("dataQueue", "identified")!!
-        assertEquals("", (JsonSerializer.deserializeQueueEntry(kept.rawData).single() as ExtractedUsageEvent).user)
+        assertArrayEquals(raw, db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single().data)
+        assertArrayEquals(raw, db.localDataQuarantineDao().get("dataQueue", "identified")!!.rawData)
     }
 
-    @Test fun activityDiscardRedactsQuarantinedUsageAndLiveUsageTogether() {
-        val raw = JsonSerializer.serializeQueueEntry(listOf(usage()))
+    @Test fun activityDiscardClearsItsSectionsAndLeavesAppUsageRowsAlone() {
+        val raw = JsonSerializer.serializeQueueEntry(listOf(stored()))
         quarantine("usage", raw)
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
+        db.inAppSectionSampleDao().insertAll(listOf(InAppSectionSampleEntry("section-1", "example.app", 1,
+            "2026-09-28T10:00:00Z", "UTC", "MainActivity")))
+        assertEquals(1, sectionRows())
 
         discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
 
-        val kept = db.localDataQuarantineDao().get("dataQueue", "usage")!!
-        assertEquals(listOf(usage(null)), JsonSerializer.deserializeQueueEntry(kept.rawData).toList())
-        val live = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single()
-        assertEquals(listOf(usage(null)), JsonSerializer.deserializeQueueEntry(live.data).toList())
+        assertEquals(0, sectionRows())
+        assertArrayEquals(raw, db.localDataQuarantineDao().get("dataQueue", "usage")!!.rawData)
+        assertArrayEquals(raw, db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single().data)
     }
+
+    private fun sectionRows(): Int = db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM in_app_section_samples")
+        .use { it.moveToFirst(); it.getInt(0) }
 
     @Test fun lifecycleDiscardKeepsQuarantinedUsageOnlyRowUnchanged() {
         val raw = JsonSerializer.serializeQueueEntry(listOf(usage(null)))
@@ -123,15 +130,36 @@ class ModuleQuarantineErasureTest {
         quarantine("broken", "not json".toByteArray())
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, "not json".toByteArray()))
 
-        discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+        // A row it cannot read may hold an answer, so an identification discard deletes it.
+        discard(AndroidCollectionSource.USER_IDENTIFICATION)
 
         assertEquals(0, db.localDataQuarantineDao().count("dataQueue"))
         assertEquals(0, db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).size)
         assertNotNull(db.localDataQuarantineDao().get("battery_samples", "row-1"))
     }
 
+    @Test fun snapshotDiscardErasesOnlyTheOwnersLiveAndQuarantinedRows() {
+        val samples = listOf(0x10001, 0x10002, 0x10003, 0x10004, 0x10010, 0x10011, 0x10020, 0x10021, 0x10030)
+            .map { usage(null).copy(appPackageName = ANDROID_SYSTEM_PACKAGE, eventType = it, user = "") }
+        val raw = JsonSerializer.serializeQueueEntry(samples)
+        quarantine("mixed", raw)
+        db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
+        var kept = samples
+        for (source in listOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.DEVICE_SETTINGS,
+                AndroidCollectionSource.CONNECTIVITY)) {
+            discard(source)
+            kept = kept.filterNot { it.snapshotSource == source }
+            val live = db.queueEntryData().getNextEntries(10).single()
+            val held = db.localDataQuarantineDao().get("dataQueue", "mixed")!!
+            assertEquals(kept, JsonSerializer.deserializeQueueEntry(live.data).toList())
+            assertEquals(kept, JsonSerializer.deserializeQueueEntry(held.rawData).toList())
+        }
+        assertEquals(listOf(0x10030), kept.map { it.eventType })
+    }
+
     @Test fun usageDiscardKeepsLifecycleInMixedQuarantineAndDeletesUsageOnlyRow() {
-        val lifecycle = usage(null).copy(appPackageName = ANDROID_SYSTEM_PACKAGE, interactionType = INTERACTION_BATTERY_LOW)
+        val lifecycle = usage(null).copy(appPackageName = ANDROID_SYSTEM_PACKAGE, interactionType = INTERACTION_BATTERY_LOW,
+            eventType = fromInteractionType(INTERACTION_BATTERY_LOW))
         quarantine("mixed", JsonSerializer.serializeQueueEntry(listOf(usage(), lifecycle)))
         quarantine("usage", JsonSerializer.serializeQueueEntry(listOf(usage())))
 
@@ -143,7 +171,11 @@ class ModuleQuarantineErasureTest {
     }
 
     @Test fun quarantineFailureRollsBackSharedLiveQueueErasure() {
-        val raw = JsonSerializer.serializeQueueEntry(listOf(usage()))
+        val setting = usage(null).copy(appPackageName = ANDROID_SYSTEM_PACKAGE, user = "",
+            eventType = listOf(0x10001, 0x10002, 0x10003, 0x10004, 0x10010, 0x10011, 0x10020, 0x10021, 0x10030)
+                .first { usage(null).copy(appPackageName = ANDROID_SYSTEM_PACKAGE, eventType = it).snapshotSource ==
+                    AndroidCollectionSource.DEVICE_SETTINGS })
+        val raw = JsonSerializer.serializeQueueEntry(listOf(stored(), setting))
         quarantine("usage", raw)
         db.queueEntryData().insertEntry(QueueEntry(1_000, 1, raw))
         db.openHelper.writableDatabase.execSQL(
@@ -151,7 +183,7 @@ class ModuleQuarantineErasureTest {
         )
 
         assertThrows(SQLiteException::class.java) {
-            discard(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
+            discard(AndroidCollectionSource.DEVICE_SETTINGS)
         }
 
         assertArrayEquals(raw, db.localDataQuarantineDao().get("dataQueue", "usage")!!.rawData)

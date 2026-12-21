@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.storage
 
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -46,6 +47,8 @@ data class UploadDiagnosticEntity(
     val deliveryState: DiagnosticDeliveryState = DiagnosticDeliveryState.PENDING,
     /** Retired with merging and always false; kept so schema version 1, shipped in build 79, keeps its identity. */
     val sealedForUpload: Boolean = false,
+    /** What this occurrence was beyond its code (Chronicle Diagnostics, 19 Dec); null for older issue codes. */
+    @Embedded val detail: DiagnosticDetail? = null,
 ) {
     fun settled(outcome: DiagnosticDeliveryState) = copy(deliveryState = outcome.asOutcome())
 }

@@ -11,8 +11,7 @@ import com.openlattice.chronicle.storage.UploadQueueTable
 /** A module this distribution does not support keeps its queue; it is never sent. */
 internal object DistributionUploadPolicy {
     val held: Set<AndroidCollectionSource> get() = AndroidCollectionSource.entries.filterNot(DistributionModulePolicy::supports).toSet()
-    val sharedHeld: Set<AndroidCollectionSource> get() = held.filterTo(linkedSetOf()) { it in setOf(AndroidCollectionSource.USAGE_EVENTS,
-        AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, AndroidCollectionSource.USER_IDENTIFICATION) }
+    val sharedHeld: Set<AndroidCollectionSource> get() = held.intersect(sharedUsageSources)
     val heldSensorTypes: List<String> get() = held.mapNotNull { it.sensorType?.name }
 
     fun allows(module: AndroidCollectionSource): Boolean = module !in held

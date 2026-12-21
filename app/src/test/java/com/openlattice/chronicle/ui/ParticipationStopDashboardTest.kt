@@ -55,7 +55,7 @@ class ParticipationStopDashboardTest {
         val stop = ParticipationStop.of(ParticipationStatus.NOT_ENROLLED)
         assertEquals(ParticipationStop.ENDED, stop)
         assertEquals(
-            "Participant\np\nThe study team ended your participation. Data collection has stopped.",
+            "The study team ended your participation. Data collection has stopped.",
             context.getString(stop!!.copy.participant, "p"),
         )
         assertEquals(context.getString(R.string.server_health_not_enrolled), serverHealth(ParticipationStatus.NOT_ENROLLED))
@@ -69,7 +69,7 @@ class ParticipationStopDashboardTest {
         val stop = ParticipationStop.of(ParticipationStatus.COLLECTION_COMPLETED)
         assertNotNull(stop)
         assertEquals(
-            "Participant\np\nThe study team marked your participation complete. Data collection has stopped.",
+            "The study team marked your participation complete. Data collection has stopped.",
             context.getString(stop!!.copy.participant, "p"),
         )
         assertEquals(
@@ -90,7 +90,7 @@ class ParticipationStopDashboardTest {
         val stop = ParticipationStop.of(ParticipationStatus.PAUSED)
         assertEquals(ParticipationStop.PAUSED, stop)
         assertEquals(
-            "Participant\np\nThe study team paused your participation. Data collection is paused until they resume it.",
+            "The study team paused your participation. Data collection is paused until they resume it.",
             context.getString(stop!!.copy.participant, "p"),
         )
         assertEquals(

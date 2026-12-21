@@ -16,18 +16,27 @@ import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.INVALID_STUDY_ID
+import com.openlattice.chronicle.preferences.SecurePreferencesUnavailableException
 import com.openlattice.chronicle.preferences.SensorSettings
 import com.openlattice.chronicle.serialization.ChronicleJson
+import com.openlattice.chronicle.services.upload.HostedBuild
+import com.openlattice.chronicle.services.upload.ServerRelease
+import com.openlattice.chronicle.services.upload.ServerUpdateNote
 import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.UploadStatsEntity
 import com.openlattice.chronicle.storage.ServerHealthStatus
 import com.openlattice.chronicle.storage.UploadServerEntity
-import com.openlattice.chronicle.storage.UploadStatsEntity
+import com.openlattice.chronicle.services.upload.UploadTodaySummary
+import com.openlattice.chronicle.services.upload.UploadFailureCounts
+import com.openlattice.chronicle.services.upload.UploadSuccessCounts
 import com.openlattice.chronicle.storage.healthStatus
+import com.openlattice.chronicle.utils.UploadTimes
 import com.openlattice.chronicle.utils.Utils
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import java.time.OffsetDateTime
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -58,6 +67,13 @@ internal fun <T> CoroutineScope.refreshDashboardCard(read: () -> T, bind: (T?) -
         delay(DASHBOARD_REFRESH_MS)
     }
 }
+
+/** A newer [build] of the app on the enrolled server's download [page]. */
+internal data class HostedUpdate(val build: Int, val page: String)
+
+/** What the participant reads, on Overview and on Uploads, while uploads wait for the study server. */
+internal fun serverHoldMessage(note: ServerUpdateNote): Int =
+    if (note.older) R.string.server_health_server_older else R.string.server_health_server_refused
 
 internal data class DashboardEnrollment(val studyId: UUID?, val participantId: String, val stop: ParticipationStop?)
 
@@ -117,6 +133,7 @@ data class CollectionStatusSummary(
     val waitingReview: Int,
     val disabled: Int,
     val message: String,
+    val showCounts: Boolean = false,
 )
 
 data class SensorDashboardSummary(
@@ -133,6 +150,14 @@ data class ServerHealthSummary(
     val message: String,
 )
 
+data class UploadDay(val date: String, val counts: UploadTodaySummary)
+
+internal fun UploadStatsEntity.toUploadDay() =
+    UploadDay(date, UploadTodaySummary(
+        UploadSuccessCounts(usageEventsUploaded, sensorSamplesUploaded, batterySamplesUploaded),
+        UploadFailureCounts(usageUploadFailures, sensorUploadFailures, batteryUploadFailures),
+    ))
+
 data class UploadServerSummary(
     val id: Long,
     val name: String,
@@ -140,7 +165,7 @@ data class UploadServerSummary(
     val enabled: Boolean,
     val healthLabel: String,
     val lastSuccess: String?,
-    val history: List<String>,
+    val history: List<UploadDay>,
     val usageItemsUploaded: Int = 0,
     val usageFailedAttempts: Int = 0,
     val sensorItemsUploaded: Int = 0,
@@ -170,10 +195,13 @@ object DashboardDataRepository {
     internal fun collectionModules(context: Context): List<CollectionModuleState> =
         CollectionLoopStore.of(context).loadAll().values.toList()
 
+    internal fun studyUploadKinds(context: Context): Set<Int> =
+        studyUploadKinds(collectionModules(context).filter { it.serverEnabled && !it.unavailable }.map { it.moduleId }.toSet())
+
     internal fun lastUpload(context: Context): String {
         val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()
         // The preference timestamp predates sensor and battery uploads.
-        return server?.let(::latestSuccess) ?: Utils.getLastUpload(context)
+        return server?.let(::latestSuccess) ?: UploadTimes.getLastUpload(context)
     }
 
     internal fun serverHealth(context: Context): ServerHealthSummary = loadServerHealth(
@@ -188,53 +216,7 @@ object DashboardDataRepository {
         val server = db.uploadServerDao().getConfiguredServer() ?: return emptyList()
         val stop = enrollment(context).stop
         val health = loadServerHealth(context, listOf(server), hasValidatedInternet(context), stop)
-        return listOf(loadServerSummary(context, db, server, health, stop, includeHistory))
-    }
-
-    internal fun uploadDiagnostics(context: Context): List<LocalUploadIssueBucket>? = try {
-        LocalUploadDiagnosticsStore.of(context).recent()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Exception) {
-        Log.e("DashboardDataRepository", "Upload diagnostics unavailable", error)
-        null
-    }
-
-    private fun loadServerSummary(
-        context: Context,
-        db: ChronicleDb,
-        server: UploadServerEntity,
-        health: ServerHealthSummary,
-        participationStop: ParticipationStop?,
-        includeHistory: Boolean,
-    ): UploadServerSummary {
-        val disclosure = parseDisclosure(server.studyDisclosureJson)
-        return UploadServerSummary(
-            id = server.id,
-            name = server.name,
-            url = server.url,
-            enabled = server.enabled,
-            healthLabel = health.message,
-            lastSuccess = latestSuccess(server),
-            usageItemsUploaded = server.usageUploadSuccessCount,
-            usageFailedAttempts = server.usageUploadFailureCount,
-            sensorItemsUploaded = server.sensorUploadSuccessCount,
-            sensorFailedAttempts = server.sensorUploadFailureCount,
-            batteryItemsUploaded = server.batteryUploadSuccessCount,
-            batteryFailedAttempts = server.batteryUploadFailureCount,
-            history = if (includeHistory) {
-                db.uploadStatsDao().getRecentStats(server.id, "${server.id}:${server.createdAt}", 7).map { stat ->
-                    formatDailyUploadStats(stat, BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS, context.copyResolver())
-                }
-            } else emptyList(),
-            responsibleInstitution = disclosure?.participantPolicy?.responsibleInstitution,
-            researchContact = disclosure?.participantPolicy?.researchContact,
-            privacyPolicyUrl = disclosure?.participantPolicy?.privacyPolicyUrl,
-            disclosureVersion = disclosure?.participantPolicy?.version,
-            withdrawalUrl = disclosure?.participantPolicy?.withdrawalUrl,
-            policyEffectiveAt = disclosure?.participantPolicy?.effectiveAt?.let(Utils::formatPolicyDate),
-            participationStop = participationStop,
-        )
+        return listOf(loadServerSummary(db, server, health, stop, includeHistory))
     }
 
     internal fun collectionSummary(
@@ -243,7 +225,7 @@ object DashboardDataRepository {
         stop: ParticipationStop?,
     ): CollectionStatusSummary {
         if (stop != null) return CollectionStatusSummary(0, 0, 0, context.getString(stop.copy.status))
-        return try {
+        return recoverLocalFailure({
             if (StorageAdmission.isPaused(context)) {
                 return CollectionStatusSummary(0, 0, 0, context.getString(R.string.collection_paused_storage))
             }
@@ -259,15 +241,15 @@ object DashboardDataRepository {
                     active = active,
                     waitingReview = waitingReview,
                     disabled = disabled,
-                    message = (if (halted) context.getString(R.string.ds_status_paused_required) + "\n" else "") + context.getString(
-                        R.string.collection_status_counts,
-                        active,
-                        waitingReview,
-                        disabled,
-                    ) + if (unavailable == 0) "" else "\n" + context.getString(R.string.collection_build_unavailable_count, unavailable),
+                    showCounts = true,
+                    message = listOfNotNull(
+                        if (halted) context.getString(R.string.ds_status_paused_required) else null,
+                        if (unavailable > 0) context.getString(R.string.collection_build_unavailable_count, unavailable) else null,
+                    ).joinToString("\n"),
                 )
             }
-        } catch (e: Exception) {
+        }) { error ->
+            Log.w("DashboardDataRepository", "Collection status unavailable", error)
             CollectionStatusSummary(0, 0, 0, context.getString(R.string.collection_status_unavailable))
         }
     }
@@ -299,12 +281,20 @@ object DashboardDataRepository {
         // The server rejects a not-enrolled device's uploads; those failures say nothing about its health.
         participationStop?.copy?.serverHealth?.let { return ServerHealthSummary(servers.size, context.getString(it)) }
         val enabled = servers.filter { it.enabled }
-        if (enabled.isEmpty()) {
-            return ServerHealthSummary(servers.size, context.getString(R.string.server_health_all_disabled))
+        if (enabled.isEmpty() || !online) {
+            // While offline the failure counters still read as healthy because uploads wait for a network.
+            val status = if (enabled.isEmpty()) R.string.server_health_all_disabled else R.string.server_health_offline
+            return ServerHealthSummary(servers.size, context.getString(status))
         }
-        // Failure counters move only when an upload runs, and uploads wait for a network, so
-        // offline the counters still read as healthy. Say what is known instead.
-        if (!online) return ServerHealthSummary(servers.size, context.getString(R.string.server_health_offline))
+        // The server is older than this app or refused a whole upload request: nothing is lost and nothing is asked of
+        // the participant, so this is said in place of the failure counters' reading. Without the secure store that
+        // holds the note, the counters still say what is known.
+        val note = try {
+            ServerRelease.note(context, enabled.first())
+        } catch (_: SecurePreferencesUnavailableException) {
+            null
+        }
+        note?.let { return ServerHealthSummary(servers.size, context.getString(serverHoldMessage(it))) }
         val unhealthy = enabled.filter {
             val health = it.healthStatus()
             health != ServerHealthStatus.HEALTHY && health != ServerHealthStatus.UNKNOWN
@@ -325,6 +315,65 @@ object DashboardDataRepository {
         }
         return ServerHealthSummary(servers.size, message)
     }
+}
+
+/** Why uploads wait for the study server, for Uploads → Details; null when they do not. */
+internal fun serverUpdateNote(context: Context): ServerUpdateNote? =
+    ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()?.let { ServerRelease.note(context, it) }
+
+/**
+ * The newer build the enrolled server hosts for a copy of the app Google Play did not install, with the page to get
+ * it from. Asks the server when a day has passed since its last answer, so call this off the main thread.
+ */
+internal fun hostedUpdate(context: Context): HostedUpdate? {
+    val server = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() ?: return null
+    HostedBuild.refresh(context, server.url)
+    val build = HostedBuild.offered(context, server.url) ?: return null
+    return HostedUpdate(build, HostedBuild.page(server.url) ?: return null)
+}
+
+internal fun uploadDiagnostics(context: Context): List<LocalUploadIssueBucket>? = recoverLocalFailure({
+    LocalUploadDiagnosticsStore.of(context).recent()
+}) { error ->
+    if (error is CancellationException) throw error
+    Log.e("DashboardDataRepository", "Upload diagnostics unavailable", error)
+    null
+}
+
+private fun loadServerSummary(
+    db: ChronicleDb,
+    server: UploadServerEntity,
+    health: ServerHealthSummary,
+    participationStop: ParticipationStop?,
+    includeHistory: Boolean,
+): UploadServerSummary {
+    val disclosure = parseDisclosure(server.studyDisclosureJson)
+    return UploadServerSummary(
+        id = server.id,
+        name = server.name,
+        url = server.url,
+        enabled = server.enabled,
+        healthLabel = health.message,
+        lastSuccess = latestSuccess(server),
+        usageItemsUploaded = server.usageUploadSuccessCount,
+        usageFailedAttempts = server.usageUploadFailureCount,
+        sensorItemsUploaded = server.sensorUploadSuccessCount,
+        sensorFailedAttempts = server.sensorUploadFailureCount,
+        batteryItemsUploaded = server.batteryUploadSuccessCount,
+        batteryFailedAttempts = server.batteryUploadFailureCount,
+        history = if (includeHistory) {
+            db.uploadStatsDao().getRecentStats(server.id, "${server.id}:${server.createdAt}", 7).map { stat ->
+                stat.toUploadDay()
+            }
+        } else emptyList(),
+        responsibleInstitution = disclosure?.participantPolicy?.responsibleInstitution,
+        researchContact = disclosure?.participantPolicy?.researchContact,
+        privacyPolicyUrl = disclosure?.participantPolicy?.privacyPolicyUrl,
+        disclosureVersion = disclosure?.participantPolicy?.version,
+        withdrawalUrl = disclosure?.participantPolicy?.withdrawalUrl,
+        policyEffectiveAt = disclosure?.participantPolicy?.effectiveAt?.let(Utils::formatPolicyDate),
+        participationStop = participationStop,
+    )
 }
 
 private fun participationStop(context: Context, enrollment: EnrollmentSettings, studyId: UUID?): ParticipationStop? {
@@ -366,44 +415,6 @@ internal fun latestUploadSuccessTime(rawTimes: Iterable<String?>): String? =
             runCatching { OffsetDateTime.parse(value) }.getOrNull()?.let { parsed -> parsed to value }
         }
     }.maxByOrNull { (parsed, _) -> parsed }?.second
-
-/** English fallback for the daily upload-history line; screens pass [Context.copyResolver]. */
-private val ENGLISH_UPLOAD_STATS: CopyResolver = englishCopy(
-    mapOf(
-        R.string.upload_stats_daily_research to "%s: success %d usage, %d sensors, %d battery; failures %d/%d/%d",
-        R.string.upload_stats_daily to "%s: success %d usage, %d battery; failures %d/%d",
-    ),
-)
-
-internal fun formatDailyUploadStats(
-    stat: UploadStatsEntity,
-    includeRestricted: Boolean,
-    copy: CopyResolver = ENGLISH_UPLOAD_STATS,
-): String = if (includeRestricted) {
-    copy(
-        R.string.upload_stats_daily_research,
-        arrayOf<Any>(
-            stat.date,
-            stat.usageEventsUploaded,
-            stat.sensorSamplesUploaded,
-            stat.batterySamplesUploaded,
-            stat.usageUploadFailures,
-            stat.sensorUploadFailures,
-            stat.batteryUploadFailures,
-        ),
-    )
-} else {
-    copy(
-        R.string.upload_stats_daily,
-        arrayOf<Any>(
-            stat.date,
-            stat.usageEventsUploaded,
-            stat.batterySamplesUploaded,
-            stat.usageUploadFailures,
-            stat.batteryUploadFailures,
-        ),
-    )
-}
 
 /** Resource id of the participant-facing label for a derived server health status. */
 internal fun ServerHealthStatus.labelRes(): Int = when (this) {

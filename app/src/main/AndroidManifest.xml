@@ -33,6 +33,11 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Settings History records which app is the home screen; Android 11+ resolves it only for a declared query. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <application
@@ -52,7 +57,12 @@
             android:name="com.bcm.chronicle.APPROVED_MODULE_REGISTRY_SHA256"
             android:value="${approvedModuleRegistrySha256}" />
         <activity
-            android:name=".UserIdentificationActivity"
+            android:name=".UserIdentificationActivity" android:theme="@style/AppTheme.NoActionBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="" />
+        <activity
+            android:name=".SilenceFormActivity" android:theme="@style/AppTheme.NoActionBar"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="" />
@@ -72,7 +82,7 @@
             android:excludeFromRecents="true"
             android:theme="@style/AppTheme.NoActionBar" />
         <activity
-            android:name=".Enrollment"
+            android:name=".Enrollment" android:theme="@style/AppTheme.NoActionBar"
             android:exported="true"
             android:launchMode="singleTask"
             android:parentActivityName=".MainActivity">
@@ -93,17 +103,17 @@
             android:label="@string/settings_open_source_licenses"
             android:parentActivityName=".MainActivity" />
         <activity
-            android:name=".ServerEnrollmentActivity"
+            android:name=".ServerEnrollmentActivity" android:theme="@style/AppTheme.NoActionBar"
             android:label="@string/title_server_settings"
             android:parentActivityName=".MainActivity" />
         <activity
-            android:name=".PermissionActivity"
+            android:name=".PermissionActivity" android:theme="@style/AppTheme.NoActionBar"
             android:parentActivityName=".MainActivity" />
         <activity
-            android:name="com.openlattice.chronicle.services.notifications.NotificationPermissionActivity"
+            android:name="com.openlattice.chronicle.services.notifications.NotificationPermissionActivity" android:theme="@style/AppTheme.NoActionBar"
             android:parentActivityName=".MainActivity" />
         <activity
-            android:name="com.openlattice.chronicle.collection.state.CollectionOrientationActivity"
+            android:name="com.openlattice.chronicle.collection.state.CollectionOrientationActivity" android:theme="@style/AppTheme.NoActionBar"
             android:exported="false"
             android:label="@string/orientation_action_title" />
         <activity
@@ -114,7 +124,7 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
-            android:name=".StudyDisclosureActivity"
+            android:name=".StudyDisclosureActivity" android:theme="@style/AppTheme.NoActionBar"
             android:exported="false"
             android:label="@string/disclosure_before_you_join" />
         <activity android:name=".PlatformPolicyActivity" android:exported="false"
@@ -169,7 +179,8 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Researchers need to prompt at every unlock to determine whether
-target user or other is using the device."/>
+target user or other is using the device, and to record battery, charging, Battery Saver, network, airplane mode,
+user switch, clock and Doze changes at the time they happen during an enrolled study."/>
         </service>
         <service
             android:name=".services.sensors.HardwareSensorService"

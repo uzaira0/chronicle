@@ -55,6 +55,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationManager
 import org.w3c.dom.Element
 
 /** Runs the actual builders while Android still exposes English resources and no per-app override. */
@@ -112,9 +115,24 @@ class LockedBootNotificationLocaleTest {
         } finally { controller.destroy() }
     }
 
+    @Implements(NotificationManager::class)
+    class PromptManager : ShadowNotificationManager() {
+        companion object { @Volatile var inTransaction: Boolean? = null }
+
+        @Implementation override fun notify(tag: String?, id: Int, notification: Notification) {
+            if (tag == IDENTIFY_USER_NOTIFICATION_TAG) {
+                inTransaction = ChronicleDb.getInstance(ApplicationProvider.getApplicationContext()).inTransaction()
+            }
+            super.notify(tag, id, notification)
+        }
+    }
+
+    @Config(shadows = [PromptManager::class])
     @Test fun identifyUserPrompt() {
+        PromptManager.inTransaction = null
         deliverBroadcast(UnlockDeviceReceiver(), Intent(Intent.ACTION_USER_PRESENT))
         assertCopy(posted(), R.string.on_wake_notification_title, R.string.on_wake_notification_message)
+        assertEquals("Prompt diagnostics must not start under Room's writer", false, PromptManager.inTransaction)
     }
 
     @Test fun storagePauseNotice() {

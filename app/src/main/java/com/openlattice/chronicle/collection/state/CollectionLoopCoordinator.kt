@@ -2,6 +2,9 @@ package com.openlattice.chronicle.collection.state
 
 import android.app.PendingIntent
 import android.content.Context
+import com.openlattice.chronicle.services.upload.BackupRow
+import com.openlattice.chronicle.utils.recoverLocalFailure
+import com.openlattice.chronicle.utils.recoverCallFailure
 import com.openlattice.chronicle.services.upload.BackupHolds
 import com.openlattice.chronicle.services.upload.BackupResponse
 import android.content.Intent
@@ -22,7 +25,6 @@ import com.openlattice.chronicle.collection.ConsentTrigger
 import com.openlattice.chronicle.collection.DistributionRestrictedRuntime
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.InteractionPolicy
-import com.openlattice.chronicle.collection.capability.DistributionChannel
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.capability.CollectionCapabilityResolver
 import com.openlattice.chronicle.collection.device.AndroidAppNetworkUsageSource
@@ -63,6 +65,8 @@ import com.openlattice.chronicle.services.usage.UsageModuleCollectionDelegate
 import com.openlattice.chronicle.services.withdrawal.WithdrawalState
 import com.openlattice.chronicle.services.withdrawal.WithdrawalStateStore
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.UploadQueueTable
+import com.openlattice.chronicle.collection.identification.OPEN_SHARED_DEVICE_SPAN_KEY
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.eraseSensorType
 import com.openlattice.chronicle.storage.nextDecisionSeq
@@ -115,13 +119,6 @@ private fun unavailableCollectionSources(
 }
 
 internal fun requireSupportedCollectionPolicies(fetched: AndroidCollectionSettings) {
-    val distribution = DistributionChannel.current()
-    if (distribution.minimalPublic) {
-        require(fetched.effectiveSources().getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled) {
-            "${distribution.name.lowercase()} release requires disclosed upload diagnostics"
-        }
-    }
-
     fetched.effectiveSources().forEach { (moduleId, setting) ->
         // effectiveSources() keeps a collectionCadence only on a source whose ontology options accept one.
         val cadence = setting.collectionCadence ?: return@forEach
@@ -170,8 +167,8 @@ internal fun enrollmentModulePartition(
     val enabled = fetched.effectiveEnabledSources()
     val unavailable = unavailableCollectionSources(fetched, availableSensorModules).keys
     // The orientation wizard intentionally presents only modules whose runtime collection seam is
-    // participant-controlled. Enabled operational modules (for example upload telemetry and sensor
-    // availability) are instead covered by the affirmative study-level disclosure immediately
+    // participant-controlled. Enabled operational modules (sensor availability and questionnaire
+    // reminders) are instead covered by the affirmative study-level disclosure immediately
     // before that wizard. Include those acknowledged modules in the exhaustive server evidence,
     // while leaving every ACK-gated, available module dependent on an explicit wizard decision.
     val studyDisclosureAccepted = enabled - CollectionStateMachine.ACK_GATED_MODULES - unavailable
@@ -274,10 +271,11 @@ class CollectionLoopCoordinator(context: Context) {
                     deferredServerIds += server.id
                     return@forEach
                 }
-                try {
+                runCatching {
                     report(eligible, studyId, validAcknowledgment)
                     removedStableKeys += record.stableKey()
-                } catch (e: Exception) {
+                }.onFailure { e ->
+                    if (e !is Exception) throw e
                     if (isPermanentAckRejection(e)) {
                         // E3: the server will never take this acknowledgment; later decisions must not wait behind it.
                         onRejected(eligible, e)
@@ -367,9 +365,9 @@ class CollectionLoopCoordinator(context: Context) {
     }
 
     private fun fetchCollectionSettings(server: UploadServerEntity, studyId: UUID): AndroidCollectionSettings? =
-        try {
+        recoverCallFailure({
             UploadWorker.getChronicleStudyApi(server.url).getAndroidCollectionSettings(studyId)
-        } catch (e: Exception) {
+        }) { e ->
             Log.w(TAG, "Failed to fetch data collection settings; will retry", e)
             null
         }
@@ -381,7 +379,7 @@ class CollectionLoopCoordinator(context: Context) {
         fetched: AndroidCollectionSettings,
     ): SettingsApplicationOutcome {
         var outcome = SettingsApplicationOutcome.RETRY
-        try {
+        recoverLocalFailure({
             ResearchPersistenceGate.stop(ResearchPersistenceGate.PrivacyOperation(ResearchPersistenceGate.PrivacyOperationKind.SETTINGS_APPLY,
                 ResearchErasureFence.enrollmentKey(expected), ResearchErasureFence.enrollmentKey(expected)),
                 completed = { outcome == SettingsApplicationOutcome.APPLIED }) {
@@ -432,7 +430,7 @@ class CollectionLoopCoordinator(context: Context) {
                 EnrolledWork.reconcile(appContext, refreshSettings = false)
                 outcome = SettingsApplicationOutcome.APPLIED
             }
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Collection settings response could not be applied", error)
         }
         return outcome
@@ -465,9 +463,9 @@ class CollectionLoopCoordinator(context: Context) {
      * Do not take USAGE_POLL_LOCK inside the stop: its holder may be waiting for the barrier's read side.
      */
     private fun collectUnreadUsage() {
-        try {
+        recoverLocalFailure({
             UsageModuleCollectionDelegate(appContext).execute()
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(TAG, "Unread usage could not be queued under the current settings revision", error)
         }
     }
@@ -649,8 +647,6 @@ class CollectionLoopCoordinator(context: Context) {
         // sensor the hardware lacks (e.g. a Samsung-only sensor on a Pixel) must not get a step.
         val (_, resolved) = resolveCollectableSettings(fetched, unavailable.keys)
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolved, fetched.settingsVersion)
-        // Present sensor steps in ontology order (SENSOR_SOURCES). Non-sensor sources get rank -1 and keep their
-        // relative order ahead of the sensors via the stable sort.
         return ConsentPlan.fromTransitions(transitions, healthConnectRecordTypes)
     }
 
@@ -762,13 +758,13 @@ class CollectionLoopCoordinator(context: Context) {
         )
         // Close every module gate before installing any newly accepted runtime scope. This also
         // makes same-study credential refreshes fail closed if the process stops midway.
-        val gatesClosed = try {
+        val gatesClosed = recoverLocalFailure({
             ResearchPersistenceGate.stop {
                 store.save(transitions.map { it.newState })
                 collectorRuntime.persistHealthConnectScope(resolved)
             }
             true
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Failed to persist the initial Health Connect scope", e)
             false
         }
@@ -821,7 +817,7 @@ class CollectionLoopCoordinator(context: Context) {
             }
             DecisionReportOutcome(allDelivered = retryPendingCollectionAcks(provisionalEnrollmentServer), retryDurable = true)
         } }
-        return try {
+        return recoverCallFailure({
             val admitted = if (provisionalEnrollmentServer == null) {
                 ResearchPersistenceGate.runIfEnrollmentConfigured(appContext, operation)
             } else {
@@ -832,7 +828,7 @@ class CollectionLoopCoordinator(context: Context) {
                 )
             }
             admitted ?: DecisionReportOutcome(allDelivered = false, retryDurable = false)
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Collection decision report admission failed", e)
             DecisionReportOutcome(allDelivered = false, retryDurable = false)
         }
@@ -843,9 +839,9 @@ class CollectionLoopCoordinator(context: Context) {
         val retryDurable: Boolean,
     )
 
-    private fun primaryServer(): UploadServerEntity? = try {
+    private fun primaryServer(): UploadServerEntity? = recoverLocalFailure({
         exactActiveEnrollmentServer(appContext, ChronicleDb.getInstance(appContext))
-    } catch (e: Exception) {
+    }) { e ->
         Log.e(TAG, "Failed to resolve the active enrollment server", e)
         null
     }
@@ -854,15 +850,15 @@ class CollectionLoopCoordinator(context: Context) {
         listOfNotNull(primaryServer())
 
     private fun retryPendingCollectionAcks(provisionalEnrollmentServer: UploadServerEntity? = null): Boolean {
-        val queue = try {
+        val queue = recoverLocalFailure({
             CollectionAckRetryQueue.of(appContext)
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Failed to open pending collection decision store", e)
             return false
         }
         // A cancel this ack learns of ends the enrollment, which needs the stop, so it is handled after the lease.
         var failure: Triple<UploadServerEntity, Long, Exception>? = null
-        return try {
+        return recoverCallFailure({
             val operation = { UploadQueueSingleFlight.withExclusiveMutation {
                 val generation = ResearchErasureFence(appContext).settingsGeneration()
                 // Load under the enrollment read lease. Withdrawal clears this durable queue
@@ -876,40 +872,17 @@ class CollectionLoopCoordinator(context: Context) {
                     servers = allServers(appContext),
                     provisionalEnrollmentServer = provisionalEnrollmentServer,
                     report = { server, studyId, acknowledgment ->
-                        val (receipt, backup) = BackupResponse.readDecision(acknowledgment) {
-                            UploadWorker.getChronicleStudyApi(server.url).reportCollectionAck(
-                                studyId, server.participantId, server.sourceRandomDeviceId, server.apiKey, acknowledgment)
-                        }
-                        val record = pending.single { it.isBoundTo(server) && it.toAcknowledgmentOrNull() == acknowledgment }
-                        val db = ChronicleDb.getInstance(appContext)
-                        db.runInTransaction {
-                            val holds = BackupHolds(db, server)
-                            if (holds.observe(backup, upload = true)) {
-                                val key = "ACK:${record.stableKey()}"
-                                holds.save(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS), record.acknowledgedAt,
-                                    JsonSerializer.toJson(record).toByteArray(),
-                                    record.settingsVersion, record.decisionSeq, checkNotNull(backup))
-                                holds.settle()
-                            }
-                            if (record.settingsVersion != null && record.decisionSeq != null) {
-                                db.recordDecisionDelivery(server, record.settingsVersion, record.decisionSeq, receipt)
-                            }
-                            db.openHelper.writableDatabase.execSQL("DELETE FROM pending_collection_acks WHERE stableKey=?",
-                                arrayOf(record.stableKey()))
-                            if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
-                                CollectionAckRetryQueue.markEnrollmentDelivered(appContext, server)
-                            }
-                        }
+                        deliverPendingAck(appContext, pending, server, studyId, acknowledgment)
                     },
                     onFailure = { server, error ->
-                        Log.w(TAG, "Failed to retry collection decision report to '${server.name}'", error)
+                        Log.w(TAG, "Collection decision retry failed (${error.javaClass.simpleName})")
                         failure = Triple(server, generation, error)
                     },
                     onDiscard = { _, reason ->
                         Log.w(TAG, "Dropped pending collection decision with reason $reason")
                     },
-                    onRejected = { server, error ->
-                        Log.e(TAG, "Server '${server.name}' refused a collection decision; it is dropped", error)
+                    onRejected = { _, error ->
+                        Log.e(TAG, "Dropped rejected collection decision (${error.javaClass.simpleName})")
                         LocalUploadDiagnosticsStore.of(appContext).recordFailure(LocalUploadModuleFamily.APP_RUNTIME, error)
                     },
                 )
@@ -925,12 +898,46 @@ class CollectionLoopCoordinator(context: Context) {
                 // next retry or status poll, which end the enrollment once its setup completes.
                 ResearchPersistenceGate.runIfExpectedEnrollment(appContext, provisionalEnrollmentServer, operation) ?: false
             }
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Failed to update pending collection decision store", e)
             false
         }
     }
 
+}
+
+private fun deliverPendingAck(
+    appContext: Context,
+    pending: List<PendingCollectionAckRecord>,
+    server: UploadServerEntity,
+    studyId: UUID,
+    acknowledgment: AndroidCollectionAcknowledgment,
+) {
+    val (receipt, backup) = BackupResponse.readDecision(acknowledgment) {
+        UploadWorker.getChronicleStudyApi(server.url).reportCollectionAck(
+            studyId, server.participantId, server.sourceRandomDeviceId, server.apiKey, acknowledgment)
+    }
+    val record = pending.single { it.isBoundTo(server) && it.toAcknowledgmentOrNull() == acknowledgment }
+    val db = ChronicleDb.getInstance(appContext)
+    db.runInTransaction {
+        val holds = BackupHolds(db, server)
+        if (holds.observe(backup, upload = true)) {
+            val key = "ACK:${record.stableKey()}"
+            holds.save(BackupRow(key, key, 0, listOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS)),
+                record.acknowledgedAt,
+                JsonSerializer.toJson(record).toByteArray(),
+                record.settingsVersion, record.decisionSeq, checkNotNull(backup))
+            holds.settle()
+        }
+        if (record.settingsVersion != null && record.decisionSeq != null) {
+            db.recordDecisionDelivery(server, record.settingsVersion, record.decisionSeq, receipt)
+        }
+        db.openHelper.writableDatabase.execSQL("DELETE FROM pending_collection_acks WHERE stableKey=?",
+            arrayOf(record.stableKey()))
+        if (acknowledgment.trigger == ConsentTrigger.ENROLLMENT) {
+            CollectionAckRetryQueue.markEnrollmentDelivered(appContext, server)
+        }
+    }
 }
 
 internal class CollectionAvailability(private val appContext: Context) {
@@ -1068,8 +1075,8 @@ private class CollectionModuleErasures(private val appContext: Context) {
                         db.batterySampleDao().deleteAll()
                     }
                     ModuleQueue.USER_QUEUE -> {
-                        Log.i(TAG, "Erasure for '${moduleId.id}': dropping userQueue")
-                        db.userQueueEntryData().deleteAll()
+                        Log.i(TAG, "Erasure for '${moduleId.id}': dropping userQueue and shared_device_use_samples")
+                        clearUserQueue(db)
                     }
                     ModuleQueue.SHARED_DATA_QUEUE -> {
                         Log.i(TAG, "Erasure for '${moduleId.id}': erasing only known module samples")
@@ -1090,10 +1097,23 @@ private class CollectionModuleErasures(private val appContext: Context) {
                     ModuleQueue.CONNECTIVITY_STATE_SAMPLES -> db.connectivityStateSampleDao().deleteAll()
                     ModuleQueue.APP_NETWORK_USAGE_SAMPLES -> db.appNetworkUsageSampleDao().deleteAll()
                     ModuleQueue.DEVICE_SETTINGS_SAMPLES -> db.deviceSettingsSampleDao().deleteAll()
+                    ModuleQueue.SYSTEM_EVENT_SAMPLES -> db.systemEventSampleDao().deleteAll()
+                    ModuleQueue.IN_APP_SECTION_SAMPLES -> db.inAppSectionSampleDao().deleteAll()
+                    ModuleQueue.NOTIFICATION_SAMPLES -> db.notificationSampleDao().deleteAll()
                     ModuleQueue.NONE -> Unit
                 }
             }
         }
+    }
+
+    private fun clearUserQueue(db: ChronicleDb) {
+        db.userQueueEntryData().deleteAll()
+        recordPolicyErasureInTransaction(db, UploadQueueTable.SHARED_DEVICE_USE.tableName,
+            LocalUploadModuleFamily.SHARED_DEVICE_USE, LocalOperationalIssue.MODULE_POLICY_ERASED)
+        db.localDataQuarantineDao().eraseSources(
+            quarantineSourcesForTable(UploadQueueTable.SHARED_DEVICE_USE.tableName))
+        db.sharedDeviceUseSampleDao().deleteAll()
+        db.lifecycleStateDao().delete(OPEN_SHARED_DEVICE_SPAN_KEY)
     }
 
     private fun clearSensorQueue(moduleId: AndroidCollectionSource, sensorType: String) = ResearchPersistenceGate.stop {
@@ -1189,12 +1209,15 @@ internal class CollectionCollectorRuntime(private val appContext: Context) {
         }
     }
 
-    /** Persists the exact study generation consumed by sensor and accessibility collectors. */
+    /**
+     * Persists the exact study generation consumed by sensor and accessibility collectors, and the phone-wide settings
+     * (Original Chronicle, the silence form length) the usage poll and the sync read ([StudyPhoneSettings]).
+     */
     internal fun applyRuntimeSettings(
         studyId: UUID,
         fetched: AndroidCollectionSettings,
         requested: Map<AndroidCollectionSource, ResolvedModuleSetting>,
-    ): Boolean = CollectionLoopCoordinator.applyRuntimeSettingsBeforeGate(
+    ): Boolean = StudyPhoneSettings.save(appContext, fetched) && CollectionLoopCoordinator.applyRuntimeSettingsBeforeGate(
         // Sensor configuration records the study's policy. The collection gate handles this device's hardware and consent.
         resolved = requested.filterKeys(DistributionModulePolicy::supports),
         persistSensors = {
@@ -1390,6 +1413,9 @@ data class ConsentPlan(
     val isEmpty: Boolean get() = required.isEmpty() && optional.isEmpty()
 
     companion object {
+        /** Within each requirement group the wizard shows non-sensors, then sensors, both in ontology order. */
+        internal val moduleOrder = compareBy<AndroidCollectionSource>({ it.sensorType != null }, { it.ordinal })
+
         fun fromTransitions(
             transitions: List<ModuleTransition>,
             healthConnectRecordTypes: Set<HealthConnectRecordType> = emptySet(),
@@ -1397,7 +1423,7 @@ data class ConsentPlan(
             fun List<ModuleTransition>.idsFor(type: ModuleTransitionType): List<AndroidCollectionSource> =
                 filter { it.type == type }
                     .map { it.moduleId }
-                    .sortedBy { SENSOR_SOURCES.indexOf(it) }
+                    .sortedWith(moduleOrder)
 
             return ConsentPlan(
                 required = transitions.idsFor(ModuleTransitionType.NEWLY_REQUIRED_NEEDS_CONSENT),
@@ -1423,6 +1449,9 @@ internal enum class ModuleQueue {
     CONNECTIVITY_STATE_SAMPLES,
     APP_NETWORK_USAGE_SAMPLES,
     DEVICE_SETTINGS_SAMPLES,
+    SYSTEM_EVENT_SAMPLES,
+    IN_APP_SECTION_SAMPLES,
+    NOTIFICATION_SAMPLES,
     NONE,
 }
 
@@ -1461,6 +1490,9 @@ internal fun moduleQueueTable(queue: ModuleQueue): String? = when (queue) {
     ModuleQueue.SHARED_DATA_QUEUE -> "dataQueue"
     ModuleQueue.CONNECTIVITY_STATE_SAMPLES -> "connectivity_state_samples"
     ModuleQueue.DEVICE_SETTINGS_SAMPLES -> "device_settings_samples"
+    ModuleQueue.SYSTEM_EVENT_SAMPLES -> UploadQueueTable.SYSTEM_EVENTS.tableName
+    ModuleQueue.IN_APP_SECTION_SAMPLES -> UploadQueueTable.IN_APP_SECTIONS.tableName
+    ModuleQueue.NOTIFICATION_SAMPLES -> UploadQueueTable.NOTIFICATIONS.tableName
     ModuleQueue.NONE -> null
     else -> restrictedQueueTable(queue)
 }
@@ -1478,6 +1510,8 @@ internal fun moduleQueueFamily(queue: ModuleQueue): LocalUploadModuleFamily = wh
     ModuleQueue.CONNECTIVITY_STATE_SAMPLES -> LocalUploadModuleFamily.CONNECTIVITY
     ModuleQueue.APP_NETWORK_USAGE_SAMPLES -> LocalUploadModuleFamily.APP_NETWORK
     ModuleQueue.DEVICE_SETTINGS_SAMPLES -> LocalUploadModuleFamily.DEVICE_SETTINGS
+    ModuleQueue.SYSTEM_EVENT_SAMPLES, ModuleQueue.IN_APP_SECTION_SAMPLES -> LocalUploadModuleFamily.USAGE_LIFECYCLE
+    ModuleQueue.NOTIFICATION_SAMPLES -> LocalUploadModuleFamily.NOTIFICATION
     ModuleQueue.NONE -> LocalUploadModuleFamily.LOCAL_STORE
 }
 
@@ -1507,10 +1541,11 @@ internal fun dedicatedQueueFor(moduleId: AndroidCollectionSource): ModuleQueue =
     moduleId == AndroidCollectionSource.CONNECTIVITY -> ModuleQueue.CONNECTIVITY_STATE_SAMPLES
     moduleId == AndroidCollectionSource.APP_NETWORK_USAGE -> ModuleQueue.APP_NETWORK_USAGE_SAMPLES
     moduleId == AndroidCollectionSource.DEVICE_SETTINGS -> ModuleQueue.DEVICE_SETTINGS_SAMPLES
-    // usage + in-app activity + lifecycle share dataQueue with no per-module tag.
-    moduleId == AndroidCollectionSource.USAGE_EVENTS ||
-        moduleId == AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS ||
-        moduleId == AndroidCollectionSource.DEVICE_LIFECYCLE -> ModuleQueue.SHARED_DATA_QUEUE
+    moduleId == AndroidCollectionSource.DEVICE_LIFECYCLE -> ModuleQueue.SYSTEM_EVENT_SAMPLES
+    moduleId == AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS -> ModuleQueue.IN_APP_SECTION_SAMPLES
+    moduleId == AndroidCollectionSource.NOTIFICATIONS -> ModuleQueue.NOTIFICATION_SAMPLES
+    // App Usage keeps dataQueue; its rows are erased one by one (a row of another owner is never queued there).
+    moduleId == AndroidCollectionSource.USAGE_EVENTS -> ModuleQueue.SHARED_DATA_QUEUE
     else -> ModuleQueue.NONE
 }
 

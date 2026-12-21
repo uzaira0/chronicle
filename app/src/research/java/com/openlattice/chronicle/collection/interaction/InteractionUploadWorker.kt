@@ -98,7 +98,7 @@ internal class InteractionUploadWorkerDelegate(
             plainUpload = { study, target, headers, body ->
                 restrictedStudyApiFor(target).uploadAndroidInteractionData(study, target.participantId, headers, body)
             },
-        ), stopped).execute()
+        ), InteractionSampleEntry::class.java, stopped).execute()
     }
 }
 

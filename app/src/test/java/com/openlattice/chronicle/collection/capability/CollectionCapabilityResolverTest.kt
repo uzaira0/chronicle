@@ -18,6 +18,8 @@ class CollectionCapabilityResolverTest {
         AndroidCollectionSource.BATTERY,
         AndroidCollectionSource.CONNECTIVITY,
         AndroidCollectionSource.DEVICE_SETTINGS,
+        AndroidCollectionSource.NOTIFICATIONS,
+        AndroidCollectionSource.QUESTIONNAIRE,
     )
 
     @Test

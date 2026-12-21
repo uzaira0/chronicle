@@ -115,8 +115,8 @@ internal object DirectBootStop {
         val dao = db.lifecycleStateDao()
         for (file in files(context)) {
             if (terminal && file.name.startsWith("corrupt-")) error("Incomplete direct-boot inventory")
-            if (!file.retired(key) && !(terminal && file.name == "buffer-$key.bin")) continue
-            if (dao.get(file.marker) != null) continue
+            val inScope = file.retired(key) || (terminal && file.name == "buffer-$key.bin")
+            if (!inScope || dao.get(file.marker) != null) continue
             val positions = Positions(db, key, file)
             val complete = DirectBootSampleBuffer(file, KeystoreDirectBootRecordCipher()).visitReadable {
                 batch(positions.remaining(it))

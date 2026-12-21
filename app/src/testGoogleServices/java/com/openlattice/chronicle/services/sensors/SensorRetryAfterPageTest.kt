@@ -2,6 +2,7 @@ package com.openlattice.chronicle.services.sensors
 
 import com.openlattice.chronicle.android.AndroidSensorSample
 import com.openlattice.chronicle.android.UploadReceipt
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.services.upload.SizeRefusals
 import com.openlattice.chronicle.api.EnrollmentResponse
 import com.openlattice.chronicle.data.PurgeCutoff
@@ -20,6 +21,7 @@ import org.junit.Assert.assertTrue
 import com.openlattice.chronicle.services.upload.decodedUploadBody
 import com.openlattice.chronicle.services.upload.pendingReleases
 import com.openlattice.chronicle.services.upload.recordDecisionDelivery
+import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.time.ServerClock
 import com.openlattice.chronicle.storage.QUEUE_CAPTURE_VERSION_KEY
@@ -59,10 +61,10 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
-class SensorRetryAfterPageTest {
-    private val context: Context = ApplicationProvider.getApplicationContext()
-    private lateinit var db: ChronicleDb
-    private lateinit var server: UploadServerEntity
+internal abstract class SensorPageFixture {
+    protected val context: Context = ApplicationProvider.getApplicationContext()
+    protected lateinit var db: ChronicleDb
+    protected lateinit var server: UploadServerEntity
 
     @Before fun setUp() {
         val prefs = context.getSharedPreferences("sensor-uploader-test", Context.MODE_PRIVATE)
@@ -70,6 +72,8 @@ class SensorRetryAfterPageTest {
         EnrollmentTestStores.prefs = prefs
         db = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java).allowMainThreadQueries().addCallback(UPLOAD_EVIDENCE_CALLBACK).build()
         EnrollmentTestStores.db = db
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(
+            AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id, true, "ACCEPTED", null, false, 1))
         db.nextDecisionSeq()
         db.lifecycleStateDao().upsert(LifecycleStateEntity(QUEUE_CAPTURE_VERSION_KEY, "1", 0))
         val id = db.uploadServerDao().insert(UploadServerEntity(name = "study", url = "https://localhost",
@@ -84,12 +88,12 @@ class SensorRetryAfterPageTest {
         db.close()
     }
 
-    private fun sample(id: String, type: String = "accelerometer") = SensorSampleEntry(UUID.nameUUIDFromBytes(id.toByteArray()).toString(),
+    protected fun sample(id: String, type: String = "accelerometer") = SensorSampleEntry(UUID.nameUUIDFromBytes(id.toByteArray()).toString(),
         type, "2026-10-01T00:00:00Z", "UTC", 1f, 2f, 3f, null, 3)
 
-    private val wireBodies = mutableListOf<ByteArray>()
+    protected val wireBodies = mutableListOf<ByteArray>()
 
-    private fun burstApi(reply: (SensorUpload, Response.Builder) -> Unit): RestrictedChronicleStudyApi {
+    protected fun burstApi(reply: (SensorUpload, Response.Builder) -> Unit): RestrictedChronicleStudyApi {
         db.runInTransaction { BackupHolds(db, server).observe(BackupResponse("12:3", null, null, false, protobuf = true), false) }
         val client = OkHttpClient.Builder().addInterceptor(BackupResponse.interceptor).addInterceptor { chain ->
             val request = chain.request()
@@ -110,12 +114,12 @@ class SensorRetryAfterPageTest {
             .addCallAdapterFactory(ChronicleCallAdapterFactory()).build().create(RestrictedChronicleStudyApi::class.java)
     }
 
-    private fun elapse(seconds: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(seconds))
+    protected fun elapse(seconds: Long) = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(seconds))
 
-    private val cutoff = PurgeCutoff(UUID.fromString("00112233-4455-6677-8899-aabbccddeeff"),
+    protected val cutoff = PurgeCutoff(UUID.fromString("00112233-4455-6677-8899-aabbccddeeff"),
         OffsetDateTime.parse("2026-10-01T00:00:00Z"))
 
-    private fun applyCutoff() {
+    protected fun applyCutoff() {
         Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 1)
         val elapsed = SystemClock.elapsedRealtime()
         val clock = ServerClock.of(context)
@@ -123,23 +127,25 @@ class SensorRetryAfterPageTest {
         db.applySensorCutoff(server, cutoff, clock)
     }
 
-    private fun observed(id: String): SensorSampleEntry {
+    protected fun observed(id: String): SensorSampleEntry {
         val clock = ServerClock.of(context)
         val at = checkNotNull(clock.serverUpperBoundNow()) + 1
         return sample(id).copy(serverCaptureStartMillis = at, serverCaptureEndMillis = at,
             captureClockEpoch = checkNotNull(clock.captureClockEpochNow()))
     }
 
-    private fun Response.Builder.reject(upload: SensorUpload, reason: String = "CUTOFF_UNRESOLVED", index: Boolean = false) {
+    protected fun Response.Builder.reject(upload: SensorUpload, reason: String = "CUTOFF_UNRESOLVED", index: Boolean = false) {
         val first = upload.burstsList.first()
         val address = if (index) """"index":0""" else """"id":"${first.source.name.lowercase()}:${first.captureSeq}""""
         code(400).body("""{"code":"${UploadLimits.UPLOAD_ROW_REJECTED_CODE}","message":"refused",
             "rejectedRows":[{$address,"reason":"$reason"}]}""".toResponseBody())
     }
 
-    private fun execute(api: RestrictedChronicleStudyApi) =
+    protected fun execute(api: RestrictedChronicleStudyApi) =
         SensorUploadWorkerDelegate(context, db, restrictedApiFor = { api }).execute()
+}
 
+internal class SensorCutoffPageTest : SensorPageFixture() {
     @Test fun enrollmentAndStatusReadTheSameOperationAndLegacyEnrollmentHasNoCutoff() {
         val id = UUID.randomUUID()
         val notice = """{"operationId":"${cutoff.operationId}","cutoffAt":"${cutoff.cutoffAt}"}"""
@@ -338,7 +344,9 @@ class SensorRetryAfterPageTest {
         org.junit.Assert.assertArrayEquals(wireBodies.first(), wireBodies.last())
         assertTotals()
     }
+}
 
+internal class SensorRetryAfterPageTest : SensorPageFixture() {
     @Test fun jsonSensorRetryLoadsSavedOrderBeforeOrdinaryRowsAndExcludesAssignedBursts() {
         val rows = listOf(sample("older"), sample("first"), sample("second"), sample("burst"))
         db.sensorSampleDao().insertAll(rows)

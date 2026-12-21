@@ -118,7 +118,7 @@ class ServerEnrollmentCrashBoundaryTest {
         val controller = editor()
         val activity = controller.get()
         try {
-            awaitUi { activity.findViewById<TextView>(R.id.serverNameText).text.toString() == "study" }
+            awaitUi { activity.findViewById<TextView>(R.id.serverNameText)?.text.toString() == "study" }
             db.openHelper.writableDatabase.execSQL("DROP TABLE upload_servers")
             activity.findViewById<View>(R.id.serverDeleteButton).performClick()
             awaitUi { activity.findViewById<View>(R.id.serverStatusMessage).visibility == View.VISIBLE }
@@ -129,7 +129,7 @@ class ServerEnrollmentCrashBoundaryTest {
     @Test fun destroyedServerEditorDiscardsQueuedDeleteDialog() {
         val controller = editor()
         val activity = controller.get()
-        awaitUi { activity.findViewById<TextView>(R.id.serverNameText).text.toString() == "study" }
+        awaitUi { activity.findViewById<TextView>(R.id.serverNameText)?.text.toString() == "study" }
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val interrupted = CountDownLatch(1)

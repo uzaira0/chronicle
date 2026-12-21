@@ -11,11 +11,12 @@ internal sealed interface WizardStep {
     data object Idle : WizardStep
     class Invited(val accessCode: String) : WizardStep
     class Reviewed(val invitation: EnrollmentInvitation, val preview: EnrollmentPreviewResponse) : WizardStep {
-        fun submission(context: Context, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>): EnrollmentSubmission {
+        fun submission(context: Context, accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>,
+                       sharedDevice: Boolean? = null): EnrollmentSubmission {
             val partition = CollectionLoopCoordinator(context).availability.enrollmentModulePartitionFor(
                 fetched = preview.manifest.collectionSettings, accepted = accepted, declined = declined)
             return EnrollmentSubmission(preview = preview, partition = partition,
-                serverUrl = invitation.serverUrl, enrollmentAccessCode = invitation.accessCode)
+                serverUrl = invitation.serverUrl, enrollmentAccessCode = invitation.accessCode, sharedDevice = sharedDevice)
         }
     }
 }
@@ -32,6 +33,8 @@ internal class EnrollmentSubmission(
     val partition: EnrollmentModulePartition,
     val serverUrl: String,
     val enrollmentAccessCode: String,
+    /** The participant's answer to whether anyone else uses the phone (AndroidDevice.sharedDevice). */
+    val sharedDevice: Boolean? = null,
 ) {
     val studyId get() = preview.manifest.studyId
     val participantId get() = preview.manifest.participantId

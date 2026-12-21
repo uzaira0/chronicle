@@ -2,21 +2,13 @@ package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.android.ChronicleData
 import com.openlattice.chronicle.collection.AndroidCollectionSource
-import com.openlattice.chronicle.constants.ANDROID_SYSTEM_PACKAGE
-import com.openlattice.chronicle.constants.INTERACTION_BATTERY_CHARGING
-import com.openlattice.chronicle.constants.INTERACTION_BATTERY_DISCHARGING
-import com.openlattice.chronicle.constants.INTERACTION_BATTERY_LOW
-import com.openlattice.chronicle.constants.INTERACTION_BATTERY_OKAY
-import com.openlattice.chronicle.constants.INTERACTION_LOW_MEMORY
+import com.openlattice.chronicle.collection.usageLogSource
+import com.openlattice.chronicle.collection.usageSnapshotSource
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.recordPolicyErasureCountInTransaction
-import com.openlattice.chronicle.services.lifecycle.INTERACTION_NETWORK_CONNECTED
-import com.openlattice.chronicle.services.lifecycle.INTERACTION_NETWORK_DISCONNECTED
-import com.openlattice.chronicle.services.lifecycle.INTERACTION_POWER_SAVE_MODE_ON
-import com.openlattice.chronicle.services.lifecycle.INTERACTION_POWER_SAVE_MODE_OFF
 import com.openlattice.chronicle.storage.forEachArchive
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.updateUsageData
@@ -26,41 +18,29 @@ import com.openlattice.chronicle.storage.QueueEntry
 import java.time.OffsetDateTime
 import java.util.UUID
 
-private val LIFECYCLE_INTERACTIONS = setOf(
-    INTERACTION_BATTERY_CHARGING, INTERACTION_BATTERY_DISCHARGING,
-    INTERACTION_BATTERY_LOW, INTERACTION_BATTERY_OKAY, INTERACTION_LOW_MEMORY,
-    INTERACTION_NETWORK_CONNECTED, INTERACTION_NETWORK_DISCONNECTED,
-    INTERACTION_POWER_SAVE_MODE_ON, INTERACTION_POWER_SAVE_MODE_OFF,
-)
+internal val ExtractedUsageEvent.snapshotSource: AndroidCollectionSource?
+    get() = usageSnapshotSource(appPackageName, eventType)
 
-internal enum class SharedUsageDisposition { KEEP, ERASE, REDACT_ACTIVITY_CLASS, REDACT_USER }
+internal enum class SharedUsageDisposition { KEEP, ERASE }
 
+/**
+ * Whether erasing [moduleId] removes [event] from `dataQueue`: the row's owner is its Chronicle code's data type, else
+ * App Usage. Since the separation only App Usage rows are queued there ([ResearchPersistenceGate.usageSink]); under
+ * Original Chronicle these include every usage-log type 0-31 ([usageLogSource] with `originalChronicle`), so a
+ * usage-log row is App Usage's to erase whatever its type.
+ */
 internal fun sharedUsageDisposition(
     moduleId: AndroidCollectionSource,
     event: ExtractedUsageEvent,
 ): SharedUsageDisposition {
-    val lifecycle = event.appPackageName == ANDROID_SYSTEM_PACKAGE &&
-        event.interactionType in LIFECYCLE_INTERACTIONS
-    return when (moduleId) {
-        AndroidCollectionSource.USAGE_EVENTS ->
-            if (lifecycle) SharedUsageDisposition.KEEP else SharedUsageDisposition.ERASE
-        AndroidCollectionSource.DEVICE_LIFECYCLE ->
-            if (lifecycle) SharedUsageDisposition.ERASE else SharedUsageDisposition.KEEP
-        AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS ->
-            if (!lifecycle && event.activityClass != null) SharedUsageDisposition.REDACT_ACTIVITY_CLASS
-            else SharedUsageDisposition.KEEP
-        AndroidCollectionSource.USER_IDENTIFICATION ->
-            if (event.user.isNotEmpty()) SharedUsageDisposition.REDACT_USER else SharedUsageDisposition.KEEP
-        else -> SharedUsageDisposition.KEEP
-    }
+    val owner = event.snapshotSource ?: AndroidCollectionSource.USAGE_EVENTS
+    return if (moduleId == owner) SharedUsageDisposition.ERASE else SharedUsageDisposition.KEEP
 }
 
 internal fun eraseSharedUsageEvent(moduleId: AndroidCollectionSource, event: ExtractedUsageEvent): ExtractedUsageEvent? =
     when (sharedUsageDisposition(moduleId, event)) {
         SharedUsageDisposition.KEEP -> event
         SharedUsageDisposition.ERASE -> null
-        SharedUsageDisposition.REDACT_ACTIVITY_CLASS -> event.copy(activityClass = null)
-        SharedUsageDisposition.REDACT_USER -> event.copy(user = "")
     }
 
 /** Runs under the caller's exclusive queue mutation and Room transaction. */

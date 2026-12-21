@@ -41,20 +41,24 @@ class ModuleErasurePlanTest {
         )
     }
 
-    // shared rows are untagged, so privacy wins: discard the whole shared queue.
+    // Only App Usage rows are queued in dataQueue since the separation; every other usage-log type has its own table.
     @Test
-    fun discardOnSharedQueueModulesClearsTheSharedQueue() {
+    fun appUsageKeepsTheSharedQueueAndTheSeparatedTypesClearTheirOwn() {
         assertEquals(
             ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
             planModuleErasure(AndroidCollectionSource.USAGE_EVENTS),
         )
         assertEquals(
-            ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
+            ModuleErasure.ClearDedicated(ModuleQueue.SYSTEM_EVENT_SAMPLES),
             planModuleErasure(AndroidCollectionSource.DEVICE_LIFECYCLE),
         )
         assertEquals(
-            ModuleErasure.ClearDedicated(ModuleQueue.SHARED_DATA_QUEUE),
+            ModuleErasure.ClearDedicated(ModuleQueue.IN_APP_SECTION_SAMPLES),
             planModuleErasure(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS),
+        )
+        assertEquals(
+            ModuleErasure.ClearDedicated(ModuleQueue.NOTIFICATION_SAMPLES),
+            planModuleErasure(AndroidCollectionSource.NOTIFICATIONS),
         )
     }
 

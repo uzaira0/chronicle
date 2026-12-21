@@ -1,137 +1,141 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  Enrollment orientation wizard (per-module consent design §6). One screen per study-enabled
-  consent-gated module, shown required-first then optional. The participant Accepts or Declines
-  each. Declining a required module blocks enrollment; declining an optional module is
-  mistap-confirmed, then proceeds (declined = not collected). Bound dynamically per step by
-  CollectionOrientationActivity; copy comes from the consent_copy.xml resources. Final consent
-  wording remains the study/IRB's responsibility.
-  Each fact once: "1 of 2 · Optional", the data type's name, what it collects and never collects,
-  one line on what declining means. The whole step fits a 1080x2400 phone at the default font
-  size for every data type (OrientationOnePageTest); larger fonts scroll.
--->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/orientationRoot"
+<?xml version="1.0" ?>
+<com.openlattice.chronicle.ui.FlowFrame
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical">
-
+    android:orientation="vertical"
+    android:id="@+id/orientationRoot"
+    style="@style/Chronicle.Flow">
     <ScrollView
-        android:id="@+id/orientationScrollView"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
         android:fillViewport="true"
-        android:clipToPadding="false">
-
-        <LinearLayout
-            android:id="@+id/orientationContent"
-            style="@style/Chronicle.Content"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:id="@+id/orientationScrollView">
+        <com.openlattice.chronicle.ui.FlowColumn
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingStart="@dimen/eq_space_4"
-            android:paddingTop="@dimen/eq_space_4"
-            android:paddingEnd="@dimen/eq_space_4"
-            android:paddingBottom="@dimen/eq_space_2">
-
-            <TextView
-                android:id="@+id/orientationStep"
+            android:id="@+id/orientationContent"
+            style="@style/Chronicle.FlowBody">
+            <com.openlattice.chronicle.ui.StepLine
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Caption"
-                android:textColor="@color/chronicle_text_primary"
-                android:paddingBottom="@dimen/eq_space_1" />
-
-            <TextView android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationTitle"
+                android:orientation="vertical"
+                android:id="@+id/stepLine"
+                style="@style/Chronicle.Group">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/eq_space_1"
+                    android:orientation="horizontal"
+                    android:id="@+id/orientationSegments"/>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    style="@style/Chronicle.Paragraph">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:textAppearance="@style/Chronicle.Label"
+                        android:id="@+id/orientationStep"/>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textAppearance="@style/Chronicle.Pill"
+                        android:id="@+id/orientationPill"/>
+                </LinearLayout>
+            </com.openlattice.chronicle.ui.StepLine>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/Chronicle.MetricValue"
                 android:accessibilityHeading="true"
+                android:id="@+id/orientationTitle"
+                style="@style/Chronicle.Box"/>
+            <com.openlattice.chronicle.ui.Panel
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Title"
-                android:textStyle="bold"
-                android:paddingBottom="@dimen/eq_space_3" />
-
-            <TextView android:accessibilityHeading="true" android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationCollectsHeader"
+                android:orientation="vertical"
+                style="@style/Chronicle.Group">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    style="@style/Chronicle.Padded">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/orientation_collects_header"
+                        android:textAppearance="@style/Chronicle.SectionTitle"
+                        android:accessibilityHeading="true"
+                        android:id="@+id/orientationCollectsHeader"/>
+                    <com.openlattice.chronicle.ui.ReadingGroup
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:id="@+id/orientationCollects"
+                        style="@style/Chronicle.Paragraph"/>
+                </LinearLayout>
+            </com.openlattice.chronicle.ui.Panel>
+            <com.openlattice.chronicle.ui.Panel
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/orientation_collects_header"
-                android:textAppearance="@style/Chronicle.SectionTitle"
-                android:textStyle="bold"
-                android:paddingBottom="@dimen/eq_space_1" />
-
-            <TextView android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationCollects"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Body"
-                android:paddingBottom="@dimen/eq_space_3" />
-
-            <TextView android:accessibilityHeading="true" android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationNotCollectHeader"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/orientation_not_collects_header"
-                android:textAppearance="@style/Chronicle.SectionTitle"
-                android:textStyle="bold"
-                android:paddingBottom="@dimen/eq_space_1" />
-
-            <TextView android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationNotCollect"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Body"
-                android:paddingBottom="@dimen/eq_space_3" />
-
+                android:orientation="vertical"
+                style="@style/Chronicle.Box">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    style="@style/Chronicle.Padded">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/orientation_not_collects_header"
+                        android:textAppearance="@style/Chronicle.SectionTitle"
+                        android:accessibilityHeading="true"
+                        android:id="@+id/orientationNotCollectHeader"/>
+                    <com.openlattice.chronicle.ui.ReadingGroup
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:id="@+id/orientationNotCollect"
+                        style="@style/Chronicle.Paragraph"/>
+                </LinearLayout>
+            </com.openlattice.chronicle.ui.Panel>
             <TextView
-                android:id="@+id/orientationCaveat"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Body"
-                android:textStyle="bold"
-                android:textColor="?attr/colorError"
                 android:visibility="gone"
-                android:paddingBottom="@dimen/eq_space_3" />
-
-            <TextView android:textColor="@color/chronicle_text_primary"
-                android:id="@+id/orientationRequirementDetail"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:textAppearance="@style/Chronicle.Body"
-                android:textStyle="bold" />
-        </LinearLayout>
+                android:textAppearance="@style/Chronicle.ReadingBody"
+                android:id="@+id/orientationCaveat"
+                style="@style/Chronicle.Box"/>
+        </com.openlattice.chronicle.ui.FlowColumn>
     </ScrollView>
-
     <LinearLayout
-        android:id="@+id/orientationActions"
-        style="@style/Chronicle.Content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="@dimen/eq_space_4"
-        android:paddingTop="@dimen/eq_space_2"
-        android:paddingEnd="@dimen/eq_space_4"
-        android:paddingBottom="@dimen/eq_space_3">
-
+        android:id="@+id/orientationActions"
+        style="@style/Chronicle.FlowActions">
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAppearance="@style/Chronicle.EmphasizedBody"
+            android:id="@+id/orientationRequirementDetail"
+            style="@style/Chronicle.ActionNote"/>
         <com.google.android.material.button.MaterialButton
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/allow"
             android:id="@+id/orientationAccept"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:gravity="center"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/allow" />
-
+            style="@style/Chronicle.Accept"/>
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/orientationDecline"
-            style="@style/Chronicle.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:gravity="center"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:text="@string/dont_allow" />
+            android:text="@string/dont_allow"
+            android:id="@+id/orientationDecline"
+            style="@style/Chronicle.Decline"/>
     </LinearLayout>
-</LinearLayout>
+</com.openlattice.chronicle.ui.FlowFrame>

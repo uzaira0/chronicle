@@ -75,6 +75,8 @@ class PersistenceLeaseRegressionTest {
         ))
         server = db.uploadServerDao().getById(id)!!
         store = LocalUploadDiagnosticsStore.of(context)
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id,
+            true, ParticipantDecision.ACCEPTED.name, 0, false, 1))
         onPersistenceWorker { ResearchPersistenceGate.initialize(context, ResearchPersistenceBarrier(lock)) }
     }
 

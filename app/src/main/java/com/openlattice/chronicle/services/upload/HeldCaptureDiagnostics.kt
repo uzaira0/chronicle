@@ -183,6 +183,7 @@ internal fun importHeldCaptureDiagnostics(db: ChronicleDb, server: UploadServerE
 }
 
 internal fun ChronicleDb.recordHeldCount(server: UploadServerEntity, reason: String, count: Int, observedAt: OffsetDateTime) {
+    if (!diagnosticsAllowed()) return
     uploadDiagnosticDao().upsert(UploadDiagnosticEntity(
         id = UUID.randomUUID().toString(), studyId = server.studyId, participantId = server.participantId,
         randomDeviceId = server.sourceRandomDeviceId, enrollmentEpoch = server.backupDestination, day = observedAt.toLocalDate().toString(),

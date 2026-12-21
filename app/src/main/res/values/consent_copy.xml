@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Participant consent copy for the modules every artifact supports. This file is the source; translations override these keys per locale. Keep it aligned with the web study form's COLLECTION_MODULES. -->
 <resources>
-    <string name="consent_battery_telemetry_label">Battery Telemetry</string>
+    <string name="consent_battery_telemetry_label">Battery</string>
     <string name="consent_battery_telemetry_privacy_class">Device-state metadata</string>
-    <string name="consent_battery_telemetry_collects_1">Battery level, charging state, and power events</string>
+    <string name="consent_battery_telemetry_collects_1">The exact battery level, charging status, charger type, battery health, temperature, and voltage, at regular intervals</string>
+    <string name="consent_battery_telemetry_collects_2">When the device starts or stops charging and when the battery becomes low or okay again, recorded as it happens</string>
     <string-array name="consent_battery_telemetry_collects">
         <item>@string/consent_battery_telemetry_collects_1</item>
+        <item>@string/consent_battery_telemetry_collects_2</item>
     </string-array>
     <string name="consent_battery_telemetry_not_collects_1">Anything you do on the device</string>
     <string name="consent_battery_telemetry_not_collects_2">App contents or personal data</string>
@@ -13,9 +15,9 @@
         <item>@string/consent_battery_telemetry_not_collects_1</item>
         <item>@string/consent_battery_telemetry_not_collects_2</item>
     </string-array>
-    <string name="consent_connectivity_state_label">Connectivity State</string>
+    <string name="consent_connectivity_state_label">Connection Status</string>
     <string name="consent_connectivity_state_privacy_class">Device-state metadata</string>
-    <string name="consent_connectivity_state_collects_1">Your connection type (Wi-Fi, cellular, or none) and when it changes</string>
+    <string name="consent_connectivity_state_collects_1">Your connection type (Wi-Fi, cellular, or none), whether airplane mode is on, and when they change, recorded as it happens</string>
     <string name="consent_connectivity_state_collects_2">Whether the connection is metered or validated</string>
     <string-array name="consent_connectivity_state_collects">
         <item>@string/consent_connectivity_state_collects_1</item>
@@ -29,78 +31,99 @@
         <item>@string/consent_connectivity_state_not_collects_2</item>
         <item>@string/consent_connectivity_state_not_collects_3</item>
     </string-array>
-    <string name="consent_device_lifecycle_label">Device state</string>
+    <string name="consent_device_lifecycle_label">System Events</string>
     <string name="consent_device_lifecycle_privacy_class">Device-state metadata</string>
-    <string name="consent_device_lifecycle_collects_1">Battery level and charging, Battery Saver, network connection, and low memory, recorded when the device starts, when you open Chronicle, and about every 15 minutes (less often while the device is idle)</string>
-    <string name="consent_device_lifecycle_collects_2">While a sensor is recording, these changes are also recorded as they happen</string>
+    <string name="consent_device_lifecycle_collects_1">When the screen turns on or off, the device is locked or unlocked, or it starts up or shuts down</string>
+    <string name="consent_device_lifecycle_collects_2">Whether the device is low on memory, checked when the device starts, when you open Chronicle, and about every 15 minutes (less often while the device is idle)</string>
+    <string name="consent_device_lifecycle_collects_3">When the device switches to another user or profile, its clock is changed by hand, it enters or leaves Doze (deep sleep), or Android is updated</string>
     <string-array name="consent_device_lifecycle_collects">
         <item>@string/consent_device_lifecycle_collects_1</item>
         <item>@string/consent_device_lifecycle_collects_2</item>
+        <item>@string/consent_device_lifecycle_collects_3</item>
     </string-array>
     <string name="consent_device_lifecycle_not_collects_1">Anything you do on the screen</string>
     <string-array name="consent_device_lifecycle_not_collects">
         <item>@string/consent_device_lifecycle_not_collects_1</item>
         <item>@string/consent_battery_telemetry_not_collects_2</item>
     </string-array>
-    <string name="consent_device_settings_label">Device Settings</string>
+    <string name="consent_device_settings_label">Settings History</string>
     <string name="consent_device_settings_privacy_class">Device-state metadata</string>
-    <string name="consent_device_settings_collects_1">A snapshot of device settings — dark mode, font size, Do Not Disturb, battery saver, auto-rotate, and similar</string>
-    <string name="consent_device_settings_collects_2">Free storage and whether location services are turned on</string>
+    <string name="consent_device_settings_collects_1">Settings and when they change: dark mode, font size, language, Do Not Disturb, Battery Saver, Data Saver, auto-rotate, screen timeout, stay awake while charging, automatic time and time zone, and whether a screen lock is set</string>
+    <string name="consent_device_settings_collects_2">Free storage, whether location services are on, battery optimization for Chronicle, the home screen app, and the screen\'s size, density, and rotation</string>
     <string-array name="consent_device_settings_collects">
         <item>@string/consent_device_settings_collects_1</item>
         <item>@string/consent_device_settings_collects_2</item>
     </string-array>
-    <string name="consent_device_settings_not_collects_1">Anything you do on the device or any app contents</string>
+    <string name="consent_device_settings_not_collects_1">What you do in apps. Chronicle never changes your settings.</string>
     <string name="consent_device_settings_not_collects_2">Your location coordinates</string>
     <string-array name="consent_device_settings_not_collects">
         <item>@string/consent_device_settings_not_collects_1</item>
         <item>@string/consent_device_settings_not_collects_2</item>
-        <item>@string/consent_connectivity_state_not_collects_3</item>
     </string-array>
-    <string name="consent_in_app_activity_class_label">In-App Activity</string>
+    <string name="consent_in_app_activity_class_label">In-App Sections</string>
     <string name="consent_in_app_activity_class_privacy_class">Behavioral metadata</string>
-    <string name="consent_in_app_activity_class_collects_1">Which screen within an app is open (the app\'s screen/activity name), alongside app usage</string>
-    <string name="consent_in_app_activity_class_collects_2">The same timing and detail as the app-usage log this adds to</string>
+    <string name="consent_in_app_activity_class_collects_1">The name of the section of an app that is open, as the app\'s developer named it</string>
+    <string name="consent_in_app_activity_class_collects_2">When each section opens and closes</string>
     <string-array name="consent_in_app_activity_class_collects">
         <item>@string/consent_in_app_activity_class_collects_1</item>
         <item>@string/consent_in_app_activity_class_collects_2</item>
     </string-array>
-    <string name="consent_in_app_activity_class_not_collects_1">The text or content shown on the screen</string>
+    <string name="consent_in_app_activity_class_not_collects_1">What is on the screen: only the section\'s name is recorded, never its text, pictures, or other content</string>
     <string name="consent_in_app_activity_class_not_collects_2">What you type, search, or message</string>
-    <string name="consent_in_app_activity_class_not_collects_3">Screenshots or screen contents</string>
+    <string name="consent_in_app_activity_class_not_collects_3">Screenshots</string>
     <string-array name="consent_in_app_activity_class_not_collects">
         <item>@string/consent_in_app_activity_class_not_collects_1</item>
         <item>@string/consent_in_app_activity_class_not_collects_2</item>
         <item>@string/consent_in_app_activity_class_not_collects_3</item>
     </string-array>
-    <string name="consent_usage_events_label">App use</string>
+    <string name="consent_usage_events_label">App Usage</string>
     <string name="consent_usage_events_privacy_class">Behavioral metadata</string>
     <string name="consent_usage_events_collects_1">Which apps you open, when, and for how long</string>
-    <string name="consent_usage_events_collects_2">When the screen turns on or off, and when the device is locked or unlocked</string>
-    <string name="consent_usage_events_collects_3">When the device starts up or shuts down</string>
-    <string name="consent_usage_events_collects_4">Which app sent a notification, and when you saw it (never its text)</string>
-    <string name="consent_usage_events_collects_5">When you use an app shortcut or interact with an app, when a setting such as screen rotation changes, and when an app works in the background with a notification showing</string>
-    <string name="consent_usage_events_collects_6">How often Android expects you to use each app, and any other app activity Android logs (which app and when)</string>
+    <string name="consent_usage_events_collects_2">When an app starts or stops ongoing background work, such as playing music or giving directions</string>
+    <string name="consent_usage_events_collects_3">When you act on an app\'s notification, widgets, or media controls, and which app you pick in the Share menu</string>
+    <string name="consent_usage_events_collects_4">How often Android expects you to use each app, and when the home screen or assistant shows part of an app</string>
     <string-array name="consent_usage_events_collects">
         <item>@string/consent_usage_events_collects_1</item>
         <item>@string/consent_usage_events_collects_2</item>
         <item>@string/consent_usage_events_collects_3</item>
         <item>@string/consent_usage_events_collects_4</item>
-        <item>@string/consent_usage_events_collects_5</item>
-        <item>@string/consent_usage_events_collects_6</item>
+    </string-array>
+    <string name="consent_original_usage_collects_1">Which apps you use, when, for how long, and when they start or stop background work</string>
+    <string name="consent_original_usage_collects_2">When you use widgets or media controls, which app you choose in Share, and when the home screen or assistant shows part of an app</string>
+    <string name="consent_original_usage_collects_3">Which apps show notifications or play alerts, and when you view or act on notifications</string>
+    <string name="consent_original_usage_collects_4">When the screen turns on or off, the device locks, unlocks, starts, or shuts down, and when its configuration changes</string>
+    <string name="consent_original_usage_collects_5">When Android changes its estimate of how often you use an app</string>
+    <string-array name="consent_original_usage_collects">
+        <item>@string/consent_original_usage_collects_1</item>
+        <item>@string/consent_original_usage_collects_2</item>
+        <item>@string/consent_original_usage_collects_3</item>
+        <item>@string/consent_original_usage_collects_4</item>
+        <item>@string/consent_original_usage_collects_5</item>
     </string-array>
     <string name="consent_usage_events_not_collects_1">The content inside apps — messages, photos, or videos</string>
-    <string name="consent_usage_events_not_collects_2">What you type</string>
-    <string name="consent_usage_events_not_collects_3">Web pages or search terms</string>
+    <string name="consent_usage_events_not_collects_2">What you type, the web pages you visit, or what you search for</string>
     <string-array name="consent_usage_events_not_collects">
         <item>@string/consent_usage_events_not_collects_1</item>
         <item>@string/consent_usage_events_not_collects_2</item>
-        <item>@string/consent_usage_events_not_collects_3</item>
     </string-array>
-    <string name="consent_user_identification_label">Who is using the device</string>
+    <string name="consent_notifications_label">Notifications</string>
+    <string name="consent_notifications_privacy_class">Behavioral metadata</string>
+    <string name="consent_notifications_collects_1">When an app shows a notification that makes a sound or appears on screen (Notification Interruption)</string>
+    <string name="consent_notifications_collects_2">When you view an app\'s notification (Notification Seen), and which app it came from</string>
+    <string-array name="consent_notifications_collects">
+        <item>@string/consent_notifications_collects_1</item>
+        <item>@string/consent_notifications_collects_2</item>
+    </string-array>
+    <string name="consent_notifications_not_collects_1">The title or text of a notification, or who sent it</string>
+    <string name="consent_notifications_not_collects_2">What you type</string>
+    <string-array name="consent_notifications_not_collects">
+        <item>@string/consent_notifications_not_collects_1</item>
+        <item>@string/consent_notifications_not_collects_2</item>
+    </string-array>
+    <string name="consent_user_identification_label">Shared Device Use</string>
     <string name="consent_user_identification_privacy_class">Participant-provided behavioral label</string>
-    <string name="consent_user_identification_collects_1">After device unlock, whether the person using the device is the study participant or someone else</string>
-    <string name="consent_user_identification_collects_2">When that selection was made, so later app-usage events can carry the same selection</string>
+    <string name="consent_user_identification_collects_1">Who is using the device after you unlock it: Study Participant or Someone Else</string>
+    <string name="consent_user_identification_collects_2">When the question appears, when you answer, and when the screen next turns off. Your answer applies until then or until you change it.</string>
     <string-array name="consent_user_identification_collects">
         <item>@string/consent_user_identification_collects_1</item>
         <item>@string/consent_user_identification_collects_2</item>
@@ -113,8 +136,21 @@
         <item>@string/consent_user_identification_not_collects_2</item>
         <item>@string/consent_user_identification_not_collects_3</item>
     </string-array>
-    <string name="consent_upload_telemetry_label">Upload Delivery Diagnostics</string>
+    <string name="consent_upload_telemetry_label">Chronicle Diagnostics</string>
     <string name="consent_upload_telemetry_privacy_class">Operational diagnostics</string>
-    <string name="consent_sensor_availability_label">Sensor Availability</string>
-    <string name="consent_sensor_availability_privacy_class">Device capability</string>
+    <string name="consent_upload_telemetry_collects_1">Whether each upload succeeded, failed, or was retried, with counts and times</string>
+    <string name="consent_upload_telemetry_collects_2">Each time Chronicle stopped and why, including crashes and times it stopped responding or lost access</string>
+    <string name="consent_upload_telemetry_collects_3">Chronicle updates, each read of Android\'s usage log (time span and entry count), and background limits</string>
+    <string name="consent_upload_telemetry_collects_4">Whether each Shared Device Use question was shown, answered, dismissed, or left unanswered, but not the answer itself</string>
+    <string-array name="consent_upload_telemetry_collects">
+        <item>@string/consent_upload_telemetry_collects_1</item>
+        <item>@string/consent_upload_telemetry_collects_2</item>
+        <item>@string/consent_upload_telemetry_collects_3</item>
+        <item>@string/consent_upload_telemetry_collects_4</item>
+    </string-array>
+    <string name="consent_upload_telemetry_not_collects_1">App content, participant labels, server addresses, credentials, error messages, or stack traces</string>
+    <string-array name="consent_upload_telemetry_not_collects">
+        <item>@string/consent_battery_telemetry_not_collects_1</item>
+        <item>@string/consent_upload_telemetry_not_collects_1</item>
+    </string-array>
 </resources>

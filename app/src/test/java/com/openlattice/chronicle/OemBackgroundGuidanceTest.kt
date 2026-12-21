@@ -36,7 +36,7 @@ class OemBackgroundGuidanceTest {
                     "com.samsung.android.lool" to "com.samsung.android.sm.ui.battery.BatteryActivity",
                 )
             }
-            assertTrue(manufacturer, OemBackgroundGuidance.matches(manufacturer))
+            assertEquals(manufacturer, manufacturer != "Samsung", OemBackgroundGuidance.matches(manufacturer))
             assertEquals(manufacturer, expected, OemBackgroundGuidance.preferredComponents(manufacturer))
         }
     }

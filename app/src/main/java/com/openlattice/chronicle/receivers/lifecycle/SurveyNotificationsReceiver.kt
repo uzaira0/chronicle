@@ -8,6 +8,7 @@ import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
 import android.util.Log
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
@@ -32,29 +33,30 @@ import com.openlattice.chronicle.services.notifications.notificationContext
 import com.openlattice.chronicle.services.notifications.recordReminderUndelivered
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 
 class SurveyNotificationsReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) return
         val pending = goAsync()
         Thread {
             try {
-                // An alarm often cold-starts the process before authorization is published; wait for it,
-                // well inside the ~10 s goAsync budget
-                // (https://developer.android.com/reference/android/content/BroadcastReceiver#goAsync()).
-                // Past the deadline the occurrence is dropped: the process start's restore arms the next one,
-                // and the survey reminder repeats until every day is answered.
-                if (ResearchPersistenceGate.awaitAuthorization(context, AUTHORIZATION_WAIT_MS)) {
-                    deliverReminder(context, intent)
-                } else {
-                    Log.w(RECEIVER_TAG, "Survey reminder fired before enrollment admission was published")
+                recoverLocalFailure<Unit>({
+                    // An alarm often cold-starts the process before authorization is published; wait for it,
+                    // well inside the ~10 s goAsync budget
+                    // (https://developer.android.com/reference/android/content/BroadcastReceiver#goAsync()).
+                    // Past the deadline the occurrence is dropped: the process start's restore arms the next one,
+                    // and the survey reminder repeats until every day is answered.
+                    if (ResearchPersistenceGate.awaitAuthorization(context, AUTHORIZATION_WAIT_MS)) {
+                        deliverReminder(context, intent)
+                    } else {
+                        Log.w(RECEIVER_TAG, "Survey reminder fired before enrollment admission was published")
+                    }
+                }) { error ->
+                    Log.w(RECEIVER_TAG, "Survey reminder admission unavailable", error)
                 }
-            } catch (error: Exception) { Log.w(RECEIVER_TAG, "Survey reminder admission unavailable", error) }
-            finally { pending.finish() }
+            } finally { pending.finish() }
         }.start()
     }
 }

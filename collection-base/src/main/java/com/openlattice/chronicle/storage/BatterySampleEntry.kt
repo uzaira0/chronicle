@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.storage
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.migration.Migration
@@ -26,6 +27,8 @@ data class BatterySampleEntry(
     val voltageMillivolts: Int,
     val health: String,
     val producerVersion: String? = null,
+    /** What produced the row (BatteryTrigger name): a scheduled SAMPLE or the broadcast it was read at. */
+    @ColumnInfo(defaultValue = "SAMPLE") val trigger: String = "SAMPLE",
 )
 
 /** Legacy queues never recorded the collector build; preserve that absence across upgrades. */

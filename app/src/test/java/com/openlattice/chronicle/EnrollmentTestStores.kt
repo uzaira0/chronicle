@@ -2,6 +2,7 @@ package com.openlattice.chronicle
 
 import com.openlattice.chronicle.storage.UPLOAD_EVIDENCE_CALLBACK
 import android.content.Context
+import com.openlattice.chronicle.services.lifecycle.LifecycleReadings
 import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
@@ -48,6 +49,24 @@ import org.robolectric.shadows.ShadowApplication
 
 /** Robolectric replacements for the native stores; enrollment and Room operations stay real. */
 internal object EnrollmentTestStores {
+    /**
+     * Answers the shared-phone question the enrollment screen asks before it enrolls (contract section 5), when it is
+     * showing; returns whether it was. [shared] presses Yes, otherwise No.
+     */
+    fun answerSharedDeviceQuestion(
+        context: android.content.Context = androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+        shared: Boolean = false,
+    ): Boolean {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as? androidx.appcompat.app.AlertDialog ?: return false
+        val title = dialog.findViewById<android.widget.TextView>(androidx.appcompat.R.id.alertTitle)?.text?.toString()
+        if (!dialog.isShowing || title != context.getString(R.string.enrollment_shared_device_title)) return false
+        dialog.getButton(if (shared) android.content.DialogInterface.BUTTON_POSITIVE else android.content.DialogInterface.BUTTON_NEGATIVE)
+            .performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        return true
+    }
+
     var db: ChronicleDb? = null
     /** When set, opening the database throws it; [failedOpenThread] records where that open ran. */
     var openFailure: LocalStoreRecoveryRequiredException? = null
@@ -68,7 +87,7 @@ internal object EnrollmentTestStores {
     }
 
     fun enrollmentPreview(
-        enabled: Set<AndroidCollectionSource> = setOf(AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
+        enabled: Set<AndroidCollectionSource> = emptySet(),
         issuedAt: OffsetDateTime = OffsetDateTime.now(),
     ) = ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(EnrollmentTestStores::class.java.getResource("/enrollment-preview.json")!!.readText())!!.let {
@@ -137,21 +156,24 @@ internal object EnrollmentTestStores {
         isInAndroidSdk = false)
     class LifecycleModules {
         private var database: ChronicleDb? = null
-        private var module: DeviceLifecycleCollectionModule? = null
+        private val modules = mutableMapOf<AndroidCollectionSource, DeviceLifecycleCollectionModule>()
 
-        @Implementation @Synchronized fun get(context: Context): DeviceLifecycleCollectionModule {
+        @Implementation @Synchronized fun get(context: Context, source: AndroidCollectionSource): DeviceLifecycleCollectionModule {
             val current = ChronicleDb.getInstance(context)
             if (database !== current) {
                 database = current
-                module = DeviceLifecycleCollectionModule(
+                modules.clear()
+            }
+            return modules.getOrPut(source) {
+                DeviceLifecycleCollectionModule(
                     sink = LifecycleEventSink(current.queueEntryData(),
-                        ResearchPersistenceGate.guard(context, AndroidCollectionSource.DEVICE_LIFECYCLE),
-                        writeEntries = { persistLifecycleEntries(current, it) }),
+                        ResearchPersistenceGate.guard(context, source),
+                        writeEntries = { persistLifecycleEntries(current, it, LifecycleReadings(context)) }),
                     dedupeStore = RoomLifecycleDedupeStore(current),
                     enrolled = {
                         EnrollmentSettings(context).getParticipationStatus() ==
                             ParticipationStatus.ENROLLED &&
-                            CollectionGate.collects(context, AndroidCollectionSource.DEVICE_LIFECYCLE)
+                            CollectionGate.collects(context, source)
                     },
                     serializeQueueEntry = { JsonSerializer.serializeQueueEntry(it) },
                     nextWriteTimestamp = { current.nextQueueWriteTimestamp(it) },
@@ -163,7 +185,6 @@ internal object EnrollmentTestStores {
                     },
                 )
             }
-            return checkNotNull(module)
         }
     }
 

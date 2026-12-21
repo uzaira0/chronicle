@@ -75,13 +75,13 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
     private fun sensor(id: String, phoneMillis: Long) = SensorSampleEntry(id, AndroidSensorType.accelerometer.name,
         stamp(phoneMillis).toString(), santiago.id, 1f, 2f, 3f, null, 0)
 
-    private fun usage(id: String, phoneMillis: Long) = event(phoneMillis).copy(activityClass = id, timestamp = stamp(phoneMillis))
+    private fun usage(id: String, phoneMillis: Long) = event(phoneMillis).copy(applicationLabel = id, timestamp = stamp(phoneMillis))
 
     private fun queuedSensors() = db.sensorSampleDao().getOldest(1_000).map { it.id }.toSet()
 
     private fun queuedUsage() = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 1_000)
         .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
-        .mapNotNull { it.activityClass }.toSet()
+        .map { it.applicationLabel }.toSet()
 
     private fun apply(windows: List<CaptureWindow>) = onPersistenceWorker {
         ResearchPersistenceGate.applyCaptureWindows(context, owner, fence.settingsGeneration(), windows, null)
@@ -381,7 +381,8 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
         val manager = shadowOf(context.getSystemService(UsageStatsManager::class.java))
         for ((activity, at) in listOf("unread-before" to phoneStop - 2 * minute, "unread-just-before" to phoneStop - 10_000,
             "unread-inside" to phoneStop + minute)) {
-            manager.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent().setPackage("example.app").setClass(activity)
+            // Each read row is its own app: an App Usage row is told apart by its label (the package, no label known).
+            manager.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent().setPackage(activity).setClass(activity)
                 .setTimeStamp(at).setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())
         }
         db.queueEntryData().insertEntry(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(
@@ -414,7 +415,7 @@ class CaptureWindowQueueTest : ResearchErasureTestFixture() {
                     val headers = call[2] as Map<*, *>
                     val revision = headers[CollectionUploadEvidence.SETTINGS_VERSION_HEADER] as String
                     val events = decodedUploadBody<ChronicleData>(call[3]).map { it as ChronicleUsageEvent }
-                    events.forEach { sent += it.activityClass!! }
+                    events.forEach { sent += it.applicationLabel }
                     UploadReceipt(events.mapTo(linkedSetOf()) { it.clientEventId!! }, emptySet(), settingsVersion = revision.toInt())
                 }
                 else -> error(method)

@@ -102,6 +102,8 @@ public object ModulePermissions {
         // Usage Access (special) — the app already gates on it at startup for android_usage_events.
         put(AndroidCollectionSource.USAGE_EVENTS, listOf(usageAccess))
         put(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, listOf(usageAccess))
+        // Notifications comes only from the usage log (types 10 and 12).
+        put(AndroidCollectionSource.NOTIFICATIONS, listOf(usageAccess))
         put(AndroidCollectionSource.APP_NETWORK_USAGE, listOf(usageAccess))
 
         // Activity/Sleep APIs and TYPE_STEP_COUNTER need runtime access on API 29+.

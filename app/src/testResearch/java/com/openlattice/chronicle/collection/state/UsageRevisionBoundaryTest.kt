@@ -58,9 +58,9 @@ import org.robolectric.shadows.ShadowSystemClock
 import com.openlattice.chronicle.collection.settings.androidSettings
 
 /**
- * Every queued usage row carries the settings revision its events were captured under. Applying a
- * new revision records the same phone-clock boundary as field projection, so even a delayed poll sends the server
- * the revision that authorizes the optional fields the participant's earlier consent covered.
+ * Every queued usage row carries the settings revision its events were captured under. Applying a new revision records
+ * the same phone-clock boundary for every usage-log type, so even a delayed poll sends the server the revision in force
+ * when each event happened, and an In-App Sections row is kept only for events its type admitted.
  */
 @LooperMode(LooperMode.Mode.PAUSED)
 @Config(
@@ -140,16 +140,9 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         CountingUsage.reads = 0
     }
 
-    private fun now() = SystemClock.uptimeMillis()
-
-    private fun advanceClock(millis: Long = 1): Long {
-        ShadowSystemClock.advanceBy(Duration.ofMillis(millis))
-        return now()
-    }
-
     private fun foreground(at: Long, activityClass: String) =
         shadowOf(context.getSystemService(UsageStatsManager::class.java)).addEvent(ShadowUsageStatsManager.EventBuilder
-            .buildEvent().setPackage("example.app").setClass(activityClass).setTimeStamp(at)
+            .buildEvent().setPackage("example.$activityClass").setClass(activityClass).setTimeStamp(at)
             .setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())
 
     /** Uploads the usage queue; each body with its revision header, in upload order. */
@@ -169,9 +162,17 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         return sent
     }
 
-    /** (revision header, activity class, user label) for each uploaded event, in capture order. */
+    /**
+     * (revision header, the event's tag) for each uploaded App Usage row, in capture order. The tag is the package
+     * [foreground] gave it; the row carries no activity class or answer (In-App Sections and Shared Device Use are
+     * their own types since 19 Dec).
+     */
     private fun uploadedEvents() = upload().flatMap { (version, events) -> events.map { version to it } }
-        .sortedBy { it.second.timestamp }.map { (version, event) -> Triple(version, event.activityClass, event.user) }
+        .sortedBy { it.second.timestamp }.map { (version, event) -> version to tag(event) }
+
+    /** The In-App Sections rows stored, by section name. */
+    private fun sections() = db.openHelper.readableDatabase.query("SELECT activityClass FROM in_app_section_samples ORDER BY timestamp")
+        .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
 
     /** An unread event captured at revision 1, a revision 2 that disables [disabled], then one event after it. */
     private fun captureAcrossRevisionThatDisables(disabled: AndroidCollectionSource) {
@@ -186,16 +187,16 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         assertTrue(onPersistenceWorker { collectUsage(context) })
     }
 
-    @Test fun anActivityClassDisableKeepsTheFieldOnUsageCapturedUnderTheEarlierRevision() {
+    @Test fun anInAppSectionsDisableKeepsTheSectionCapturedUnderTheEarlierRevision() {
         captureAcrossRevisionThatDisables(activity)
-        assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"), Triple("2", null, "labelled-user")),
-            uploadedEvents())
+        assertEquals(listOf("BeforeActivity"), sections())
+        assertEquals(listOf("1" to "BeforeActivity", "2" to "AfterActivity"), uploadedEvents())
     }
 
-    @Test fun aUserIdentificationDisableKeepsTheLabelOnUsageCapturedUnderTheEarlierRevision() {
+    @Test fun aSharedDeviceUseDisableKeepsEachAppUsageRowAtItsCaptureRevision() {
         captureAcrossRevisionThatDisables(user)
-        assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"), Triple("2", "AfterActivity", "")),
-            uploadedEvents())
+        assertEquals(listOf("BeforeActivity", "AfterActivity"), sections())
+        assertEquals(listOf("1" to "BeforeActivity", "2" to "AfterActivity"), uploadedEvents())
     }
 
     @Test fun anApplyWhileHaltedReadsNoUsage() {
@@ -250,8 +251,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         } finally { CountingUsage.onRead = null }
         assertTrue(raced)
         assertTrue(tailInserted)
-        assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"),
-            Triple("1", "TailActivity", "labelled-user")), uploadedEvents())
+        assertEquals(listOf("1" to "BeforeActivity", "1" to "TailActivity"), uploadedEvents())
     }
 
     @Test fun unreadFieldsKeepTheirRevisionWhenUsageAccessIsOffDuringApply() {
@@ -266,8 +266,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         advanceClock()
         usageAccess(AppOpsManager.MODE_ALLOWED)
         assertTrue(onPersistenceWorker { collectUsage(context) })
-        assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"), Triple("2", null, "")),
-            uploadedEvents())
+        assertEquals(listOf("BeforeActivity"), sections())
+        assertEquals(listOf("1" to "BeforeActivity", "2" to "AfterActivity"), uploadedEvents())
     }
 
     @Test fun aProviderFailureBeforeApplyDoesNotLoseTheUnreadRevisionOnRetry() {
@@ -279,7 +279,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
             apply(settings(2, activity to off))
         } finally { CountingUsage.onRead = null }
         assertTrue(onPersistenceWorker { collectUsage(context) })
-        assertEquals(listOf(Triple("1", "BeforeActivity", "")), uploadedEvents())
+        assertEquals(listOf("1" to "BeforeActivity"), uploadedEvents())
     }
 
     @Test fun oneDeferredPollSplitsEventsAcrossEveryAppliedRevision() {
@@ -300,8 +300,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         assertEquals(listOf(1, 2, 3), rows.map { row ->
             db.uploadQueueEvidenceDao().get(UploadQueueTable.USAGE.name, listOf(row.queueKey)).single().settingsVersion
         })
-        assertEquals(listOf(Triple("1", "BeforeActivity", "labelled-user"),
-            Triple("2", null, "labelled-user"), Triple("3", null, "")), uploadedEvents())
+        assertEquals(listOf("BeforeActivity"), sections())
+        assertEquals(listOf("1" to "BeforeActivity", "2" to "MiddleActivity", "3" to "AfterActivity"), uploadedEvents())
     }
 
     /** A deferred batch over the queue's payload bound splits on insert: every split row keeps its capture revision. */
@@ -338,8 +338,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         advanceClock()
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val uploaded = uploadedEvents()
-        assertEquals(Triple("1", "BeforeActivity", ""), uploaded.first())
-        assertEquals(Triple("1", "AtPollEndActivity", ""), uploaded.last())
+        assertEquals("1" to "BeforeActivity", uploaded.first())
+        assertEquals("1" to "AtPollEndActivity", uploaded.last())
     }
 
     @Test fun anEventAfterTheRevisionBoundaryDuringApplyHasNoDisabledField() {
@@ -357,7 +357,8 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         try { apply(settings(2, activity to off)) } finally { ApplyNotification.onNotify = null }
         assertTrue("Inserted after the state commit, before authorization publication", inserted)
         assertTrue(onPersistenceWorker { collectUsage(context) })
-        assertEquals(listOf(Triple("2", null, "")), uploadedEvents())
+        assertEquals(emptyList<String>(), sections())
+        assertEquals(listOf("2" to "DuringApplyActivity"), uploadedEvents())
     }
 
     @Test fun reconsentBeforeAccessReturnsDoesNotRewriteTheOldRevisionsDecisionEvidence() {
@@ -387,7 +388,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         }
         assertEquals(mapOf("1" to "1", "3" to "2"), evidence)
         assertEquals(listOf("BeforeActivity", "AfterActivity"), sent.flatMap { it.second }
-            .sortedBy { it.timestamp }.map { it.activityClass })
+            .sortedBy { it.timestamp }.map(::tag))
     }
 
     @Test fun aLongerLosingPollRollsBackAndLeavesItsTailForRetry() {
@@ -416,8 +417,7 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         assertEquals(start + 500, checkpoints.readPreviousPollTimestamp())
         assertEquals(1, db.queueEntryData().getSize())
         assertTrue(persist(poll(start + 900)))
-        assertEquals(listOf(Triple("1", "MainActivity", "participant-A"),
-            Triple("1", "MainActivity", "participant-A")), uploadedEvents())
+        assertEquals(listOf("1" to "app", "1" to "app"), uploadedEvents())
     }
 
     @Test fun storageRefusalDuringThePollRetriesAndDeliversTheWholeGapOnce() {
@@ -453,7 +453,16 @@ class UsageRevisionBoundaryTest : ResearchErasureTestFixture() {
         assertTrue(onPersistenceWorker { collectUsage(context) })
         val sent = upload().flatMap { it.second }.sortedBy { it.timestamp }
         assertEquals(0, retryCount())
-        assertEquals(listOf("BeforePause", "DuringPause"), sent.map { it.activityClass })
+        assertEquals(listOf("BeforePause", "DuringPause"), sent.map(::tag))
         assertEquals(2, sent.map { checkNotNull(it.clientEventId) }.toSet().size)
     }
 }
+
+private fun now() = SystemClock.uptimeMillis()
+
+private fun advanceClock(millis: Long = 1): Long {
+    ShadowSystemClock.advanceBy(Duration.ofMillis(millis))
+    return now()
+}
+
+private fun tag(event: ChronicleUsageEvent) = event.appPackageName.removePrefix("example.")

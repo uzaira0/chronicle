@@ -7,10 +7,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.hamcrest.CoreMatchers.containsString
+import org.hamcrest.Matcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,7 +37,7 @@ class EnrollmentDecisionTest {
         }
 
         ActivityScenario.launch<Enrollment>(intent).use { scenario ->
-            onView(withId(R.id.statusMessage)).check(matches(withText("Invalid study ID format.")))
+            waitForStatus(AppTestState.context.getString(R.string.invalid_study_id_format))
             scenario.onActivity { activity ->
                 assertEquals("", activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.studyIdText).text.toString())
                 assertEquals("", activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.participantIdText).text.toString())
@@ -55,7 +56,7 @@ class EnrollmentDecisionTest {
         }
 
         ActivityScenario.launch<Enrollment>(intent).use {
-            onView(withId(R.id.statusMessage)).check(matches(withText("Untrusted server URL rejected.")))
+            waitForStatus(AppTestState.context.getString(R.string.enrollment_untrusted_server_url))
         }
     }
 
@@ -70,9 +71,7 @@ class EnrollmentDecisionTest {
         }
 
         ActivityScenario.launch<Enrollment>(intent).use { scenario ->
-            onView(withId(R.id.statusMessage)).check(
-                matches(withText("Study invitation is missing its public HTTPS server.")),
-            )
+            waitForStatus(AppTestState.context.getString(R.string.enrollment_missing_server_url))
             scenario.onActivity { activity ->
                 assertEquals(
                     "",
@@ -108,8 +107,7 @@ class EnrollmentDecisionTest {
                 // production immediately strips the capability-bearing URI fragment.
                 activity.startActivity(secondInvitation)
             }
-            val rejection =
-                "This device already has an active Chronicle study. Withdraw from it before opening another study invitation."
+            val rejection = AppTestState.context.getString(R.string.enrollment_existing_study_rejection)
             waitForStatus(rejection)
             onView(withId(R.id.statusMessage)).check(matches(withText(rejection)))
             scenario.onActivity { activity ->
@@ -129,11 +127,19 @@ class EnrollmentDecisionTest {
         ActivityScenario.launch<Enrollment>(
             Intent(AppTestState.context, Enrollment::class.java)
         ).use { scenario ->
+            waitForView(R.id.button, isEnabled())
+            onView(withId(R.id.button)).perform(click())
+            scenario.onActivity { activity ->
+                val study = activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.studyIdText)
+                assertEquals(activity.getString(R.string.invalid_study_id_blank), study.error.toString())
+                // The form validates the first incomplete field on each submission.
+                study.setText(AppTestState.STUDY_ID.toString())
+            }
             onView(withId(R.id.button)).perform(click())
             scenario.onActivity { activity ->
                 val study = activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.studyIdText)
                 val participant = activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.participantIdText)
-                assertEquals(activity.getString(R.string.invalid_study_id_blank), study.error.toString())
+                assertNull(study.error)
                 assertEquals(activity.getString(R.string.invalid_participant), participant.error.toString())
             }
         }
@@ -157,6 +163,7 @@ class EnrollmentDecisionTest {
         ActivityScenario.launch<Enrollment>(
             Intent(AppTestState.context, Enrollment::class.java)
         ).use { scenario ->
+            waitForView(R.id.button, isEnabled())
             scenario.onActivity { activity ->
                 activity.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.studyIdText)
                     .setText("28d661b8-a45a-41b6-aec4-ed9988fa28dc")
@@ -166,20 +173,23 @@ class EnrollmentDecisionTest {
                     .setText("http://example.test")
             }
             onView(withId(R.id.button)).perform(click())
-            waitForStatus("Untrusted server URL rejected")
-            onView(withId(R.id.statusMessage)).check(matches(withText(containsString("Untrusted server URL rejected"))))
+            waitForStatus(AppTestState.context.getString(R.string.enrollment_untrusted_server_url))
+            onView(withId(R.id.statusMessage)).check(matches(withText(R.string.enrollment_untrusted_server_url)))
         }
     }
 
-    private fun waitForStatus(text: String) {
-        repeat(20) {
+    private fun waitForStatus(text: String) = waitForView(R.id.statusMessage, withText(text))
+
+    // Espresso cannot see Enrollment's background startup check.
+    private fun waitForView(id: Int, expected: Matcher<View>) {
+        repeat(100) {
             try {
-                onView(withId(R.id.statusMessage)).check(matches(withText(containsString(text))))
+                onView(withId(id)).check(matches(expected))
                 return
             } catch (_: AssertionError) {
                 Thread.sleep(100)
             }
         }
-        onView(withId(R.id.statusMessage)).check(matches(withText(containsString(text))))
+        onView(withId(id)).check(matches(expected))
     }
 }

@@ -54,10 +54,9 @@ internal data class SensorTrim<T>(val members: List<T>, val source: String, val 
 sealed interface QueueReceipt
 internal class UuidReceipt(val value: UploadReceipt) : QueueReceipt
 
-/** One local queue as the upload loop sees it: what to select, how to send it, how to settle it. */
-internal interface QueueStream<T : Any, D : Any> {
+/** What the upload loop selects from one local queue. */
+internal interface QueueSelection<T : Any> {
     val table: UploadQueueTable
-    val elementType: Type
     val batchRows: Int get() = QueueUpload.DEFAULT_BATCH_ROWS
 
     fun next(limit: Int): List<T>
@@ -67,6 +66,13 @@ internal interface QueueStream<T : Any, D : Any> {
 
     /** The queue row that carries the item; it keys the capture evidence. */
     fun rowId(item: T): String
+    fun quarantineId(item: T): String = rowId(item)
+}
+
+/** How the upload loop sends the selected rows and reads the server's answer. */
+internal interface QueueWire<T : Any, D : Any> : QueueSelection<T> {
+    val elementType: Type
+
     fun toWire(item: T): D
     fun encode(rows: List<D>): CollectedUploadBody<D>? = CollectedUploadBody.encode(rows, elementType)
     fun replayBursts(enabled: Boolean) = Unit
@@ -76,11 +82,13 @@ internal interface QueueStream<T : Any, D : Any> {
     fun rejectionId(row: D): String = wireId(row).toString()
 
     fun post(headers: Map<String, String>, body: CollectedUploadBody<D>): QueueReceipt
+    fun wireId(row: D): UUID = error("${table.name} uploads have no row receipts")
+}
 
+/** How the upload loop settles the rows the server answered for. */
+internal interface QueueSettlement<T : Any> {
     /** Only a definitive receipt can settle duplicate queued copies. */
     fun remove(done: List<T>, accepted: List<T>)
-    fun wireId(row: D): UUID = error("${table.name} uploads have no row receipts")
-    fun quarantineId(item: T): String = rowId(item)
     fun raw(item: T): ByteArray = serializeMalformedRow(item)
 
     /** Runs inside the acknowledgment transaction with the rows the server accepted. */
@@ -90,6 +98,9 @@ internal interface QueueStream<T : Any, D : Any> {
         delivered(items)
     }
 }
+
+/** One local queue as the upload loop sees it: what to select, how to send it, how to settle it. */
+internal interface QueueStream<T : Any, D : Any> : QueueWire<T, D>, QueueSettlement<T>
 
 internal const val UNPROCESSABLE_PAYLOAD_STATUS = 422
 internal const val UPLOAD_REJECTED_REASON = "UPLOAD_REJECTED"
@@ -105,6 +116,7 @@ internal class QueueUpload<T : Any, D : Any>(
     private val context: Context,
     private val db: ChronicleDb,
     private val server: UploadServerEntity,
+    private val rowType: Class<T>,
     private val stream: QueueStream<T, D>,
 ) {
     private val table = stream.table
@@ -125,6 +137,16 @@ internal class QueueUpload<T : Any, D : Any>(
         val deleted = mutableListOf<T>()
         val counts = mutableMapOf<Pair<String, String>, Int>()
         val batches = mutableListOf<Pair<List<T>, BackupResponse?>>()
+
+        /** A row the server proved it deleted. [firstOfBurst] counts one wire burst once, however many rows it names. */
+        fun provedDeleted(row: T, reason: String, firstOfBurst: Boolean) {
+            done += row
+            deleted += row
+            if (firstOfBurst) {
+                val key = discardSource(table, row) to reason
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+        }
     }
 
     /** What a batch was captured under; it travels in the request headers. */
@@ -156,8 +178,7 @@ internal class QueueUpload<T : Any, D : Any>(
         val first = page.firstOrNull() ?: return false
         val capture = Capture(first.evidence.settingsVersion, first.evidence.decisionSeq)
         val originals = page.associateBy { copy ->
-            @Suppress("UNCHECKED_CAST")
-            val row = checkNotNull(copy.row) as T
+            val row = checkNotNull(rowType.cast(copy.row))
             check(stream.rowId(row) == copy.evidence.rowId)
             row
         }
@@ -208,6 +229,11 @@ internal class QueueUpload<T : Any, D : Any>(
                 if (sendable.isNotEmpty()) sendGroups(sendable, capture, outcome)
             } finally {
                 acknowledge(outcome, capture, evidence)
+            }
+            if (outcome.accepted.isNotEmpty()) {
+                ServerRelease.uploadAccepted(context, server, family)
+                // The server took rows from this phone: any silence the silence form measures ends here.
+                SilenceForm.delivered(context)
             }
             if (outcome.successes > 0) Log.i(TAG, "Uploaded ${outcome.successes} ${table.name}")
         }
@@ -260,40 +286,53 @@ internal class QueueUpload<T : Any, D : Any>(
     }
 
     private fun send(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome) {
-        check(db.decisionDelivered(server, checkNotNull(capture.settingsVersion), checkNotNull(capture.decisionSeq)))
+        val version = checkNotNull(capture.settingsVersion)
+        val sequence = checkNotNull(capture.decisionSeq)
+        check(db.decisionDelivered(server, version, sequence))
         // An earlier half of a split may have put this decision on hold.
-        if (db.decisionHeld(server, capture.settingsVersion, capture.decisionSeq)) return
+        if (db.decisionHeld(server, version, sequence)) return
         val body = stream.encode(rows.map { it.second })
             ?: return split(rows, capture, outcome, UploadSizeRejection.SINGLE_SAMPLE_EXCEEDS_REQUEST_BUDGET.name, null)
+        val (reply, backup) = post(rows, capture, body, outcome) ?: return
+        when (reply) {
+            is UuidReceipt -> settleReceipt(rows, reply.value, version, backup, outcome)
+            is DedicatedRowReceipt -> {
+                val submitted = rows.map { it.first }
+                reply.validate(submitted.map(stream::rowId), version)
+                check(backup?.lineage != null && backup.accepted != null) { "Missing backup acceptance mark" }
+                outcome.batches += submitted to backup
+                outcome.done += submitted
+                outcome.accepted += submitted
+            }
+        }
+    }
+
+    /** Posts one body; null when the server refused it and [refused] settled the rows or kept them queued. */
+    private fun post(rows: List<Pair<T, D>>, capture: Capture, body: CollectedUploadBody<D>,
+                     outcome: Outcome): Pair<QueueReceipt, BackupResponse?>? {
         var delay: Long? = null
-        val (reply, backup) = try {
+        return try {
             BackupResponse.read(onFailureHeaders = { delay = it.retryDelayMillis() }) {
                 stream.post(CollectedUploadHeaders(server.sourceRandomDeviceId, server.apiKey, capture.settingsVersion,
                     capture.decisionSeq).toMap(), body)
             }
         } catch (error: HttpException) {
-            return refused(rows, capture, outcome, error, error.code(), error.response()?.headers()?.retryDelayMillis())
+            refused(rows, capture, outcome, error, error.code(), error.response()?.headers()?.retryDelayMillis())
+            null
         } catch (error: ChronicleCallException) {
-            return refused(rows, capture, outcome, error, error.code, delay)
+            refused(rows, capture, outcome, error, error.code, delay)
+            null
         }
-        val receipt = when (reply) {
-            is UuidReceipt -> reply.value
-            is DedicatedRowReceipt -> {
-                val submitted = rows.map { it.first }
-                reply.validate(submitted.map(stream::rowId), capture.settingsVersion)
-                check(backup?.lineage != null && backup.accepted != null) { "Missing backup acceptance mark" }
-                outcome.batches += submitted to backup
-                outcome.done += submitted
-                outcome.accepted += submitted
-                return
-            }
-        }
+    }
+
+    private fun settleReceipt(rows: List<Pair<T, D>>, receipt: UploadReceipt, version: Int, backup: BackupResponse?,
+                              outcome: Outcome) {
         val byId = rows.associateBy { stream.wireId(it.second) }
         // A short or malformed receipt throws here, before any row is removed.
         require(byId.size == rows.size)
         receipt.validateSubmitted(byId.keys)
         val reasons = receipt.discarded.associate { it.id to it.reason }
-        require(receipt.settingsVersion > 0 && receipt.settingsVersion == capture.settingsVersion)
+        require(receipt.settingsVersion > 0 && receipt.settingsVersion == version)
         if (reasons.isNotEmpty()) {
             require(reasons.size == receipt.discarded.size && reasons.keys == receipt.discardedIds)
         }
@@ -301,66 +340,87 @@ internal class QueueUpload<T : Any, D : Any>(
             outcome.trimmed += SensorTrim(members.map { byId.getValue(it).first }, source, count)
         }
         outcome.resolved += stream.rejectionOrder().map { it.substringAfter(':').toLong() }
+        val counted = settleDiscards(receipt.discardedIds, byId, reasons, outcome)
+        val accepted = receipt.acceptedIds.map { byId.getValue(it).first }
+        outcome.done += accepted
+        outcome.accepted += accepted
+        if (accepted.isNotEmpty() || counted) outcome.batches += accepted to backup
+    }
+
+    /** Settles the discarded rows; returns whether a proved deletion was counted. */
+    private fun settleDiscards(discarded: Set<UUID>, byId: Map<UUID, Pair<T, D>>, reasons: Map<UUID, String>,
+                               outcome: Outcome): Boolean {
         // One wire burst can name many queue readings. Remove every member, count the burst once.
         val counted = hashSetOf<String>()
-        receipt.discardedIds.forEach { id ->
+        discarded.forEach { id ->
             val (row, wire) = byId.getValue(id)
             val reason = reasons[id]
             if (reason == "NOT_CONSENTED" || reason == "ERASED") {
-                outcome.done += row
-                outcome.deleted += row
-                if (counted.add(stream.rejectionId(wire))) {
-                    val key = discardSource(table, row) to reason
-                    outcome.counts[key] = (outcome.counts[key] ?: 0) + 1
-                }
+                outcome.provedDeleted(row, reason, counted.add(stream.rejectionId(wire)))
             } else {
-                // A legacy receipt does not prove why a row was discarded. Unknown codes are archival only.
-                val token = reason?.let { if (DISCARD_TOKEN.matches(it)) it else "UNRECOGNIZED" }
-                val hold = if (token == null) SERVER_DISCARDED_CAPTURE else "$SERVER_DISCARDED_CAPTURE:$token"
-                outcome.quarantined += Quarantined(row, hold, null)
+                outcome.quarantined += Quarantined(row, discardHold(reason), null)
             }
         }
-        outcome.done += receipt.acceptedIds.map { byId.getValue(it).first }
-        val accepted = receipt.acceptedIds.map { byId.getValue(it).first }
-        outcome.accepted += accepted
-        if (accepted.isNotEmpty() || counted.isNotEmpty()) outcome.batches += accepted to backup
+        return counted.isNotEmpty()
+    }
+
+    /** A legacy receipt does not prove why a row was discarded. Unknown codes are archival only. */
+    private fun discardHold(reason: String?): String {
+        val token = reason?.let { if (DISCARD_TOKEN.matches(it)) it else "UNRECOGNIZED" }
+        return if (token == null) SERVER_DISCARDED_CAPTURE else "$SERVER_DISCARDED_CAPTURE:$token"
     }
 
     /**
      * A body the server refused for its size, or a 400 naming a defect in a row (the row-level code), is split;
-     * any other HTTP failure, a request-level 400 included, fails the run and keeps every row queued. A 400 that lists
+     * any other HTTP failure, a request-level 400 included, fails the run and keeps every row queued; that 400 is also
+     * noted for the Uploads screen ([ServerRelease.uploadRefused]). A 400 that lists
      * the refused rows by id (`rejectedRows`, the sensor and battery receipts) quarantines exactly those, each with the
      * server's reason, and sends the rest again. A 403 is the server refusing this enrollment (withdrawn, not enrolled,
      * a required module declined, collection unavailable): the status poll runs now, and a hard stop it reports clears
      * the queue.
      */
     private fun refused(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, error: Exception, status: Int, delay: Long?) {
-        when (status) {
-            HttpURLConnection.HTTP_ENTITY_TOO_LARGE -> {
-                if (delay != null) {
-                    sizes.waitFor(delay, stream.retryOrder(rows.map { it.first }).map(::refusalArchiveId))
-                    throw error
-                }
-                val reason = if (serverSizeLimit(serverErrorBody(error))) SERVER_SIZE else PROXY_PENDING
-                split(rows, capture, outcome, reason, status)
-            }
-            HttpURLConnection.HTTP_BAD_REQUEST -> {
-                val body = serverErrorBody(error)
-                if (isDecisionUnknown(status, body) && capture.settingsVersion != null && capture.decisionSeq != null) {
-                    db.holdUnknownDecision(server, capture.settingsVersion, capture.decisionSeq)
-                    return
-                }
-                if (serverErrorCode(body) != UploadLimits.UPLOAD_ROW_REJECTED_CODE) throw error
-                val named = namedRefusals(rows, body)
-                if (named == null) split(rows, capture, outcome, UPLOAD_REJECTED_REASON, status)
-                else refuseNamed(rows, named, capture, outcome, status)
-            }
+        val settled = when (status) {
+            HttpURLConnection.HTTP_ENTITY_TOO_LARGE -> tooLarge(rows, capture, outcome, error, delay)
+            HttpURLConnection.HTTP_BAD_REQUEST -> badRequest(rows, capture, outcome, error)
             HttpURLConnection.HTTP_FORBIDDEN -> {
                 enqueueEnrollmentStatusRefresh(context)
-                throw error
+                false
             }
-            else -> throw error
+            else -> false
         }
+        if (!settled) throw error
+    }
+
+    /** Splits a body refused for its size; false while the server asked to wait, which fails the run. */
+    private fun tooLarge(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, error: Exception, delay: Long?): Boolean {
+        if (delay != null) {
+            sizes.waitFor(delay, stream.retryOrder(rows.map { it.first }).map(::refusalArchiveId))
+            return false
+        }
+        val reason = if (serverSizeLimit(serverErrorBody(error))) SERVER_SIZE else PROXY_PENDING
+        split(rows, capture, outcome, reason, HttpURLConnection.HTTP_ENTITY_TOO_LARGE)
+        return true
+    }
+
+    /** Settles a 400 naming an unknown decision or refused rows; false for a refusal of the request as a whole. */
+    private fun badRequest(rows: List<Pair<T, D>>, capture: Capture, outcome: Outcome, error: Exception): Boolean {
+        val status = HttpURLConnection.HTTP_BAD_REQUEST
+        val body = serverErrorBody(error)
+        if (isDecisionUnknown(status, body) && capture.settingsVersion != null && capture.decisionSeq != null) {
+            db.holdUnknownDecision(server, capture.settingsVersion, capture.decisionSeq)
+            return true
+        }
+        val code = serverErrorCode(body)
+        if (code != UploadLimits.UPLOAD_ROW_REJECTED_CODE) {
+            // The server refused the request as a whole: Uploads says so until it accepts this data type again.
+            ServerRelease.uploadRefused(context, server, family, code, status)
+            return false
+        }
+        val named = namedRefusals(rows, body)
+        if (named == null) split(rows, capture, outcome, UPLOAD_REJECTED_REASON, status)
+        else refuseNamed(rows, named, capture, outcome, status)
+        return true
     }
 
     /** The rows a refusal names, by their own ids, with the server's reason; null when it names none of this batch. */
@@ -421,26 +481,42 @@ internal class QueueUpload<T : Any, D : Any>(
             if (db.decisionHeld(server, capture.settingsVersion, capture.decisionSeq)) return@runInTransaction
             val deletedCopies = stream.acceptedCopies(outcome.deleted)
             if (outcome.deleted.isNotEmpty() || outcome.unresolved.isNotEmpty() || outcome.resolved.isNotEmpty()) {
-                val current = checkNotNull(db.uploadServerDao().getById(server.id))
-                check(current.apiKey == server.apiKey && current.enabled && current.enrollmentSetupComplete && current.backupDestination == server.backupDestination &&
-                    current.enrollmentIdentity() == server.enrollmentIdentity() && current.url == server.url &&
-                    current.enrollmentIssuedAtEpochMillis == server.enrollmentIssuedAtEpochMillis)
-                check(db.decisionDelivered(server, checkNotNull(capture.settingsVersion), checkNotNull(capture.decisionSeq)))
-                if (replay == null) {
-                    // Ignore a late receipt for rows erased or replaced while the request was in flight.
-                    val removals = (outcome.deleted + deletedCopies).map(stream::rowId) +
-                        outcome.unresolved.values.flatten().map { it.id }
-                    removals.distinct().chunked(MAX_SQL_BIND_PARAMETERS).forEach { chunk ->
-                        val currentRows = db.uploadQueueEvidenceDao().get(table.name, chunk)
-                        check(currentRows.size == chunk.size && currentRows.all {
-                            it.settingsVersion == capture.settingsVersion && it.decisionSeq == capture.decisionSeq &&
-                                (it.rowId !in evidence || evidence[it.rowId] == it)
-                        })
-                    }
-                }
+                checkRemovalsCurrent(outcome, capture, evidence, replay != null, deletedCopies)
             }
-            val holds = BackupHolds(db, server)
-            val now by lazy(LazyThreadSafetyMode.NONE) { SizeRetryTime(clock) }
+            Settlement(outcome, capture, evidence, replay, BackupHolds(db, server)).settle(deletedCopies)
+        }
+    }
+
+    /** A receipt removes rows only for the same enrollment and decision, and only rows still queued as sent. */
+    private fun checkRemovalsCurrent(outcome: Outcome, capture: Capture, evidence: Map<String, UploadQueueEvidence>,
+                                     replayed: Boolean, deletedCopies: List<T>) {
+        val current = checkNotNull(db.uploadServerDao().getById(server.id))
+        check(current.stillEnrolledAs(server))
+        check(db.decisionDelivered(server, checkNotNull(capture.settingsVersion), checkNotNull(capture.decisionSeq)))
+        if (replayed) return
+        // Ignore a late receipt for rows erased or replaced while the request was in flight.
+        val removals = (outcome.deleted + deletedCopies).map(stream::rowId) +
+            outcome.unresolved.values.flatten().map { it.id }
+        removals.distinct().chunked(MAX_SQL_BIND_PARAMETERS).forEach { chunk ->
+            val currentRows = db.uploadQueueEvidenceDao().get(table.name, chunk)
+            check(currentRows.size == chunk.size && currentRows.all {
+                it.settingsVersion == capture.settingsVersion && it.decisionSeq == capture.decisionSeq &&
+                    (it.rowId !in evidence || evidence[it.rowId] == it)
+            })
+        }
+    }
+
+    /** Settles one acknowledged batch inside its transaction. A [replay] settles held copies, never live rows. */
+    private inner class Settlement(
+        private val outcome: Outcome,
+        private val capture: Capture,
+        private val evidence: Map<String, UploadQueueEvidence>,
+        private val replay: Map<T, BackupReplay>?,
+        private val holds: BackupHolds,
+    ) {
+        private val now by lazy(LazyThreadSafetyMode.NONE) { SizeRetryTime(clock) }
+
+        fun settle(deletedCopies: List<T>) {
             outcome.unresolved.forEach { (wire, samples) ->
                 db.holdSensorCutoff(server, wire, samples, checkNotNull(capture.settingsVersion),
                     checkNotNull(capture.decisionSeq), replay != null)
@@ -449,70 +525,98 @@ internal class QueueUpload<T : Any, D : Any>(
             outcome.done.forEach { sizes.settled(refusalArchiveId(it)) }
             deletedCopies.forEach { sizes.settled(refusalArchiveId(it)) }
             stream.acceptedCopies(outcome.accepted).forEach { sizes.settled(refusalArchiveId(it)) }
-            outcome.quarantined.forEach { (row, reason, httpStatus, sizeGroup) ->
-                val copy = replay?.getValue(row)
-                val original = copy?.evidence ?: evidence[stream.rowId(row)]
-                val captureHold = reason.substringBefore(':') == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
-                // A refused row may be sent again under a later server release, with the authorization it was captured under.
-                val resendable = reason.startsWith(UPLOAD_REJECTED_REASON) || sizeGroup != null
-                if (sizeGroup == null && reason != AMBIGUOUS_CAPTURE_CLOCK) sizes.settled(refusalArchiveId(row))
-                quarantineMalformedSample(db, server, table, stream.quarantineId(row), copy?.payload ?: stream.raw(row),
-                    metadata = MalformedSampleQuarantine(reason = reason, httpStatus = httpStatus, settingsVersion = capture.settingsVersion,
-                    reportOlderHolds = captureHold &&
-                        ResearchErasureFence(context).canReportPreviouslyHeldCaptures), onInserted = { archiveId ->
-                        if (sizeGroup != null) sizes.hold(archiveId, sizeGroup, reason, now)
-                        if (table == UploadQueueTable.SENSOR && (sizeGroup != null || reason == AMBIGUOUS_CAPTURE_CLOCK)) {
-                            db.archiveBurstMember(stream.rowId(row), archiveId)
-                        }
-                        if (captureHold || resendable || copy != null) db.uploadQueueEvidenceDao().put(listOf(
-                            original?.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = archiveId)
-                                ?: UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq)))
-                    })
-                if (copy != null) holds.quarantined(copy.item)
-            }
+            outcome.quarantined.forEach(::quarantine)
             sizes.flushSettled()
+            val (tracked, delivered) = observeBatches()
+            if (outcome.deleted.isNotEmpty()) discardDeleted()
+            if (tracked) holds.settle()
+            if (replay != null) return
+            stream.remove(outcome.done + deletedCopies + outcome.quarantined.map { it.row }, outcome.accepted)
+            val successes = delivered.size - trimmedOnFirstDelivery(delivered)
+            if (successes > 0) stream.delivered(delivered, successes)
+            outcome.successes = successes
+        }
+
+        private fun quarantine(refusal: Quarantined<T>) {
+            val row = refusal.row
+            val reason = refusal.reason
+            val copy = replay?.getValue(row)
+            val original = copy?.evidence ?: evidence[stream.rowId(row)]
+            val captureHold = reason.substringBefore(':') == SERVER_DISCARDED_CAPTURE || reason == AMBIGUOUS_CAPTURE_CLOCK
+            // A refused row may be sent again under a later server release, with the authorization it was captured under.
+            val resendable = reason.startsWith(UPLOAD_REJECTED_REASON) || refusal.sizeGroup != null
+            if (refusal.sizeGroup == null && reason != AMBIGUOUS_CAPTURE_CLOCK) sizes.settled(refusalArchiveId(row))
+            val metadata = MalformedSampleQuarantine(reason = reason, httpStatus = refusal.httpStatus,
+                settingsVersion = capture.settingsVersion,
+                reportOlderHolds = captureHold && ResearchErasureFence(context).canReportPreviouslyHeldCaptures)
+            quarantineMalformedSample(db, server, table, stream.quarantineId(row), copy?.payload ?: stream.raw(row),
+                metadata = metadata, onInserted = { archiveId ->
+                    archived(refusal, archiveId, original, keepEvidence = captureHold || resendable || copy != null)
+                })
+            if (copy != null) holds.quarantined(copy.item)
+        }
+
+        private fun archived(refusal: Quarantined<T>, archiveId: String, original: UploadQueueEvidence?, keepEvidence: Boolean) {
+            val sizeGroup = refusal.sizeGroup
+            if (sizeGroup != null) sizes.hold(archiveId, sizeGroup, refusal.reason, now)
+            if (table == UploadQueueTable.SENSOR && (sizeGroup != null || refusal.reason == AMBIGUOUS_CAPTURE_CLOCK)) {
+                db.archiveBurstMember(stream.rowId(refusal.row), archiveId)
+            }
+            if (keepEvidence) db.uploadQueueEvidenceDao().put(listOf(
+                original?.copy(payloadType = UploadQueueTable.QUARANTINE.name, rowId = archiveId)
+                    ?: UploadQueueEvidence(UploadQueueTable.QUARANTINE.name, archiveId, capture.settingsVersion, capture.decisionSeq)))
+        }
+
+        /** Whether any batch is tracked by a backup hold, and the rows delivered for the first time. */
+        private fun observeBatches(): Pair<Boolean, List<T>> {
             var tracked = false
             val delivered = mutableListOf<T>()
             outcome.batches.forEach { (rows, response) ->
                 if (holds.observe(response, upload = true)) {
                     tracked = true
-                    rows.forEach { row ->
-                        if (replay != null) holds.reaccepted(replay.getValue(row).item, checkNotNull(response))
-                        else if (holds.hold(stream, row, evidence[stream.rowId(row)], checkNotNull(response))) delivered += row
-                    }
+                    rows.filterTo(delivered) { row -> hold(row, checkNotNull(response)) }
                 } else {
                     check(replay == null) { "Missing replacement acceptance" }
                     delivered += rows
                 }
             }
-            if (outcome.deleted.isNotEmpty()) {
-                outcome.deleted.forEach { row ->
-                    if (replay != null) holds.discardReplay(replay.getValue(row))
-                    else holds.discardRestored(stream, row, evidence.getValue(stream.rowId(row)))
-                }
-                db.recordDeletions(server, outcome.counts)
+            return tracked to delivered
+        }
+
+        /** Holds an accepted row until the backup covers it; true when it is a first delivery. */
+        private fun hold(row: T, response: BackupResponse): Boolean {
+            if (replay == null) return holds.hold(stream, row, evidence[stream.rowId(row)], response)
+            holds.reaccepted(replay.getValue(row).item, response)
+            return false
+        }
+
+        private fun discardDeleted() {
+            outcome.deleted.forEach { row ->
+                if (replay != null) holds.discardReplay(replay.getValue(row))
+                else holds.discardRestored(stream, row, evidence.getValue(stream.rowId(row)))
             }
-            if (tracked) holds.settle()
-            if (replay != null) return@runInTransaction
-            stream.remove(outcome.done + deletedCopies + outcome.quarantined.map { it.row }, outcome.accepted)
-            // A previously accepted burst may return through the ordinary queue after a proxy
-            // refusal. Account for trims only on first delivery, never on a restored copy.
-            var successes = delivered.size
-            if (outcome.trimmed.isNotEmpty()) {
-                val firstDelivery = delivered.toHashSet()
-                val losses = mutableMapOf<Pair<String, String>, Int>()
-                for ((members, source, count) in outcome.trimmed) {
-                    val fresh = members.count(firstDelivery::contains)
-                    if (fresh == 0) continue
-                    check(fresh == members.size) { "Partial sensor burst delivery" }
-                    val key = source to "TRIMMED"
-                    losses[key] = (losses[key] ?: 0) + count
-                    successes -= count
-                }
-                if (losses.isNotEmpty()) db.recordDeletions(server, losses)
+            db.recordDeletions(server, outcome.counts)
+        }
+
+        /**
+         * A previously accepted burst may return through the ordinary queue after a proxy refusal. Account for trims
+         * only on first delivery, never on a restored copy. Returns the readings trimmed from [delivered].
+         */
+        private fun trimmedOnFirstDelivery(delivered: List<T>): Int {
+            if (outcome.trimmed.isEmpty()) return 0
+            val firstDelivery = delivered.toHashSet()
+            val losses = mutableMapOf<Pair<String, String>, Int>()
+            var trimmed = 0
+            for ((members, source, count) in outcome.trimmed) {
+                val fresh = members.count(firstDelivery::contains)
+                if (fresh == 0) continue
+                check(fresh == members.size) { "Partial sensor burst delivery" }
+                val key = source to "TRIMMED"
+                losses[key] = (losses[key] ?: 0) + count
+                trimmed += count
             }
-            if (successes > 0) stream.delivered(delivered, successes)
-            outcome.successes = successes
+            if (losses.isNotEmpty()) db.recordDeletions(server, losses)
+            return trimmed
         }
     }
 
@@ -527,6 +631,14 @@ internal class QueueUpload<T : Any, D : Any>(
         private const val TAG = "QueueUpload"
         const val DEFAULT_BATCH_ROWS = 5000
     }
+}
+
+/** The stored server is still the enabled, fully enrolled destination [server] was read as. */
+private fun UploadServerEntity.stillEnrolledAs(server: UploadServerEntity): Boolean {
+    if (apiKey != server.apiKey || !enabled || !enrollmentSetupComplete) return false
+    val sameEnrollment = enrollmentIdentity() == server.enrollmentIdentity() &&
+        enrollmentIssuedAtEpochMillis == server.enrollmentIssuedAtEpochMillis
+    return sameEnrollment && backupDestination == server.backupDestination && url == server.url
 }
 
 /** Deletes finished rows by ID. */

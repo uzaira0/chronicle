@@ -95,16 +95,18 @@ class CollectionConsentCopyTest {
     @Test fun testWizardStepLineSaysPositionAndRequirementOnce() {
         val required = context.getString(R.string.orientation_required)
         val optional = context.getString(R.string.orientation_optional)
-        assertEquals("1 of 5 · Required", context.getString(R.string.orientation_step, 1, 5, required))
-        assertEquals("5 of 5 · Optional", context.getString(R.string.orientation_step, 5, 5, optional))
+        assertEquals("Required", required)
+        assertEquals("1 of 5", context.getString(R.string.orientation_step, 1, 5))
+        assertEquals("Optional", optional)
+        assertEquals("5 of 5", context.getString(R.string.orientation_step, 5, 5))
         assertEquals("You must allow this to take part.", context.getString(R.string.orientation_required_detail))
         assertEquals("You can skip this and still take part.", context.getString(R.string.orientation_optional_detail))
     }
 
     @Test @Config(qualifiers = "es-rCL")
     fun spanishWizardStepLineSaysPositionAndRequirementOnce() {
-        assertEquals("2 de 3 · Obligatorio",
-            context.getString(R.string.orientation_step, 2, 3, context.getString(R.string.orientation_required)))
+        assertEquals("Obligatorio", context.getString(R.string.orientation_required))
+        assertEquals("2 de 3", context.getString(R.string.orientation_step, 2, 3))
     }
 
     @Test fun testWizardPlanSplitsRequiredAndOptionalFromSourceStudySettings() {

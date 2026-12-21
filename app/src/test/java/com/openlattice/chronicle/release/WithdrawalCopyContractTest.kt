@@ -23,9 +23,22 @@ class WithdrawalCopyContractTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val policy get() = context.getString(R.string.platform_privacy_policy_full)
 
-    @Test fun everyFlavorsPolicyNamesTheInAppWithdrawalControl() {
-        assertTrue(policy.contains("Withdraw from study in Chronicle Settings"))
-        assertFalse(policy.contains("no in-app withdrawal"))
+    @Test fun everyFlavorGivesTheFullWithdrawalPathInBothLanguages() {
+        for (language in listOf("en", "es")) {
+            val local = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                setLocale(Locale.forLanguageTag(language))
+            })
+            val path = listOf(R.string.nav_settings, R.string.settings_study_server_details, R.string.server_delete)
+                .joinToString(" > ") { local.getString(it) }
+            for (id in listOf(R.string.platform_privacy_policy_full, R.string.data_sharing_intro,
+                R.string.enrolled_withdrawal, R.string.enrollment_existing_study_rejection)) {
+                assertTrue("$language: $id must include $path", path in local.getString(id))
+            }
+            val notice = local.getString(R.string.platform_privacy_policy_full)
+            assertFalse(notice.contains("no in-app withdrawal"))
+            assertFalse(notice.contains("To withdraw from Chronicle collection, uninstall"))
+            assertFalse(notice.contains("Para dejar de participar en la recopilación de Chronicle, desinstale"))
+        }
     }
 
     @Test fun eraseStudyConsentDescribesTheWithdrawalPolicyWithoutPromisingErasure() {
@@ -33,7 +46,7 @@ class WithdrawalCopyContractTest {
         val preview = EnrollmentTestStores.enrollmentPreview()
         val body = StudyDisclosureCopy.from(
             preview.copy(manifest = preview.manifest.copy(withdrawalMode = WithdrawalMode.ERASE)), labels,
-        ).body
+        ).body.details.last().second
         assertTrue(body.contains("Withdrawing stops collection at once. Data already collected is kept or erased by " +
             "the study team, according to this study's withdrawal policy."))
         assertFalse(body.contains("Withdrawing erases"))
@@ -53,8 +66,9 @@ class WithdrawalCopyContractTest {
         val spanish = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
             setLocale(Locale.forLanguageTag("es"))
         }).getString(R.string.platform_privacy_policy_full)
-        assertTrue(policy.contains("Chronicle reports upload success, failure, retry, collection-access loss, app crash, " +
-            "native crash and app not responding diagnostics as separate records, each with its count and occurrence time"))
+        assertTrue(policy.contains("Chronicle reports upload success, failure, retry, collection-access loss, every reason " +
+            "Chronicle's process ended (including app crash, native crash and app not responding)"))
+        assertTrue(policy.contains("as separate records, each with its count and occurrence time"))
         assertTrue(spanish.contains("Chronicle informa por separado cada registro de envíos exitosos, fallidos y reintentados"))
         listOf(policy, spanish).forEach {
             assertFalse(it.contains("daily aggregates") || it.contains("agregados diarios"))
@@ -64,10 +78,9 @@ class WithdrawalCopyContractTest {
 
     @Test fun openFlavorPolicyDescribesTheSlimBuild() {
         assumeTrue(DistributionChannel.current() == DistributionChannel.OPEN)
+        listOf("Health Connect", "Notification Activity", "Interaction Events").forEach { assertFalse(policy.contains(it)) }
         listOf("random UUID per enrollment", "list of hardware sensors", "hardware sensor measurements",
-            "does not collect Interaction Events module records (taps and gestures inside apps), " +
-                "Notification Activity module records, audio playback status",
-            "no Google Play services or Health Connect client library").forEach {
+            "does not collect precise location", "no advertising or cross-app tracking SDK").forEach {
             assertTrue("Open policy must disclose $it", policy.contains(it))
         }
     }

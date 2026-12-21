@@ -258,7 +258,7 @@ class PlatformGateTest {
         assertTrue(workManager.getWorkInfosForUniqueWork(NOTIFICATIONS_WORK_NAME).get(5, TimeUnit.SECONDS).filter { !it.state.isFinished }.isEmpty())
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         receiver.onReceive(app, intent)
-        assertEquals(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS,
+        assertEquals(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
             workManager.getWorkInfosForUniqueWork(NOTIFICATIONS_WORK_NAME).get(5, TimeUnit.SECONDS).filter { !it.state.isFinished }.isNotEmpty())
     }
 

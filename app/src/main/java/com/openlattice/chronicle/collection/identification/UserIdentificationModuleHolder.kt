@@ -43,17 +43,18 @@ public object UserIdentificationModuleHolder {
                         ?.takeIf { it.toString() == value }
                 }
                 val participantId = prefs.getString(PARTICIPANT_ID, null).orEmpty()
-                prefs.getBoolean(IDENTIFY_USER, false) &&
-                    studyId != null &&
+                studyId != null &&
                     participantId.isNotBlank() &&
                     runCatching {
-                        configuredStudyModuleEnabled(
-                            uploadServerDao.getConfiguredServer(),
-                            studyId,
-                            participantId,
-                            AndroidCollectionSource.USER_IDENTIFICATION,
-                            collectionLoopStore.loadAll()[AndroidCollectionSource.USER_IDENTIFICATION],
-                        )
+                        val state = collectionLoopStore.loadAll()[AndroidCollectionSource.USER_IDENTIFICATION]
+                        (state?.requiredApplied == true || prefs.getBoolean(IDENTIFY_USER, false)) &&
+                            configuredStudyModuleEnabled(
+                                uploadServerDao.getConfiguredServer(),
+                                studyId,
+                                participantId,
+                                AndroidCollectionSource.USER_IDENTIFICATION,
+                                state,
+                            )
                     }.getOrDefault(false)
             },
         )

@@ -51,22 +51,22 @@ class UserIdentificationCollectionModuleTest {
         val store = FakeTargetUserStore()
         val m = module(store)
 
-        val result = m.setTargetUser("Study participant")
+        val result = m.setTargetUser("Study Participant")
 
         assertEquals(ModuleResult.Ok(1), result)
         // userQueue row written.
         assertEquals(1, store.queueRows.size)
-        assertEquals("Study participant", store.queueRows.single().user)
+        assertEquals("Study Participant", store.queueRows.single().user)
         // current_user pref written to the same label.
-        assertEquals("Study participant", store.currentUserPref)
+        assertEquals("Study Participant", store.currentUserPref)
     }
 
     @Test
     fun setTargetUserPersistsTheOtherLabelToo() {
         val store = FakeTargetUserStore()
-        module(store).setTargetUser("Someone else")
-        assertEquals("Someone else", store.recordedUsers.single())
-        assertEquals("Someone else", store.currentUserPref)
+        module(store).setTargetUser("Someone Else")
+        assertEquals("Someone Else", store.recordedUsers.single())
+        assertEquals("Someone Else", store.currentUserPref)
     }
 
     @Test
@@ -74,12 +74,12 @@ class UserIdentificationCollectionModuleTest {
         val store = FakeTargetUserStore().apply { failNextInsert = true }
         val m = module(store)
 
-        val result = m.setTargetUser("Study participant")
+        val result = m.setTargetUser("Study Participant")
 
         assertTrue("expected Failed, got $result", result is ModuleResult.Failed)
         // The redacted message names the failing store, never the participant label.
         val msg = (result as ModuleResult.Failed).redactedMessage
-        assertFalse("redacted message must not leak the label", msg.contains("Study participant"))
+        assertFalse("redacted message must not leak the label", msg.contains("Study Participant"))
     }
 
     // ----- disabled user identification -----
@@ -89,7 +89,7 @@ class UserIdentificationCollectionModuleTest {
         val store = FakeTargetUserStore()
         val m = module(store, enabled = { false })
 
-        val result = m.setTargetUser("Study participant")
+        val result = m.setTargetUser("Study Participant")
 
         assertTrue("expected Skipped, got $result", result is ModuleResult.Skipped)
         assertEquals("disabled module must write nothing", 0, store.queueRows.size)
@@ -114,8 +114,8 @@ class UserIdentificationCollectionModuleTest {
     fun currentUserReturnsTheLastWrittenLabel() {
         val store = FakeTargetUserStore()
         val m = module(store)
-        m.setTargetUser("Someone else")
-        assertEquals("Someone else", m.currentUser())
+        m.setTargetUser("Someone Else")
+        assertEquals("Someone Else", m.currentUser())
     }
 
     // ----- repeated selection / idempotency -----
@@ -125,16 +125,16 @@ class UserIdentificationCollectionModuleTest {
         val store = FakeTargetUserStore()
         val m = module(store)
 
-        m.setTargetUser("Study participant")
-        m.setTargetUser("Someone else")
-        m.setTargetUser("Study participant")
+        m.setTargetUser("Study Participant")
+        m.setTargetUser("Someone Else")
+        m.setTargetUser("Study Participant")
 
         // The userQueue is append-only: three selections → three rows (legacy parity —
         // EnrollmentSettings.setTargetUser inserts a row every call).
         assertEquals(3, store.queueRows.size)
         // The current_user pref always converges to the most recent selection.
-        assertEquals("Study participant", store.currentUserPref)
-        assertEquals("Study participant", m.currentUser())
+        assertEquals("Study Participant", store.currentUserPref)
+        assertEquals("Study Participant", m.currentUser())
     }
 
     @Test
@@ -142,9 +142,9 @@ class UserIdentificationCollectionModuleTest {
         val store = FakeTargetUserStore()
         val m = module(store)
 
-        assertEquals(ModuleResult.Ok(1), m.setTargetUser("Someone else"))
-        assertEquals(ModuleResult.Ok(1), m.setTargetUser("Someone else"))
-        assertEquals("Someone else", store.currentUserPref)
+        assertEquals(ModuleResult.Ok(1), m.setTargetUser("Someone Else"))
+        assertEquals(ModuleResult.Ok(1), m.setTargetUser("Someone Else"))
+        assertEquals("Someone Else", store.currentUserPref)
     }
 
     // ----- diagnostics redaction (refactor plan §10.1 guardrails 1 & 3) -----
@@ -162,12 +162,12 @@ class UserIdentificationCollectionModuleTest {
     @Test fun failedHistoryInsertKeepsDisplayedSelectionAndAttributionTogether() {
         val store = FakeTargetUserStore()
         val m = module(store)
-        m.setTargetUser("Someone else")
+        m.setTargetUser("Someone Else")
         store.failNextInsert = true
-        assertTrue(m.setTargetUser("Study participant") is ModuleResult.Failed)
-        assertEquals("Someone else", m.currentUser())
-        assertEquals(listOf("Someone else"), store.recordedUsers)
-        assertEquals("Someone else", store.currentUserPref)
+        assertTrue(m.setTargetUser("Study Participant") is ModuleResult.Failed)
+        assertEquals("Someone Else", m.currentUser())
+        assertEquals(listOf("Someone Else"), store.recordedUsers)
+        assertEquals("Someone Else", store.currentUserPref)
     }
 
 }
@@ -204,13 +204,13 @@ class PrefsAndRoomTargetUserStoreTest {
     )
 
     @Test fun aFailedPreferenceMirrorLeavesTheDisplayedUserEqualToTheRoomAttribution() {
-        assertEquals(ModuleResult.Ok(1), module().setTargetUser("Someone else"))
+        assertEquals(ModuleResult.Ok(1), module().setTargetUser("Someone Else"))
         ShadowSystemClock.advanceBy(Duration.ofMillis(1))
         mirrorFails = true
-        assertTrue(module().setTargetUser("Study participant") is ModuleResult.Failed)
+        assertTrue(module().setTargetUser("Study Participant") is ModuleResult.Failed)
 
-        assertEquals("Someone else", prefs.getString(CURRENT_USER, null))
-        assertEquals("Study participant", db.userQueueEntryData().labelTimeline().lastEntry()!!.value)
-        assertEquals("Study participant", module().currentUser())
+        assertEquals("Someone Else", prefs.getString(CURRENT_USER, null))
+        assertEquals("Study Participant", db.userQueueEntryData().labelTimeline().lastEntry()!!.value)
+        assertEquals("Study Participant", module().currentUser())
     }
 }

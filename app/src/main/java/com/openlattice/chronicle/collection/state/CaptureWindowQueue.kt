@@ -7,9 +7,8 @@ import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.BATCH_SIZE
 import com.openlattice.chronicle.storage.CaptureClockEvidence
 import com.openlattice.chronicle.storage.ChronicleDb
-import com.openlattice.chronicle.storage.LocalDataQuarantineEntity
+import com.openlattice.chronicle.android.ChronicleSample
 import com.openlattice.chronicle.storage.QueueEntry
-import com.openlattice.chronicle.storage.SIZE_RETRY_PREFIX
 import com.openlattice.chronicle.storage.UploadQueueEvidence
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.capturedMillis
@@ -19,19 +18,15 @@ import com.openlattice.chronicle.services.upload.MalformedSampleQuarantine
 import com.openlattice.chronicle.services.upload.quarantineMalformedSample
 import com.openlattice.chronicle.storage.queueKey
 import com.openlattice.chronicle.time.HistoricalClockFrame
-import android.content.ContentValues
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
-import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
 
 // Below SQLite's default host-parameter ceiling of 999.
-private const val DELETE_CHUNK = 900
+internal const val DELETE_CHUNK = 900
 // The queue-time upper bound includes request latency. Leave room for clock sampling noise.
 private const val QUEUE_TIME_SLACK_MILLIS = 1_000L
-private const val RELEASE_PAGE = 256
 internal const val AMBIGUOUS_CAPTURE_CLOCK = "AMBIGUOUS_CAPTURE_CLOCK"
 
 internal enum class WindowDecision { KEEP, ERASE, HOLD }
@@ -151,7 +146,7 @@ internal fun settleNewCaptures(db: ChronicleDb, windows: QueueCaptureWindows, af
 /** At upload: the ids among [ids] of sample queue [type] whose capture the owner does not let leave now. */
 internal fun heldSampleIds(db: ChronicleDb, type: UploadQueueTable, windows: QueueCaptureWindows, ids: List<String>): Set<String> =
     ids.chunked(DELETE_CHUNK).flatMapTo(hashSetOf()) { chunk ->
-        val query = """SELECT q.id, q.timestamp, e.queuedByServerMillis${observedColumns(type)} FROM `${type.tableName}` q
+        val query = """SELECT q.id, q.${capturedAtColumn(type)}, e.queuedByServerMillis${observedColumns(type)} FROM `${type.tableName}` q
             LEFT JOIN upload_queue_evidence e ON e.payloadType = ? AND e.rowId = q.id
             WHERE q.id IN (${chunk.joinToString(",") { "?" }})"""
         db.openHelper.writableDatabase.query(query, (listOf(type.name) + chunk).toTypedArray()).use { rows ->
@@ -197,6 +192,12 @@ private fun Cursor.originalCell(index: Int): Any = when (getType(index)) {
     else -> error("Unexpected binary column in a timestamped sensor queue")
 }
 
+/** The column holding a row's capture time: a Shared Device Use row is captured when the answer was saved. */
+private fun capturedAtColumn(type: UploadQueueTable) = if (type == UploadQueueTable.SHARED_DEVICE_USE) "answeredAt" else "timestamp"
+
+/** A queued row's capture time from its columns by name ([capturedAtColumn]); empty when it has none. */
+internal fun JSONObject.capturedAtText(): String = optString("timestamp").ifEmpty { optString("answeredAt") }
+
 private fun observedColumns(type: UploadQueueTable) = if (type == UploadQueueTable.SENSOR) {
     ", COALESCE(q.serverCaptureStartMillis, e.serverCaptureStartMillis), " +
         "COALESCE(q.serverCaptureEndMillis, e.serverCaptureEndMillis), COALESCE(q.captureClockEpoch, e.captureClockEpoch)"
@@ -211,7 +212,7 @@ private fun dropSamplesInside(db: ChronicleDb, type: UploadQueueTable, windows: 
     val sensor = stop != null && type == UploadQueueTable.SENSOR
     val columns = if (sensor) ", q.sensorType, o.burstSeq" else ""
     val join = if (sensor) "LEFT JOIN capture_order o ON o.queueKey='SENSOR:' || q.id" else ""
-    val query = """SELECT q.id, q.timestamp, e.queuedByServerMillis${observedColumns(type)}$columns FROM `$table` q $join
+    val query = """SELECT q.id, q.${capturedAtColumn(type)}, e.queuedByServerMillis${observedColumns(type)}$columns FROM `$table` q $join
         LEFT JOIN upload_queue_evidence e ON e.payloadType = ? AND e.rowId = q.id
         WHERE (? IS NULL OR q.id > ?) $newRowsOnly AND NOT $STOP_EVIDENCE_HELD ORDER BY q.id LIMIT 512"""
     var after: String? = null
@@ -291,7 +292,6 @@ private fun newUsageRows(db: ChronicleDb, afterRow: Long): List<QueueEntry> {
 
 private fun settleUsageRows(db: ChronicleDb, windows: QueueCaptureWindows, rows: List<QueueEntry>, clockKnown: Boolean,
                             snapshot: CaptureClockEvidence? = null, stop: ResumedStopCounts? = null) {
-    val queue = db.queueEntryData()
     val captures = rows.map { it.queueKey }.chunked(DELETE_CHUNK).flatMap {
         db.uploadQueueEvidenceDao().get(UploadQueueTable.USAGE.name, it)
     }.associateBy { it.rowId }
@@ -299,11 +299,26 @@ private fun settleUsageRows(db: ChronicleDb, windows: QueueCaptureWindows, rows:
     val protected = captures.values.filter {
         owner != null && db.decisionHeld(owner, it.settingsVersion, it.decisionSeq)
     }.mapTo(hashSetOf()) { it.rowId }
-    rows.forEach { row ->
+    val settlement = UsageSettlement(db, windows, clockKnown, snapshot, stop)
+    rows.forEach { row -> settlement.settle(row, captures[row.queueKey], row.queueKey in protected) }
+}
+
+/** Settles queued usage rows against the capture windows: each event is kept, erased (counted for [stop]) or held. */
+private class UsageSettlement(
+    private val db: ChronicleDb,
+    private val windows: QueueCaptureWindows,
+    private val clockKnown: Boolean,
+    private val snapshot: CaptureClockEvidence?,
+    private val stop: ResumedStopCounts?,
+) {
+    private val queue = db.queueEntryData()
+
+    /** [protected]: the owner still holds the decision the row was queued under, so the row is left as it is. */
+    fun settle(row: QueueEntry, recorded: UploadQueueEvidence?, protected: Boolean) {
         // An unreadable row is the upload path's to quarantine; it is not judged here.
-        val samples = try { JsonSerializer.deserializeQueueEntry(row.data) } catch (_: IOException) { return@forEach }
-        var capture = captures[row.queueKey]
-        if (row.queueKey in protected) return@forEach
+        val samples = try { JsonSerializer.deserializeQueueEntry(row.data) } catch (_: IOException) { return }
+        if (protected) return
+        var capture = recorded
         val observed = capture?.captureClockEvidence ?: snapshot?.takeIf { observation ->
             samples.all { it is ExtractedUsageEvent && windows.snapshotFor(it.timestamp.toInstant().toEpochMilli(), observation) != null }
         }
@@ -312,238 +327,30 @@ private fun settleUsageRows(db: ChronicleDb, windows: QueueCaptureWindows, rows:
             capture = capture?.copy(serverCaptureStartMillis = observed.serverTimes.first,
                 serverCaptureEndMillis = observed.serverTimes.last, captureClockEpoch = observed.clockEpoch)
         }
-        val kept = samples.filter { sample ->
-            if (sample !is ExtractedUsageEvent) return@filter true
-            val raw = sample.timestamp.toInstant().toEpochMilli()
-            val evidence = observed ?: windows.snapshotFor(raw, snapshot)
-            when (windows.decide(raw, capture?.queuedByServerMillis, evidence, clockKnown)) {
-                WindowDecision.KEEP -> true
-                WindowDecision.ERASE -> {
-                    if (stop != null && windows.erasedByStop(stop.interval, raw, capture?.queuedByServerMillis, evidence)) {
-                        stop.event(sample)
-                    }
-                    false
-                }
-                WindowDecision.HOLD -> {
-                    hold(db, UploadQueueTable.USAGE, "${row.queueKey}:${sample.clientEventId ?: "legacy"}",
-                        JsonSerializer.serializeQueueEntry(listOf(sample)), capture, windows.canReportPreviouslyHeldCaptures)
-                    false
-                }
-            }
-        }
-        if (kept.size == samples.size) return@forEach
+        val kept = samples.filter { keeps(row, it, capture, observed) }
+        if (kept.size == samples.size) return
         if (kept.isEmpty()) queue.deleteEntry(row)
         else db.updateUsageData(row, JsonSerializer.serializeQueueEntry(kept))
     }
-}
 
-/**
- * At check-in, under the research stop: each capture of this enrollment held for its clock ([AMBIGUOUS_CAPTURE_CLOCK],
- * build 92's holds included) whose possible time now lies outside every window returns to its queue with its own row
- * id and original authorization; one the owner still holds or erases stays held. Each release commits alone, and a
- * repeat finds nothing left to release.
- */
-internal fun releaseClockHolds(db: ChronicleDb, windows: QueueCaptureWindows) {
-    val owner = db.uploadServerDao().getConfiguredServer() ?: return
-    val holds = db.localDataQuarantineDao()
-    val columns = mutableMapOf<UploadQueueTable, List<TableColumn>>()
-    var after = ""
-    while (true) {
-        val ids = holds.heldIds(AMBIGUOUS_CAPTURE_CLOCK, owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
-            "${owner.id}:${owner.createdAt}:", after, RELEASE_PAGE)
-        ids.forEach { id -> holds.byId(id)?.let { prepareRelease(db, windows, it, columns)?.invoke() } }
-        after = ids.lastOrNull() ?: return
-    }
-}
-
-/**
- * Under the research stop, when the server names a new release: every row of this enrollment it refused by name
- * ([reasonPrefix]) returns to its queue with its own row id, exact archived values and original authorization, unless a
- * capture window now holds it. The upload sends it once more; a refusal under the new release quarantines it again.
- */
-internal fun releaseRefusedRows(db: ChronicleDb, windows: QueueCaptureWindows, reasonPrefix: String, keptAside: List<String>,
-                                eligible: (String) -> Boolean = { true }) {
-    val owner = db.uploadServerDao().getConfiguredServer() ?: return
-    val holds = db.localDataQuarantineDao()
-    val columns = mutableMapOf<UploadQueueTable, List<TableColumn>>()
-    // A 413 represents one wire item. Members of a sensor burst may span several archive pages.
-    val bursts = mutableMapOf<String, MutableList<String>>()
-    var after = ""
-    while (true) {
-        val ids = holds.heldIdsWithReasonPrefix(reasonPrefix, owner.studyId, owner.participantId, owner.sourceRandomDeviceId,
-            "${owner.id}:${owner.createdAt}:", after, RELEASE_PAGE)
-        for (id in ids) {
-            if (!eligible(id)) continue
-            val held = holds.byId(id) ?: continue
-            if (keptAside.any(held.reason::startsWith)) continue
-            if (held.httpStatus == 413) {
-                // Older archives lack the original grouping. Never infer it from current settings.
-                val value = db.lifecycleStateDao().get("$SIZE_RETRY_PREFIX$id")?.value ?: continue
-                if (":burst:" in value) {
-                    bursts.getOrPut(value.substringAfter(":burst:")) { mutableListOf() }.add(id)
-                    continue
+    /** Whether [sample] stays in [row]; an erased event is counted for the stop, a held one moves to its own hold. */
+    private fun keeps(row: QueueEntry, sample: ChronicleSample, capture: UploadQueueEvidence?, observed: CaptureClockEvidence?): Boolean {
+        if (sample !is ExtractedUsageEvent) return true
+        val raw = sample.timestamp.toInstant().toEpochMilli()
+        val evidence = observed ?: windows.snapshotFor(raw, snapshot)
+        return when (windows.decide(raw, capture?.queuedByServerMillis, evidence, clockKnown)) {
+            WindowDecision.KEEP -> true
+            WindowDecision.ERASE -> {
+                if (stop != null && windows.erasedByStop(stop.interval, raw, capture?.queuedByServerMillis, evidence)) {
+                    stop.event(sample)
                 }
-                if (":row:" !in value) continue
+                false
             }
-            prepareRelease(db, windows, held, columns)?.invoke()
-        }
-        after = ids.lastOrNull() ?: break
-    }
-    for ((group, ids) in bursts) {
-        if (group.substringBefore(':').toIntOrNull() != ids.size) continue
-        db.runInTransaction {
-            // Decide every member against the same windows before moving even one reading.
-            if (!completeBurst(db, ids)) return@runInTransaction
-            val prepared = ids.map { id ->
-                val held = holds.byId(id) ?: return@runInTransaction
-                prepareRelease(db, windows, held, columns) ?: return@runInTransaction
-            }
-            prepared.forEach { it() }
-        }
-    }
-}
-
-private fun completeBurst(db: ChronicleDb, ids: List<String>): Boolean {
-    val sql = db.openHelper.readableDatabase
-    var identity: Triple<Long, Int, Long>? = null
-    for (chunk in ids.chunked(DELETE_CHUNK)) {
-        val query = """SELECT o.burstSeq, o.burstSize, e.settingsVersion, e.decisionSeq
-            FROM capture_order o JOIN upload_queue_evidence e ON o.queueKey='QUARANTINE:' || e.rowId
-            WHERE e.payloadType='QUARANTINE' AND e.rowId IN (${chunk.joinToString(",") { "?" }})
-            AND o.producer IS NOT NULL AND o.burstSeq IS NOT NULL"""
-        sql.query(query, chunk.toTypedArray()).use { rows ->
-            if (rows.count != chunk.size) return false
-            while (rows.moveToNext()) {
-                val member = Triple(rows.getLong(0), rows.getInt(2), rows.getLong(3))
-                if (identity == null) identity = member
-                if (member != identity || rows.getInt(1) != ids.size) return false
+            WindowDecision.HOLD -> {
+                hold(db, UploadQueueTable.USAGE, "${row.queueKey}:${sample.clientEventId ?: "legacy"}",
+                    JsonSerializer.serializeQueueEntry(listOf(sample)), capture, windows.canReportPreviouslyHeldCaptures)
+                false
             }
         }
     }
-    return true
 }
-
-/** [required]: NOT NULL with no default, so a sample archived without it cannot return to its queue. */
-private class TableColumn(val name: String, val type: String, val notNull: Boolean, val required: Boolean)
-
-private fun prepareRelease(db: ChronicleDb, windows: QueueCaptureWindows, held: LocalDataQuarantineEntity,
-                           columns: MutableMap<UploadQueueTable, List<TableColumn>>): (() -> Unit)? {
-    val type = UploadQueueTable.entries.firstOrNull { it.uploaded && it.tableName == held.sourceTable } ?: return null
-    val capture = db.uploadQueueEvidenceDao().get(UploadQueueTable.QUARANTINE.name, listOf(held.id)).singleOrNull()
-    val owner = db.uploadServerDao().getConfiguredServer() ?: return null
-    if (capture != null && db.decisionHeld(owner, capture.settingsVersion, capture.decisionSeq)) return null
-    if (held.httpStatus == 413 && ((capture?.decisionSeq ?: 0) <= 0 || (capture?.settingsVersion ?: 0) <= 0 ||
-            capture?.settingsVersion != held.settingsVersion)) return null
-    // An archive this build cannot read stays held.
-    val insert: () -> String? = try {
-        if (type == UploadQueueTable.USAGE) usageRelease(db, windows, held, capture)
-        else sampleRelease(db, windows, type, held, capture, columns.getOrPut(type) { tableColumns(db, type) })
-    } catch (_: JSONException) {
-        null
-    } catch (_: IOException) {
-        null
-    } ?: return null
-    return {
-        db.runInTransaction {
-            // Null: the queue already holds this row id, and the server stores an id once.
-            insert()?.let { rowId ->
-                db.uploadQueueEvidenceDao().put(listOf(capture?.copy(payloadType = type.name, rowId = rowId)
-                    ?: UploadQueueEvidence(type.name, rowId, held.settingsVersion)))
-                // Replacing the evidence above can delete its queue order. Restore the original burst last.
-                if (type == UploadQueueTable.SENSOR) {
-                    db.openHelper.writableDatabase.execSQL(
-                        "UPDATE OR REPLACE capture_order SET queueKey=? WHERE queueKey=? AND burstSeq IS NOT NULL",
-                        arrayOf("SENSOR:$rowId", "QUARANTINE:${held.id}"))
-                }
-            }
-            // Zero marks an active retry. Erasing an archive otherwise erases its schedule too.
-            if (held.httpStatus == 413) db.openHelper.writableDatabase.execSQL(
-                "UPDATE lifecycle_state SET observedAt=0 WHERE key=?", arrayOf("$SIZE_RETRY_PREFIX${held.id}"))
-            db.localDataQuarantineDao().delete(held)
-        }
-    }
-}
-
-private fun usageRelease(db: ChronicleDb, windows: QueueCaptureWindows, held: LocalDataQuarantineEntity,
-                         capture: UploadQueueEvidence?): (() -> String?)? {
-    val samples = JsonSerializer.deserializeQueueEntry(held.rawData)
-    if (samples.any { it is ExtractedUsageEvent &&
-            windows.decide(it.timestamp.toInstant().toEpochMilli(), capture?.queuedByServerMillis,
-                capture?.captureClockEvidence) != WindowDecision.KEEP }) return null
-    val owner = db.uploadServerDao().getConfiguredServer() ?: return null
-    val key = held.sourceId.removePrefix("${owner.id}:${owner.createdAt}:").removePrefix("clock:").split(':', limit = 3)
-    val written = key.getOrNull(0)?.toLongOrNull()
-    val id = key.getOrNull(1)?.toLongOrNull()
-    return if (written == null || id == null) null else {
-        val queue = db.queueEntryData()
-        val row = QueueEntry(written, id, held.rawData)
-        val existing = queue.getByKeys(listOf(row.queueKey)).singleOrNull()
-        val merged = existing?.let { (JsonSerializer.deserializeQueueEntry(it.data) + samples)
-            .distinctBy { sample -> (sample as? ExtractedUsageEvent)?.clientEventId ?: sample } }
-        val restored = merged?.let(JsonSerializer::serializeQueueEntry)
-        val restore: () -> String? = {
-            if (existing == null) queue.insertBoundedEntries(listOf(row))
-            else db.updateUsageData(existing, checkNotNull(restored))
-            row.queueKey
-        }
-        restore
-    }
-}
-
-/** Both archive formats carry a sample's columns by name: build 92's upload hold as JSON values, its clock hold as cells. */
-private fun sampleRelease(db: ChronicleDb, windows: QueueCaptureWindows, type: UploadQueueTable,
-                          held: LocalDataQuarantineEntity, capture: UploadQueueEvidence?, columns: List<TableColumn>): (() -> String?)? {
-    val row = JSONObject(held.rawData.toString(Charsets.UTF_8))
-    val raw = capturedMillis(row.optString("timestamp")) ?: return null
-    val observed = capture?.captureClockEvidence ?: if (type == UploadQueueTable.SENSOR) row.captureClockEvidence() else null
-    if (windows.decide(raw, capture?.queuedByServerMillis, observed) != WindowDecision.KEEP) return null
-    val values = row.columnValues(columns) ?: return null
-    return values.getAsString("id")?.let { id ->
-        if (type == UploadQueueTable.SENSOR && held.httpStatus == 413 &&
-            db.sensorSampleDao().getByIds(listOf(id)).isNotEmpty()) return null
-        val restore: () -> String? = {
-            val inserted = db.openHelper.writableDatabase.insert(type.tableName, SQLiteDatabase.CONFLICT_IGNORE, values)
-            id.takeIf { inserted != -1L }
-        }
-        restore
-    }
-}
-
-private fun JSONObject.captureClockEvidence(): CaptureClockEvidence? {
-    val start = optLong("serverCaptureStartMillis", Long.MIN_VALUE)
-    val end = optLong("serverCaptureEndMillis", Long.MIN_VALUE)
-    if (start == Long.MIN_VALUE || end < start || isNull("captureClockEpoch")) return null
-    return CaptureClockEvidence(start..end, getString("captureClockEpoch"))
-}
-
-/** An archived sample's columns as its table takes them; null when a column its table requires is missing. */
-private fun JSONObject.columnValues(columns: List<TableColumn>): ContentValues? {
-    val values = ContentValues()
-    for (column in columns) {
-        val value = opt(column.name)
-        // A non-finite REAL was archived as its name.
-        val real = (value as? Number)?.toDouble() ?: (value as? String)?.toDoubleOrNull()
-        when {
-            value == null || value == JSONObject.NULL -> if (column.required) return null else if (!column.notNull) values.putNull(column.name)
-            value is Boolean -> values.put(column.name, if (value) 1 else 0)
-            column.type == "REAL" && real != null -> values.put(column.name, real)
-            column.type == "INTEGER" && value is Number -> values.put(column.name, value.toLong())
-            else -> values.put(column.name, value.toString())
-        }
-    }
-    return values
-}
-
-private fun tableColumns(db: ChronicleDb, type: UploadQueueTable): List<TableColumn> =
-    db.openHelper.writableDatabase.query("PRAGMA table_info(`${type.tableName}`)").use { rows ->
-        val name = rows.getColumnIndexOrThrow("name")
-        val sqlType = rows.getColumnIndexOrThrow("type")
-        val notNull = rows.getColumnIndexOrThrow("notnull")
-        val default = rows.getColumnIndexOrThrow("dflt_value")
-        buildList {
-            while (rows.moveToNext()) {
-                val required = rows.getInt(notNull) == 1
-                add(TableColumn(rows.getString(name), rows.getString(sqlType).uppercase(), required, required && rows.isNull(default)))
-            }
-        }
-    }

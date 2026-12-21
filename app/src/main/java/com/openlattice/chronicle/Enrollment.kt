@@ -1,8 +1,10 @@
 package com.openlattice.chronicle
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.openlattice.chronicle.security.CallDeadline
 import com.openlattice.chronicle.security.InvitedServerCa
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -42,6 +44,8 @@ import com.openlattice.chronicle.storage.resolveSingleEnrollment
 import com.openlattice.chronicle.telemetry.LocalTelemetry
 import com.openlattice.chronicle.ui.openStoreRecovery
 import com.openlattice.chronicle.utils.Utils
+import com.openlattice.chronicle.utils.recoverCallFailure
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -62,14 +66,14 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         val durableAttempt = screen is EnrollmentScreen.Submitting || screen is EnrollmentScreen.Recovery
         if (isFinishing && ::wizard.isInitialized && !durableAttempt) {
             executor.execute {
-                try {
+                recoverLocalFailure({
                     val trustGeneration = wizard.invitationTrustGeneration ?: return@execute
                     ResearchPersistenceGate.enrollmentMutation(applicationContext) {
                         if (ChronicleDb.getInstance(applicationContext).uploadServerDao().getConfiguredServer() == null) {
                             InvitedServerCa.clear(applicationContext, trustGeneration)
                         }
                     }
-                } catch (error: Exception) {
+                }) { error ->
                     Log.e(javaClass.simpleName, "Abandoned invitation cleanup failed (${error.javaClass.simpleName})")
                 }
             }
@@ -125,6 +129,8 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         private var launchIntentHeld = false
         /** A link arrived during an attempt in progress and was not used; the participant has not acted since. */
         var linkRefused = false
+        /** Decisions waiting for the shared-phone answer; kept so a rotation shows the question again. */
+        var pendingSharedDeviceQuestion: Pair<Set<AndroidCollectionSource>, Set<AndroidCollectionSource>>? = null
         val accessCode: String?
             get() = when (val current = step) {
                 WizardStep.Idle -> null
@@ -235,6 +241,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
             render(if (wizard.pendingReview != null) EnrollmentScreen.Reviewing()
                 else if (wizard.step is WizardStep.Reviewed) EnrollmentScreen.Reviewing(loading = false)
                 else EnrollmentScreen.Editing())
+            showSharedDeviceQuestion()
         } else {
             // The previous screen's check, if any, posted to a destroyed screen; its pending invitation is still held.
             runStartupCheck()
@@ -301,6 +308,7 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
                     EnrollmentRecoveryResult.TERMINAL_FAILURE,
                     EnrollmentRecoveryResult.CANCELLED, EnrollmentRecoveryResult.STUDY_CHANGED,
                     EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED,
+                    EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED,
                     EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
                     EnrollmentRecoveryResult.SERVER_REFUSED -> {
                         wizard.clear()
@@ -344,8 +352,8 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
     }
 
     private fun handleOnClickDone() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val intent = Intent.makeMainActivity(ComponentName(this, MainActivity::class.java)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
         startActivity(intent)
         finish()
@@ -439,7 +447,9 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         if (plan.isEmpty) {
             completePendingEnrollment(emptySet(), emptySet())
         } else {
-            orientationLauncher.launch(CollectionOrientationActivity.intent(this, plan))
+            orientationLauncher.launch(CollectionOrientationActivity.intent(
+                this, plan, originalChronicle = manifest.collectionSettings.originalChronicle,
+            ))
         }
     }
 
@@ -457,15 +467,41 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
         completePendingEnrollment(CollectionOrientationActivity.acceptedFrom(data), CollectionOrientationActivity.declinedFrom(data))
     }
 
+    /**
+     * Asks whether anyone else uses the phone before enrolling; the answer is sent as AndroidDevice.sharedDevice and
+     * can be changed later in Settings (contract section 5). Kept in [WizardState] across a rotation.
+     */
     private fun completePendingEnrollment(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>) {
+        wizard.pendingSharedDeviceQuestion = accepted to declined
+        showSharedDeviceQuestion()
+    }
+
+    private fun showSharedDeviceQuestion() {
+        val (accepted, declined) = wizard.pendingSharedDeviceQuestion ?: return
+        fun answer(shared: Boolean) {
+            wizard.pendingSharedDeviceQuestion = null
+            completePendingEnrollment(accepted, declined, shared)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.enrollment_shared_device_title)
+            .setMessage(R.string.enrollment_shared_device_message)
+            .setCancelable(false)
+            .setPositiveButton(R.string.enrollment_shared_device_yes) { _, _ -> answer(true) }
+            .setNegativeButton(R.string.enrollment_shared_device_no) { _, _ -> answer(false) }
+            .show()
+    }
+
+    private fun completePendingEnrollment(accepted: Set<AndroidCollectionSource>, declined: Set<AndroidCollectionSource>,
+                                          sharedDevice: Boolean) {
         val reviewed = wizard.step as? WizardStep.Reviewed
         reviewed?.preview?.let { enrollmentBlock(applicationContext, it) }?.let {
             endInvitation(EnrollmentScreen.Blocked(it))
             return
         }
         val submission = try {
-            reviewed?.submission(applicationContext, accepted, declined)
+            reviewed?.submission(applicationContext, accepted, declined, sharedDevice)
         } catch (error: IllegalArgumentException) {
+            Log.w(javaClass.simpleName, "Consent decisions do not match the study (${error.javaClass.simpleName})")
             endInvitation(EnrollmentScreen.Editing(R.string.enrollment_modules_mismatch))
             return
         }
@@ -473,55 +509,39 @@ class Enrollment(private val executor: ExecutorService = Executors.newSingleThre
             endInvitation(EnrollmentScreen.Editing(R.string.enrollment_state_expired))
             return
         }
-        doEnrollment(submission)
+        // The server decides whether the invitation expired: the phone's clock may differ from its own.
+        val sending = EnrollmentScreen.Submitting()
+        wizard.submissionState.value = sending
+        executor.execute { submitEnrollment(submission, sending.startedAt) }
     }
 
-    /** The server decides whether the invitation expired: the phone's clock may differ from its own. */
-    private fun doEnrollment(submission: EnrollmentSubmission) {
-        wizard.submissionState.value = EnrollmentScreen.Submitting()
-        executor.execute { submitEnrollment(submission) }
-    }
-
-    private fun submitEnrollment(submission: EnrollmentSubmission) {
+    private fun submitEnrollment(submission: EnrollmentSubmission, startedAt: Long) {
         var serverAccepted = false
-        try {
+        recoverCallFailure({
             try {
                 reserveEnrollment(applicationContext, submission)
             } catch (error: SingleEnrollmentConflictException) {
+                Log.i(javaClass.simpleName, "Enrollment refused while another enrollment is held", error)
                 wizard.submissionState.postValue(EnrollmentScreen.Failure(R.string.enrollment_conflict_pending))
                 return
             }
             // Recovery owns the durable invitation before the first network request.
             wizard.clear()
-            val recovery = EnrollmentRecoveryManager.resumeIfNeeded(applicationContext)
+            val recovery = EnrollmentRecoveryManager.resumeIfNeeded(applicationContext) {
+                wizard.submissionState.postValue(EnrollmentScreen.Submitting(step = EnrollmentStep.SETTING_UP, startedAt = startedAt))
+            }
             if (recovery != EnrollmentRecoveryResult.COMPLETED) {
                 wizard.submissionState.postValue(enrollmentRecoveryScreen(recovery))
                 return
             }
             serverAccepted = true
-            finishEnrollment()
+            finishEnrollment(android.os.SystemClock.elapsedRealtime() - startedAt)
             wizard.submissionState.postValue(EnrollmentScreen.Result(R.string.device_enroll_success))
-        } catch (error: Exception) {
+        }) { error ->
             Log.e(javaClass.canonicalName, "Enrollment setup failed safely (${error.javaClass.simpleName})")
             wizard.submissionState.postValue(EnrollmentScreen.Failure(
                 if (serverAccepted) R.string.enrollment_issued_retry else R.string.device_enroll_failure))
         }
-    }
-
-    private fun enrollmentRecoveryScreen(recovery: EnrollmentRecoveryResult): EnrollmentScreen = when (recovery) {
-        EnrollmentRecoveryResult.COMPLETED -> EnrollmentScreen.Result(R.string.device_enroll_success)
-        EnrollmentRecoveryResult.RETRY_REQUIRED -> EnrollmentScreen.Recovery(RecoveryKind.ISSUED)
-        EnrollmentRecoveryResult.STATUS_UNAVAILABLE, EnrollmentRecoveryResult.NONE -> EnrollmentScreen.Recovery(RecoveryKind.STATUS_UNAVAILABLE)
-        EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED -> EnrollmentScreen.Recovery(RecoveryKind.PENDING)
-        EnrollmentRecoveryResult.TERMINAL_FAILURE,
-        EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
-        EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED,
-        EnrollmentRecoveryResult.SERVER_REFUSED -> {
-            LocalTelemetry.logEvent(TelemetryEvents.ENROLLMENT_FAILURE, null)
-            EnrollmentScreen.Failure(recoveryEndMessage(recovery) ?: R.string.enrollment_attempt_rejected)
-        }
-        EnrollmentRecoveryResult.CANCELLED,
-        EnrollmentRecoveryResult.STUDY_CHANGED -> EnrollmentScreen.Editing(recoveryEndMessage(recovery))
     }
 
 }
@@ -535,9 +555,28 @@ internal fun recoveryEndMessage(recovery: EnrollmentRecoveryResult): Int? = when
     EnrollmentRecoveryResult.CANCELLED -> R.string.enrollment_attempt_cancelled
     EnrollmentRecoveryResult.STUDY_CHANGED -> R.string.enrollment_study_changed
     EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED -> R.string.enrollment_participant_device_exists
+    EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED -> R.string.enrollment_participant_limit_reached
     EnrollmentRecoveryResult.SERVER_INCOMPATIBLE -> R.string.enrollment_server_incompatible
     EnrollmentRecoveryResult.SERVER_REFUSED -> R.string.enrollment_server_rejected
     else -> null
+}
+
+/** The screen an attempt's recovery result leads to; an end the participant cannot act on is logged. */
+private fun enrollmentRecoveryScreen(recovery: EnrollmentRecoveryResult): EnrollmentScreen = when (recovery) {
+    EnrollmentRecoveryResult.COMPLETED -> EnrollmentScreen.Result(R.string.device_enroll_success)
+    EnrollmentRecoveryResult.RETRY_REQUIRED -> EnrollmentScreen.Recovery(RecoveryKind.ISSUED)
+    EnrollmentRecoveryResult.STATUS_UNAVAILABLE, EnrollmentRecoveryResult.NONE -> EnrollmentScreen.Recovery(RecoveryKind.STATUS_UNAVAILABLE)
+    EnrollmentRecoveryResult.PENDING_RETRY_REQUIRED -> EnrollmentScreen.Recovery(RecoveryKind.PENDING)
+    EnrollmentRecoveryResult.TERMINAL_FAILURE,
+    EnrollmentRecoveryResult.SERVER_INCOMPATIBLE,
+    EnrollmentRecoveryResult.PARTICIPANT_DEVICE_ALREADY_ENROLLED,
+    EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED,
+    EnrollmentRecoveryResult.SERVER_REFUSED -> {
+        LocalTelemetry.logEvent(TelemetryEvents.ENROLLMENT_FAILURE, null)
+        EnrollmentScreen.Failure(recoveryEndMessage(recovery) ?: R.string.enrollment_attempt_rejected)
+    }
+    EnrollmentRecoveryResult.CANCELLED,
+    EnrollmentRecoveryResult.STUDY_CHANGED -> EnrollmentScreen.Editing(recoveryEndMessage(recovery))
 }
 
 /**
@@ -547,15 +586,16 @@ internal fun recoveryEndMessage(recovery: EnrollmentRecoveryResult): Int? = when
  */
 internal fun reserveEnrollment(context: Context, submission: EnrollmentSubmission) = with(submission) {
     val randomDeviceId = UUID.randomUUID().toString()
-    val serverName = preview.manifest.studyTitle.take(30)
     val manifestJson = ChronicleJson.moshi.adapter(MobileEnrollmentManifest::class.java).toJson(preview.manifest)
     val enrollmentAttemptId = UUID.randomUUID().toString()
     val proposedApiKey = generateProposedEnrollmentApiKey()
-    val sourceDeviceJson = encodePendingEnrollmentSourceDevice(getDevice())
+    val sourceDeviceJson = encodePendingEnrollmentSourceDevice(getDevice().copy(sharedDevice = sharedDevice))
+    // The enrollment carries this answer itself; Settings shows it and sends later changes through device-sharing.
+    sharedDevice?.let { EnrollmentSettings(context).setSharedDevice(it, pendingAt = null) }
     ResearchPersistenceGate.enrollmentMutation(context) {
         ChronicleDb.getInstance(context).uploadServerDao().reserveSingleEnrollment(
             UploadServerEntity(
-                name = serverName,
+                name = preview.manifest.studyTitle,
                 url = serverUrl,
                 studyId = studyId.toString(),
                 participantId = participantId,
@@ -577,8 +617,8 @@ internal fun reserveEnrollment(context: Context, submission: EnrollmentSubmissio
     }
 }
 
-private fun finishEnrollment() {
-    Log.i(Enrollment::class.java.simpleName, "Enrollment succeeded")
+private fun finishEnrollment(elapsedMillis: Long) {
+    Log.i(Enrollment::class.java.simpleName, "Enrollment succeeded ${elapsedMillis} ms after the participant's last choice")
     LocalTelemetry.logEvent(TelemetryEvents.ENROLLMENT_SUCCESS, null)
 }
 
@@ -635,7 +675,7 @@ private fun requestEnrollmentPreview(invitation: EnrollmentInvitation): Enrollme
         val error = failure as Exception
         Log.w(Enrollment::class.java.simpleName, "Failed to resolve the enrollment invitation (${error.javaClass.simpleName})")
         EnrollmentPreviewOutcome.Failed(enrollmentRequestFailureMessage(error))
-    }
+    }.let { outcome -> olderServerEnrollmentMessage(serverUrl)?.let(EnrollmentPreviewOutcome::Failed) ?: outcome }
 }
 
 private fun enrollmentBlock(context: Context, preview: EnrollmentPreviewResponse): String? {
@@ -649,7 +689,7 @@ private fun enrollmentBlock(context: Context, preview: EnrollmentPreviewResponse
         append(context.getString(R.string.required_sources_enrollment_blocked))
         manifest.participantPolicy.researchContact.takeIf(String::isNotBlank)?.let {
             appendLine()
-            append(context.getString(R.string.disclosure_research_contact, it))
+            append(context.getString(R.string.disclosure_research_contact) + ": " + it)
         }
     }
 }

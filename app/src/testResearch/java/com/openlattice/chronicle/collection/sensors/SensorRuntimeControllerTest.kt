@@ -119,8 +119,6 @@ class SensorRuntimeControllerTest {
             "LOCAL_SHUTDOWN_DROPPED" to SensorRuntimeController.MAX_BUFFERED_SAMPLES), losses)
     }
 
-    private fun sample() = floatArrayOf(1.0f, 2.0f, 3.0f)
-
     // ----- duty cycle -----
 
     @Test
@@ -311,9 +309,9 @@ class SensorRuntimeControllerTest {
         c.onBatteryLevel(50)
         assertTrue(c.isCollecting)
     }
+}
 
-    // ----- buffer flush -----
-
+class SensorRuntimeBufferTest {
     @Test
     fun bufferFlushesAutomaticallyAtFiveHundredSamples() {
         val dao = FakeSensorSampleDao()
@@ -571,9 +569,9 @@ class SensorRuntimeControllerTest {
         c.recordDestroyFlushFailure("destroy-flush timed out")
         assertEquals("destroy-flush timed out", c.lastDestroyFlushFailed)
     }
+}
 
-    // ----- trigger sensors -----
-
+class SensorRuntimeRegistrationTest {
     @Test
     fun triggerSensorsAreRegisteredSeparatelyFromContinuousSensors() {
         // SIGNIFICANT_MOTION is a trigger sensor in SensorTypeMapping.
@@ -952,6 +950,8 @@ class SensorRuntimeControllerTest {
         assertTrue(c.isCollecting)
     }
 }
+
+private fun sample() = floatArrayOf(1.0f, 2.0f, 3.0f)
 
 private fun controller(
     gateway: FakeSensorGateway = FakeSensorGateway(),

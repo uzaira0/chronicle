@@ -1,73 +1,102 @@
-<?xml version="1.0" encoding="utf-8"?>
-<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<?xml version="1.0" ?>
+<com.openlattice.chronicle.ui.FlowFrame
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
-
+    android:orientation="vertical"
+    style="@style/Chronicle.Flow">
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:fillViewport="true"
+        android:layout_weight="1">
+        <com.openlattice.chronicle.ui.FlowColumn
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            style="@style/Chronicle.FlowBody">
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/disclosure_before_you_join"
+                android:textAppearance="@style/Chronicle.Eyebrow"
+                android:accessibilityHeading="true"
+                style="@style/Chronicle.Group"/>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/Chronicle.MetricValue"
+                android:accessibilityHeading="true"
+                android:id="@+id/studyDisclosureTitle"
+                style="@style/Chronicle.Within"/>
+            <com.openlattice.chronicle.ui.ReadingGroup
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:id="@+id/studyDisclosureBody"
+                style="@style/Chronicle.Group"/>
+            <com.openlattice.chronicle.ui.Panel
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                style="@style/Chronicle.Box">
+                <com.google.android.material.button.MaterialButton
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/disclosure_privacy_policy"
+                    android:id="@+id/studyPrivacyButton"
+                    style="@style/Chronicle.ReadingLink"/>
+                <com.google.android.material.button.MaterialButton
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    android:text="@string/disclosure_full_consent"
+                    android:id="@+id/studyConsentDocumentButton"
+                    style="@style/Chronicle.ReadingLink"/>
+                <com.google.android.material.button.MaterialButton
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    android:text="@string/study_withdrawal_options"
+                    android:id="@+id/studyWithdrawalButton"
+                    style="@style/Chronicle.ReadingLink"/>
+            </com.openlattice.chronicle.ui.Panel>
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/Chronicle.Label"
+                android:id="@+id/disclosureVersion"
+                style="@style/Chronicle.Box"/>
+            <com.openlattice.chronicle.ui.Panel
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                style="@style/Chronicle.Group">
+                <com.google.android.material.checkbox.MaterialCheckBox
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/disclosure_eligibility_attestation"
+                    android:id="@+id/studyEligibilityAttestation"
+                    style="@style/Chronicle.Attest"/>
+            </com.openlattice.chronicle.ui.Panel>
+        </com.openlattice.chronicle.ui.FlowColumn>
+    </ScrollView>
     <LinearLayout
-        style="@style/Chronicle.Content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="@dimen/eq_space_5">
-
-        <!-- The screen title ("Before you join") is the activity label; the page starts at the study's name. -->
-        <TextView android:accessibilityHeading="true"
-            android:id="@+id/studyDisclosureTitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textAppearance="@style/Chronicle.Title" />
-
-        <TextView
-            android:id="@+id/studyDisclosureBody"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_4"
-            android:lineSpacingExtra="@dimen/eq_space_1"
-            android:textIsSelectable="true" />
-
+        style="@style/Chronicle.FlowActions">
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/studyPrivacyButton"
-            style="@style/Chronicle.Button.Text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/disclosure_privacy_policy" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/studyConsentDocumentButton"
-            style="@style/Chronicle.Button.Text"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/disclosure_full_consent"
-            android:visibility="gone" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/studyWithdrawalButton"
-            style="@style/Chronicle.Button.Text"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/study_withdrawal_options"
-            android:visibility="gone" />
-
-        <com.google.android.material.checkbox.MaterialCheckBox
-            android:id="@+id/studyEligibilityAttestation"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target"
-            android:textColor="@color/eq_ink"
-            android:text="@string/disclosure_eligibility_attestation" />
-
-        <com.google.android.material.button.MaterialButton
+            android:text="@string/disclosure_agree"
             android:id="@+id/acceptStudyDisclosureButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_4"
-            android:text="@string/disclosure_agree" />
-
+            style="@style/Chronicle.Button"/>
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/declineStudyDisclosureButton"
-            style="@style/Chronicle.Button.Secondary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/disclosure_cancel" />
+            android:text="@string/disclosure_cancel"
+            android:id="@+id/declineStudyDisclosureButton"
+            style="@style/Chronicle.Button.Secondary"/>
     </LinearLayout>
-</androidx.core.widget.NestedScrollView>
+</com.openlattice.chronicle.ui.FlowFrame>

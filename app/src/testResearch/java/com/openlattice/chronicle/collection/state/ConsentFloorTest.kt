@@ -52,12 +52,13 @@ class ConsentFloorTest : ResearchErasureTestFixture() {
 
     private fun foreground(at: Long, activityClass: String) =
         shadowOf(context.getSystemService(UsageStatsManager::class.java)).addEvent(ShadowUsageStatsManager.EventBuilder
-            .buildEvent().setPackage("example.app").setClass(activityClass).setTimeStamp(at)
+            .buildEvent().setPackage("example.$activityClass").setClass(activityClass).setTimeStamp(at)
             .setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())
 
+    /** The queued App Usage rows by app (each foreground is its own app; App Usage rows carry no activity class). */
     private fun queuedActivityClasses() = db.queueEntryData().getNextEntries(100).flatMap {
         JsonSerializer.deserializeQueueEntry(it.data)
-    }.map { (it as ExtractedUsageEvent).activityClass }
+    }.map { (it as ExtractedUsageEvent).appPackageName.removePrefix("example.") }
 
     @Test fun theFirstUsageReadAfterEnrollmentStartsAtTheAcceptance() {
         val acceptedAt = System.currentTimeMillis()

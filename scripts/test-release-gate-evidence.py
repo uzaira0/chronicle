@@ -42,6 +42,14 @@ elif len(args) == 4 and args[2] == "shell" and args[3].startswith("IFS= read -r 
     (root / "dispatched.txt").write_text(invitation)
     print("untrusted device echo " + invitation)
     raise SystemExit(int(os.environ.get("FIXTURE_DISPATCH_REFUSED", "0")))
+elif args[2:] == ["shell", "-n", "mktemp", "-d", "/data/local/tmp/sensor-wire.XXXXXXXX"]:
+    print("/data/local/tmp/sensor-wire.fixture")
+elif args[2:] == ["push", "sensor-wire.zip", "/data/local/tmp/sensor-wire.fixture/probe.zip"]:
+    pass
+elif args[2:4] == ["shell", "-n"] and args[4].endswith(":/fixture/base.apk SensorWire a b"):
+    print("PASS minified SensorBuild and SensorUpload")
+elif args[2:4] == ["shell", "-n"] and args[4].endswith("rmdir /data/local/tmp/sensor-wire.fixture"):
+    pass
 elif args[2:] == ["shell", "dumpsys", "window"]:
     print("mCurrentFocus=Window{fixture com.example.fixture/com.openlattice.chronicle.Enrollment} #accessCode="
           + os.environ["FIXTURE_CAPABILITY"])
@@ -65,6 +73,13 @@ class ReleaseGateEvidenceTests(unittest.TestCase):
             apk.parent.mkdir(parents=True)
             apk.write_bytes(b"synthetic-apk")
             apk.with_name("output-metadata.json").write_text('{"applicationId":"com.example.fixture"}')
+            mapping = root / "app/build/outputs/mapping/openRelease/mapping.txt"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text("com.openlattice.chronicle.sensor.SensorBuild -> a:\n"
+                               "com.openlattice.chronicle.sensor.SensorUpload -> b:\n")
+            for compiler in (tools / "javac", tools / "d8"):
+                compiler.write_text("#!/bin/sh\nexit 0\n")
+                compiler.chmod(0o700)
             store = root / "empty.fixture"
             store.touch()
             properties = root / "fixture.properties"
@@ -130,6 +145,7 @@ class ReleaseGateEvidenceTests(unittest.TestCase):
                 run = self.run_gate(length=length)
                 self.assertEqual(0, run.result.returncode, run.result.stdout + run.result.stderr)
                 self.assertEqual(run.invitation, run.dispatched)
+                self.assertIn(b"PASS minified SensorBuild and SensorUpload", run.evidence["sensor-wire.txt"])
                 self.assertNotIn(run.capability, json.dumps(run.calls))
                 self.assertNotIn(run.capability, run.result.stdout + run.result.stderr)
                 self.assertTrue(all(run.capability.encode() not in content for content in run.evidence.values()))

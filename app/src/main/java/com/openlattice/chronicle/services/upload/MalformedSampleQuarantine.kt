@@ -52,7 +52,7 @@ internal fun quarantineMalformedSample(
         if (inserted != -1L) {
             val archiveId = "$sourceTable:$scopedSourceId"
             onInserted(archiveId)
-            if (reason == PROXY_PENDING) return@runInTransaction
+            if (reason == PROXY_PENDING || !db.diagnosticsAllowed()) return@runInTransaction
             val holdReason = captureHoldReason(reason, reason.substringBefore(':') == SERVER_DISCARDED_CAPTURE &&
                 hasOriginalHeldAuthorization(db, archiveId))
             db.uploadDiagnosticDao().upsert(UploadDiagnosticEntity(

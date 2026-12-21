@@ -5,234 +5,237 @@
     android:layout_height="match_parent"
     android:background="@color/chronicle_bg"
     android:clipToPadding="false"
-    android:fillViewport="true"
-    android:paddingTop="0dp">
+    android:fillViewport="true">
 
     <LinearLayout
         android:id="@+id/settingsHomeContent"
-        style="@style/Chronicle.Content"
+        style="@style/Chronicle.FactColumn"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="@dimen/page_horizontal_padding"
-        android:paddingTop="@dimen/eq_space_6"
-        android:paddingEnd="@dimen/page_horizontal_padding"
-        android:paddingBottom="@dimen/chronicle_bottom_clearance">
+        android:orientation="vertical">
 
         <TextView android:accessibilityHeading="true"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/page_settings_title"
-            android:textAppearance="@style/Chronicle.MetricValue" />
+            android:textAppearance="@style/Chronicle.FlowTitle" />
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/identifyUserSwitch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_4"
-            android:background="@drawable/bg_panel"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:padding="@dimen/eq_space_4"
-            android:text="@string/settings_identify_device_user"
-            android:textColor="@color/chronicle_text_primary" />
 
         <TextView
-            android:id="@+id/identifyUserStatus"
+            android:id="@+id/settingsUnavailable"
+            style="@style/Chronicle.Box"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:accessibilityLiveRegion="polite"
-            android:background="@drawable/bg_panel"
-            android:padding="@dimen/eq_space_3"
-            android:textAppearance="@style/Chronicle.Body"
+            android:textAppearance="@style/Chronicle.ReadingBody"
+            android:text="@string/dashboard_settings_unavailable"
             android:visibility="gone" />
 
-        <!-- The device-user choice belongs to the Identify device user switch: shown only while it is on. -->
-        <LinearLayout
-            android:id="@+id/deviceUserPanel"
+        <TextView
+            android:id="@+id/deviceUserHeading"
+            style="@style/Chronicle.StartSection"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:background="@drawable/bg_panel"
-            android:orientation="vertical"
-            android:padding="@dimen/eq_space_3"
-            android:visibility="gone">
+            android:text="@string/device_user_heading"
+            android:accessibilityHeading="true"
+            android:textAppearance="@style/Chronicle.Heading"
+            android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/deviceUserHeading"
+        <com.openlattice.chronicle.ui.Panel
+            android:id="@+id/settingsIdentificationPanel"
+            style="@style/Chronicle.Box"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/identifyUserSwitchRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:accessibilityHeading="true"
-                android:text="@string/device_user_heading"
-                android:textAppearance="@style/Chronicle.SectionTitle" />
+                android:visibility="gone">
 
-            <TextView
-                android:id="@+id/deviceUserExplanation"
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/identifyUserSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </com.openlattice.chronicle.ui.ActionRow>
+
+            <LinearLayout
+                android:id="@+id/deviceUserPanel"
+                style="@style/Chronicle.Padded"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="@dimen/eq_space_2"
-                android:text="@string/device_user_explanation"
-                android:textAppearance="@style/Chronicle.Body" />
-
-            <!-- One full-width choice per row, 16dp apart: a side-by-side row cut "Study participant"
-                 off on ordinary devices and put three small targets next to each other. -->
-            <com.google.android.material.button.MaterialButtonToggleGroup
-                android:id="@+id/deviceUserGroup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="@dimen/eq_space_3"
                 android:orientation="vertical"
-                android:spacing="@dimen/eq_space_4"
-                app:singleSelection="true"
-                app:selectionRequired="true"
-                xmlns:app="http://schemas.android.com/apk/res-auto">
+                android:visibility="gone">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/deviceUserUnset"
-                    style="@style/Chronicle.Button.Choice"
+                <TextView
+                    android:id="@+id/deviceUserExplanation"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:minHeight="@dimen/chronicle_touch_target_large"
-                    android:text="@string/user_unassigned_label" />
+                    android:text="@string/device_user_explanation"
+                    android:textAppearance="@style/Chronicle.Label" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/deviceUserParticipant"
-                    style="@style/Chronicle.Button.Choice"
+                <RadioGroup
+                    android:id="@+id/deviceUserGroup"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:minHeight="@dimen/chronicle_touch_target_large"
-                    android:text="@string/user_study_participant_label" />
+                    android:orientation="vertical">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/deviceUserSomeoneElse"
-                    style="@style/Chronicle.Button.Choice"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="@dimen/chronicle_touch_target_large"
-                    android:text="@string/user_someone_else_label" />
-            </com.google.android.material.button.MaterialButtonToggleGroup>
-        </LinearLayout>
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/deviceUserUnset"
+                        style="@style/Chronicle.AlignEndRadio"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/user_unassigned_label" />
+
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/deviceUserParticipant"
+                        style="@style/Chronicle.AlignEndRadio"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/user_study_participant_label" />
+
+                    <com.google.android.material.radiobutton.MaterialRadioButton
+                        android:id="@+id/deviceUserSomeoneElse"
+                        style="@style/Chronicle.AlignEndRadio"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/user_someone_else_label" />
+                </RadioGroup>
+            </LinearLayout>
+        </com.openlattice.chronicle.ui.Panel>
 
         <TextView
-            android:id="@+id/surveyNotificationStatus"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:background="@drawable/bg_panel"
-            android:padding="@dimen/eq_space_3"
-            android:textAppearance="@style/Chronicle.Body"
+            android:id="@+id/androidSettingsHeading"
+            style="@style/Chronicle.StartSection"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/surveyNotificationSettingsButton"
-            style="@style/Chronicle.Button.Secondary"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:text="@string/settings_survey_notifications"
-            android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/batterySettingsButton"
-            style="@style/Chronicle.Button.Access"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:text="@string/battery_optimization_header"
-            android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/oemSettingsButton"
-            style="@style/Chronicle.Button.Access"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:text="@string/settings_oem_access_unverified"
+            android:text="@string/settings_android"
+            android:accessibilityHeading="true"
+            android:textAppearance="@style/Chronicle.Heading"
             android:visibility="gone" />
 
-        <!-- Shown while notifications are off or the prompt channel no longer pops on screen;
-             opens the exact system page that fixes it (app page or channel page). -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/identifyUserNotificationSettingsButton"
-            style="@style/Chronicle.Button.Secondary"
+        <com.openlattice.chronicle.ui.Panel
+            android:id="@+id/androidSettingsPanel"
+            style="@style/Chronicle.Box"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:text="@string/settings_open_notification_settings"
-            android:visibility="gone" />
+            android:layout_height="wrap_content">
 
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/batterySettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/notificationAccessSwitch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:background="@drawable/bg_panel"
-            android:minHeight="@dimen/chronicle_touch_target_large"
-            android:padding="@dimen/eq_space_4"
-            android:text="@string/notification_access"
-            android:textColor="@color/chronicle_text_primary"
-            android:visibility="gone" />
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/oemSettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/surveyNotificationSettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/identifyUserNotificationSettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/phoneSharedSwitchRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/phoneSharedSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </com.openlattice.chronicle.ui.ActionRow>
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/notificationAccessSwitchRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/notificationAccessSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </com.openlattice.chronicle.ui.ActionRow>
+        </com.openlattice.chronicle.ui.Panel>
 
         <TextView
             android:id="@+id/settingsServerSummary"
+            style="@style/Chronicle.StartSection"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:background="@drawable/bg_panel"
-            android:padding="@dimen/eq_space_4"
             android:text="@string/dashboard_reading_local_data"
-            android:textAppearance="@style/Chronicle.Body" />
+            android:accessibilityHeading="true"
+            android:textAppearance="@style/Chronicle.Heading" />
 
-        <LinearLayout
-            android:id="@+id/settingsServerList"
+        <com.openlattice.chronicle.ui.ReadingGroup
+            android:id="@+id/enrollmentFacts"
+            style="@style/Chronicle.Box"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:orientation="vertical" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/openServerSettingsButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_3"
-            android:text="@string/settings_study_server_details" />
-
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/studyPrivacyPolicyButton"
-            style="@style/Chronicle.Button.Text"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:text="@string/settings_active_privacy_policy"
+            android:background="@drawable/bg_panel"
             android:visibility="gone" />
 
-        <TextView android:id="@+id/studyPolicyEffectiveAt"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center_horizontal" android:textAlignment="center"
-            android:textColor="@color/chronicle_text_primary" android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/studyWithdrawalSettingsButton"
-            style="@style/Chronicle.Button.Text"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/study_withdrawal_options" android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/reminderTimingButton"
-            style="@style/Chronicle.Button.Text"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/reminder_timing_title" android:visibility="gone" />
+        <com.openlattice.chronicle.ui.ReadingGroup
+            android:id="@+id/settingsServerList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/privacyPolicyButton"
-            style="@style/Chronicle.Button.Text"
+        <com.openlattice.chronicle.ui.Panel
+            style="@style/Chronicle.Box"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/reminderTimingButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/studyPrivacyPolicyButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/studyWithdrawalSettingsButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+        </com.openlattice.chronicle.ui.Panel>
+
+        <TextView
+            android:id="@+id/settingsAboutHeading"
+            style="@style/Chronicle.StartSection"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/eq_space_2"
-            android:text="@string/platform_policy_title" />
+            android:text="@string/settings_about"
+            android:accessibilityHeading="true"
+            android:textAppearance="@style/Chronicle.Heading" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/openSourceLicensesButton"
-            style="@style/Chronicle.Button.Text"
+        <com.openlattice.chronicle.ui.Panel
+            style="@style/Chronicle.Box"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/settings_open_source_licenses" />
+            android:layout_height="wrap_content">
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/privacyPolicyButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/openSourceLicensesButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.openlattice.chronicle.ui.Panel>
     </LinearLayout>
 </ScrollView>

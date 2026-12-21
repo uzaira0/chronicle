@@ -9,6 +9,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.state.CollectionModuleState
+import com.openlattice.chronicle.collection.state.ParticipantDecision
 import com.openlattice.chronicle.ui.DataSharingFragment
 import com.openlattice.chronicle.ui.CollectionAccessDisclosureDialog
 import com.openlattice.chronicle.ui.awaitDashboardUi
@@ -123,6 +126,30 @@ class StartupDialogOrderTest {
             settle()
             assertFalse("a rotation does not ask again", usageDisclosureShown())
         } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun notificationRationaleUsesStudySettingsRegardlessOfParticipantDecision() {
+        val expected = mapOf(
+            (false to false) to R.string.notification_rationale_body,
+            (true to false) to R.string.notification_rationale_body_reminders,
+            (false to true) to R.string.notification_rationale_body_identification,
+            (true to true) to R.string.notification_rationale_body_both,
+        )
+        for ((settings, body) in expected) {
+            val (reminders, identification) = settings
+            for (decision in listOf(ParticipantDecision.ACCEPTED, ParticipantDecision.DECLINED)) {
+                val module = CollectionModuleState(
+                    moduleId = AndroidCollectionSource.USER_IDENTIFICATION,
+                    serverEnabled = identification,
+                    decision = decision,
+                    decidedAtEpochMillis = 1L,
+                    requiredApplied = false,
+                    appliedVersion = 1,
+                )
+                val other = module.copy(moduleId = AndroidCollectionSource.BATTERY, serverEnabled = true)
+                assertEquals(body, notificationRationaleBody(reminders, listOf(other, module)))
+            }
+        }
     }
 
     @Test fun notificationsAreAskedFirstAndBatteryOnlyAfterTheAnswer() {

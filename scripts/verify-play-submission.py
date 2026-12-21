@@ -41,7 +41,10 @@ SOURCE_HASHES = {
     "reviewer_instructions_sha256": "store/play/reviewer-instructions.md",
     "play_console_inventory_sha256": "store/play/play-console-inventory-2026-08-26.md",
 }
-DEFERRED_UPLOAD_DISCLOSURE = "They are uploaded after connectivity recovers and kept on the device until the enrollment is erased or Chronicle is uninstalled."
+DEFERRED_UPLOAD_DISCLOSURE = (
+    "Chronicle queues diagnostics offline and sends them to your study server when connected "
+    "while sharing is allowed. The same storage rules apply."
+)
 TARGET_AGE_GROUPS = {
     "5_and_under",
     "6_8",
@@ -175,8 +178,12 @@ def _verify_registry_sources(root: Path, properties: dict[str, str]) -> None:
             "every approved Play module must have an explicit enrolled-server upload contract (except open questionnaire reminders)")
     upload_diagnostics = next(module for module in modules if module["id"] == "android_upload_diagnostics")
     require(
-        upload_diagnostics["destinations"] == ["local_app_diagnostics_view", "exact_enrolled_study_server"],
+        upload_diagnostics["destinations"] == ["active_enrollment_https_origin"],
         "upload diagnostics destinations drifted",
+    )
+    require(
+        upload_diagnostics["retention"]["local"] == "until_backup_coverage_server_release_storage_pressure_erasure_or_uninstall",
+        "upload diagnostics retention drifted",
     )
 
     base_permissions = set(csv_values(properties["base_permissions"]))
@@ -248,13 +255,22 @@ def _verify_reviewer_environment(play_dir: Path, properties: dict[str, str]) -> 
 
 
 
-def verify(root: Path) -> None:
+def verify(root: Path, *, for_study: bool = False) -> dict[str, str]:
     play_dir = root / "store/play"
     properties = read_properties(play_dir / "privacy.properties")
     for status in APPROVAL_STATUSES:
         require(properties.get(status) in {APPROVED, PENDING}, f"{status} must be {APPROVED} or {PENDING}")
     _verify_policy_identity(properties)
     _verify_reviewer_environment(play_dir, properties)
+    if for_study or properties["release_stage"] == "play_review":
+        pending = [key for key in APPROVAL_STATUSES if properties[key] != APPROVED]
+        require(not pending, "Play approval pending for " + ", ".join(pending))
+        require(bool(properties.get("approved_by")), "Play approval requires approved_by")
+        try:
+            approved_at = dt.datetime.fromisoformat(properties.get("approved_at_utc", ""))
+        except ValueError as exc:
+            raise SystemExit("ERROR: approved_at_utc must be a UTC timestamp") from exc
+        require(approved_at.utcoffset() == dt.timedelta(0), "approved_at_utc must include a UTC offset of zero")
     _verify_registry_sources(root, properties)
     _verify_listing_disclosures(play_dir, properties)
     # WithdrawalDataSafetyContractTest checks this declaration against the compiled study-server UI.
@@ -265,6 +281,7 @@ def verify(root: Path) -> None:
         properties["health_apps_classification"] == "human_subjects_research",
         "health classification drifted",
     )
+    return properties
 
 
 

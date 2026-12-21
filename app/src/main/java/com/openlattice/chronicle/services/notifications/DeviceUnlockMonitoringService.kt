@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.openlattice.chronicle.services.startForegroundServiceIfPermitted
 import com.openlattice.chronicle.services.promoteForegroundServiceIfPermitted
@@ -18,6 +19,8 @@ import com.openlattice.chronicle.services.isCollectionBackgroundRestricted
 import com.openlattice.chronicle.services.reportCollectionServiceLoss
 import com.openlattice.chronicle.MainActivity
 import com.openlattice.chronicle.R
+import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleRegistration
+import com.openlattice.chronicle.receivers.lifecycle.ScreenOffReceiver
 import com.openlattice.chronicle.receivers.lifecycle.NotificationDismissedReceiver
 import com.openlattice.chronicle.receivers.lifecycle.UnlockDeviceReceiver
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -43,18 +46,23 @@ import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
  * registered for in the manifest. So in order to constantly be registered across multiple lock
  * and unlock cycles, we have to have a foreground service present.
  *
- * It runs only for user identification ([deviceMonitoringMayRun]). Device state (battery, charging,
- * Battery Saver, network, low memory) never starts or keeps it: `DeviceStateSampler.record` samples
- * that state at boot, when Chronicle opens and on each periodic sync, and `HardwareSensorService`
- * adds broadcast-time rows while it runs for a sensor. Screen, unlock, startup and shutdown come
- * from the usage timeline.
+ * It runs while user identification is retained, and while Battery, Connection Status, Settings History or System
+ * Events is on ([deviceMonitoringMayRun]); the two are independent, so a researcher who turns Shared Device Use off
+ * keeps exactly timed change rows. The identification receivers follow Shared Device Use alone. The device-state
+ * receiver ([DeviceLifecycleRegistration]: battery, charging, Battery Saver, network, airplane mode, and the System
+ * Events broadcasts for user and work-profile switches, the clock set by hand and Doze) follows the device-state
+ * types alone, so those changes are recorded when they happen (19 Dec). `DeviceStateSampler.record` still samples
+ * that state at boot, when Chronicle opens and on each periodic sync. Screen, unlock, startup and shutdown come from
+ * the usage timeline.
  */
 class DeviceUnlockMonitoringService : Service() {
 
     private var unlockDeviceReceiver = UnlockDeviceReceiver()
     private var identifyAfterRebootReceiver = UnlockDeviceReceiver()
     private var notificationDismissedReceiver = NotificationDismissedReceiver()
+    private var screenOffReceiver = ScreenOffReceiver()
     private var identificationReceiversRegistered = false
+    private var deviceStateReceiverRegistered = false
     @Volatile private var destroyed = false
     private val collectionAccess = ForegroundCollectionAccess(LocalUploadModuleFamily.USAGE_LIFECYCLE)
 
@@ -62,6 +70,9 @@ class DeviceUnlockMonitoringService : Service() {
         private const val RESTART_ON_BOOT_KEY = "restartOnBoot"
         private val AUTHORIZATION_EXECUTOR = Executors.newSingleThreadExecutor()
         @Volatile private var runningService: DeviceUnlockMonitoringService? = null
+
+        @VisibleForTesting
+        internal fun afterPendingAuthorizations(action: Runnable) = AUTHORIZATION_EXECUTOR.execute(action)
 
         internal fun resetObservedUser(context: Context) {
             val error = try {
@@ -140,12 +151,13 @@ class DeviceUnlockMonitoringService : Service() {
             // Receivers follow the retained enrollment (a pause keeps them); each callback admits
             // only active collection.
             val identify = userIdentificationMonitorRetained(applicationContext)
+            val deviceState = deviceStateMonitorRetained(applicationContext)
             val prompt = userIdentificationMayRun(applicationContext)
             if (!prompt) resetObservedUser(applicationContext)
             ContextCompat.getMainExecutor(applicationContext).execute main@{
                 if (destroyed) return@main
-                reconcileReceivers(identify)
-                if (!identify) {
+                reconcileReceivers(identify, deviceState)
+                if (!identify && !deviceState) {
                     Log.i(javaClass.name, "unlock monitoring service stopped: study scope is inactive")
                     if (stopSelfResult(startId)) collectionAccess.stopRequested = true
                     return@main
@@ -219,6 +231,9 @@ class DeviceUnlockMonitoringService : Service() {
         registerPrivateReceiver(applicationContext, identifyAfterRebootReceiver, IntentFilter(identifyAction))
         Log.i(javaClass.name, "${UnlockDeviceReceiver::class.java.canonicalName} is registered")
 
+        // The screen turning off ends the open Shared Device Use answer's span.
+        registerSystemBroadcastReceiver(applicationContext, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+
         intentFilter = createReceiverIntentFilter(setOf(NOTIFICATION_DELETED_ACTION))
         registerPrivateReceiver(applicationContext, notificationDismissedReceiver, intentFilter)
         Log.i(
@@ -228,7 +243,7 @@ class DeviceUnlockMonitoringService : Service() {
 
     }
 
-    private fun reconcileReceivers(identify: Boolean) {
+    private fun reconcileReceivers(identify: Boolean, deviceState: Boolean) {
         if (identify && !identificationReceiversRegistered) {
             registerIdentificationReceivers()
             identificationReceiversRegistered = true
@@ -236,7 +251,17 @@ class DeviceUnlockMonitoringService : Service() {
             applicationContext.unregisterReceiver(unlockDeviceReceiver)
             applicationContext.unregisterReceiver(identifyAfterRebootReceiver)
             applicationContext.unregisterReceiver(notificationDismissedReceiver)
+            applicationContext.unregisterReceiver(screenOffReceiver)
             identificationReceiversRegistered = false
+        }
+        if (deviceState && !deviceStateReceiverRegistered) {
+            // Battery, charging, Battery Saver, network, airplane-mode and System Events changes at the time they
+            // happen, for as long as a device-state type is on; each row is still admitted only by its own type's consent.
+            DeviceLifecycleRegistration.acquire(applicationContext)
+            deviceStateReceiverRegistered = true
+        } else if (!deviceState && deviceStateReceiverRegistered) {
+            DeviceLifecycleRegistration.release(applicationContext)
+            deviceStateReceiverRegistered = false
         }
     }
 
@@ -246,7 +271,7 @@ class DeviceUnlockMonitoringService : Service() {
         collectionAccess.destroyed(applicationContext)
         AUTHORIZATION_EXECUTOR.execute { resetObservedUser(applicationContext) }
         Log.i(javaClass.name, "unlock monitoring service stopped. Unregistering receivers")
-        reconcileReceivers(false)
+        reconcileReceivers(identify = false, deviceState = false)
         super.onDestroy()
     }
 }
@@ -255,15 +280,33 @@ class DeviceUnlockMonitoringService : Service() {
 internal fun userIdentificationMayRun(context: Context): Boolean =
     userIdentificationAllowed(context, ResearchPersistenceGate::isActiveEnrollment) && StorageAdmission.allowed(context)
 
+/** The data types whose changes the device-state receiver records at the time they happen. */
+internal val DEVICE_STATE_SOURCES = setOf(
+    AndroidCollectionSource.BATTERY, AndroidCollectionSource.CONNECTIVITY,
+    AndroidCollectionSource.DEVICE_SETTINGS, AndroidCollectionSource.DEVICE_LIFECYCLE,
+)
+
 /**
- * The monitor and its receivers live while user identification is retained, including a remote pause:
+ * The monitor runs for either of its two jobs, independently: user identification ([userIdentificationMonitorRetained])
+ * or the device-state receiver ([deviceStateMonitorRetained]).
+ */
+internal fun deviceMonitoringMayRun(context: Context): Boolean =
+    userIdentificationMonitorRetained(context) || deviceStateMonitorRetained(context)
+
+/**
+ * The device-state receiver lives while the enrollment is retained (a pause keeps it; each row is refused while
+ * paused) and Battery, Connection Status, Settings History or System Events collects. Shared Device Use plays no part.
+ */
+internal fun deviceStateMonitorRetained(context: Context): Boolean =
+    enrollmentRetained(context.applicationContext) && DEVICE_STATE_SOURCES.any { moduleCollects(context, it) }
+
+/**
+ * The identification receivers live while user identification is retained, including a remote pause:
  * resuming from the background cannot rely on a new foreground-service start, which Android 12+
  * refuses there (https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
  * Prompts still require [userIdentificationMayRun]. A terminal state (completed, withdrawn, not
- * enrolled), the Identify device user switch turned off, or blocked prompts stop it. No other module
- * keeps it running.
+ * enrolled), the Identify device user switch turned off, or blocked prompts stop them.
  */
-internal fun deviceMonitoringMayRun(context: Context): Boolean = userIdentificationMonitorRetained(context)
 
 internal fun userIdentificationMonitorRetained(context: Context): Boolean =
     userIdentificationAllowed(context, ::enrollmentRetained)
@@ -288,7 +331,7 @@ internal object UnlockMonitoringRuntimeStatus {
                     .putBoolean(PREF_START_DEFERRED, deferred)
                     .commit(),
             ) { "Unable to persist unlock-monitoring runtime status" }
-        } catch (error: Exception) {
+        } catch (error: IllegalStateException) {
             Log.e("UnlockMonitoringRuntimeStatus", "Unable to persist monitoring status hint", error)
         }
     }

@@ -139,12 +139,12 @@ class ServerClock internal constructor(
         return frames + HistoricalClockFrame(prefs.getLong(FRAME_START, Long.MIN_VALUE)..upper, oldOffset)
     }
 
-    private fun offsetMillis(): Long {
+    private fun offsetMillis(currentWall: Long? = null): Long {
         if (!prefs.contains(OFFSET)) return 0
         val anchor = prefs.getLong(ELAPSED_ANCHOR, 0)
         val now = elapsed()
         if (prefs.getInt(BOOT, Int.MIN_VALUE) != boot() || now < anchor) return prefs.getLong(OFFSET, 0)
-        return prefs.getLong(SERVER_AT_ANCHOR, 0) + (now - anchor) - wall()
+        return prefs.getLong(SERVER_AT_ANCHOR, 0) + (now - anchor) - (currentWall ?: wall())
     }
 
     companion object {
@@ -157,6 +157,14 @@ class ServerClock internal constructor(
         private const val FRAMES = "previous_frames"
         private const val FRAME_START = "frame_start"
         private const val CLOCK_EPOCH = "clock_epoch"
+
+        /** Anchor participant answers and the silence interval to the same clock as the server's history. */
+        internal fun nowMillis(context: Context): Long {
+            val clock = of(context)
+            // A wall-clock step between two reads must not shift this answer off its elapsed-time anchor.
+            val wall = clock.wall()
+            return wall + clock.offsetMillis(wall)
+        }
 
         fun of(context: Context): ServerClock {
             val app = context.applicationContext

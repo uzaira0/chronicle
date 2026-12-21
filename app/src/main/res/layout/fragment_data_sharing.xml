@@ -70,6 +70,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/eq_space_5"
+            android:id="@+id/dataSharingUsageSection"
+            android:visibility="gone"
             android:text="@string/data_sharing_usage_section" android:accessibilityHeading="true"
             android:textAppearance="@style/Chronicle.Body"
             android:textStyle="bold" />

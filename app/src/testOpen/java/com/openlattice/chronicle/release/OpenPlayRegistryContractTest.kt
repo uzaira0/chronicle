@@ -26,7 +26,7 @@ class OpenPlayRegistryContractTest {
         AndroidCollectionSource.DEVICE_LIFECYCLE,
         AndroidCollectionSource.USER_IDENTIFICATION,
         AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
-        AndroidCollectionSource.SENSOR_AVAILABILITY,
+        AndroidCollectionSource.NOTIFICATIONS,
         AndroidCollectionSource.QUESTIONNAIRE,
         AndroidCollectionSource.BATTERY,
         AndroidCollectionSource.CONNECTIVITY,

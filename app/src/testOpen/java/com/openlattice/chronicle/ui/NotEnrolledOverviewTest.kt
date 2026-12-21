@@ -25,12 +25,11 @@ class NotEnrolledOverviewTest {
         assertEquals("Off — not enrolled in a study", snapshot.collection.message)
         val fragment = OverviewFragment()
         withHostedFragment(fragment) {
-            val study = fragment.requireView().findViewById<TextView>(R.id.overviewStudyId)
-            awaitDashboardUi { study.text.toString() == context.getString(R.string.overview_study, "None") }
+            awaitDashboardUi { fragment.requireView().findViewById<TextView>(R.id.overviewStudyId).text.toString() == "None" }
         }
 
         assertEquals(
-            "Participant\nNot enrolled in a study. Nothing is collected or uploaded.",
+            "Not enrolled in a study. Nothing is collected or uploaded.",
             context.getString(ParticipationStop.NOT_ENROLLED.copy.participant, snapshot.participantId),
         )
     }

@@ -29,7 +29,8 @@ class BatteryStateDedupeTest {
     private fun record(event: ExtractedUsageEvent?): String? {
         now += 60_000
         if (event == null || !dedupe.shouldPersist(event, now)) return null
-        persistLifecycleEntries(db, listOf(QueueEntry(now, 1, JsonSerializer.serializeQueueEntry(listOf(event)))))
+        persistLifecycleEntries(db, listOf(QueueEntry(now, 1, JsonSerializer.serializeQueueEntry(listOf(event)))),
+            LifecycleReadings(ApplicationProvider.getApplicationContext<Context>()))
         return event.interactionType
     }
 

@@ -21,6 +21,7 @@ import com.openlattice.chronicle.R
 import com.openlattice.chronicle.collection.DistributionActivityHealth
 import com.openlattice.chronicle.collection.DistributionSpecialAccess
 import com.openlattice.chronicle.collection.HealthConnectRecordType
+import com.openlattice.chronicle.collection.state.CollectionConsentCopy
 import com.openlattice.chronicle.collection.capability.PermissionStatus
 import com.openlattice.chronicle.collection.device.HealthConnectScopeStore
 import com.openlattice.chronicle.collection.permissions.PermissionKind
@@ -113,9 +114,13 @@ internal class DataSharingAccessRequests(
      */
     fun addPermissionAffordances(list: MutableList<View>) {
         if (permissionStatus.needUsageAccess) {
+            val names = permissionStatus.usageAccessModules.map { CollectionConsentCopy.label(fragment.requireContext(), it) }
+            val message = if (names.size == 1) fragment.getString(R.string.ds_usage_access_needed, names.single())
+            else fragment.getString(R.string.ds_usage_access_multiple,
+                fragment.getString(R.string.ds_join_names, names.dropLast(1).joinToString(", "), names.last()))
             list.add(
                 affordanceRow(
-                    fragment.getString(R.string.ds_usage_access_needed),
+                    message,
                     fragment.getString(R.string.ds_review_access),
                     fragment.getString(R.string.ds_review_access_cd),
                 ) { confirmUsageAccessDisclosure() },
@@ -177,6 +182,9 @@ internal class DataSharingAccessRequests(
         )
         row.addView(
             MaterialButton(fragment.requireContext()).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = resources.getDimensionPixelSize(R.dimen.eq_space_2) }
                 text = buttonText
                 minHeight = resources.getDimensionPixelSize(R.dimen.chronicle_touch_target)
                 contentDescription = buttonCd
@@ -214,7 +222,7 @@ internal class DataSharingAccessRequests(
         if (startupAccessRequestOpen) return
         (fragment.activity as? MainActivity)?.onCollectionAccessRequested()
         if (status.needUsageAccess) {
-            confirmUsageAccessDisclosure(continuesStartup)
+            confirmUsageAccessDisclosure(continuesStartup, status)
             return
         }
         val runtime = status.missingRuntime
@@ -241,8 +249,9 @@ internal class DataSharingAccessRequests(
         }
     }
 
-    private fun confirmUsageAccessDisclosure(continuesStartup: Boolean = false) =
-        CollectionAccessDisclosureDialog.show(fragment, PermissionKind.USAGE_ACCESS, continuesStartup)
+    private fun confirmUsageAccessDisclosure(continuesStartup: Boolean = false, status: PermissionStatus = permissionStatus) =
+        CollectionAccessDisclosureDialog.show(fragment, PermissionKind.USAGE_ACCESS, continuesStartup,
+            usageModules = status.usageAccessModules)
 
     private fun launchHealthConnect(continuesStartup: Boolean = false) {
         moduleReview.pendingHealthConnectRequest = false

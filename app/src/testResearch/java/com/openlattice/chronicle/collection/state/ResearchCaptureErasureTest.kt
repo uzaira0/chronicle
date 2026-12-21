@@ -28,6 +28,10 @@ import com.openlattice.chronicle.collection.usage.UsageModulePersistence
 import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.serialization.JsonSerializer
+import com.openlattice.chronicle.storage.QueueEntry
+import com.openlattice.chronicle.storage.UploadQueueTable
+import com.openlattice.chronicle.collection.usageLogSource
+import java.util.UUID
 import com.openlattice.chronicle.storage.healthMetricSampleDao
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
@@ -98,6 +102,63 @@ class ResearchCaptureErasureTest : ResearchErasureTestFixture() {
         }
         admissions.forEach { (module, admission) -> assertFalse(module.id, admission.persist { db.queueEntryData().insertEntry(row()) }) }
         assertEquals(0, db.queueEntryData().getSize())
+    }
+
+    /**
+     * One usage-log read gives each data type its own rows (contract section 2): App Usage keeps its types whatever the
+     * others' consent; Settings History, Notifications, System Events and In-App Sections get rows only once accepted,
+     * and erasing each removes its own rows and leaves App Usage's.
+     */
+    @Test fun usageRowsFollowTheirOwnSourceAtCapture() {
+        val device = AndroidCollectionSource.DEVICE_SETTINGS
+        val notifications = AndroidCollectionSource.NOTIFICATIONS
+        val lifecycle = AndroidCollectionSource.DEVICE_LIFECYCLE
+        val sections = AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS
+        AndroidCollectionSource.entries.filter { it.active && it != AndroidCollectionSource.USAGE_EVENTS }
+            .forEach { consent(it, ParticipantDecision.ACCEPTED, enabled = false) }
+        val types = (0..31).toList() + 999
+        val app = types.filter { usageLogSource(it, originalChronicle = false) == AndroidCollectionSource.USAGE_EVENTS }
+            .map { "app" to it }
+        var last = RoutedUsageRows()
+        fun routed(): List<Pair<String, Int>> {
+            val rows = types.map { event(System.currentTimeMillis() + 1_000).copy(eventType = it, clientEventId = UUID.randomUUID()) }
+            val scopes = ResearchPersistenceGate.usageOwnerScopes(context)
+            last = routeUsageRows(rows) { owner, at -> scopes[owner]?.admits(at) == true }
+            return last.appUsage.map { "app" to it.eventType } + last.inAppSections.map { "section" to it.eventType } +
+                last.systemEvents.map { "system" to it.eventType } + last.settings.map { "settings" to 5 } +
+                last.notifications.map { "notification" to it.eventType }
+        }
+        assertEquals(app, routed())
+        consent(device, ParticipantDecision.ACCEPTED)
+        consent(notifications, ParticipantDecision.DECLINED)
+        val withSettings = app + ("settings" to 5)
+        assertEquals(withSettings, routed())
+        consent(notifications, ParticipantDecision.ACCEPTED)
+        val withNotifications = withSettings + listOf(10, 12).map { "notification" to it }
+        assertEquals(withNotifications, routed())
+        consent(lifecycle, ParticipantDecision.ACCEPTED)
+        val system = listOf(15, 16, 17, 18, 26, 27, 28, 29).map { "system" to it }
+        assertEquals(app + system + listOf("settings" to 5) + listOf(10, 12).map { "notification" to it }, routed())
+        consent(sections, ParticipantDecision.ACCEPTED)
+        assertEquals(app + listOf(1, 2, 23).map { "section" to it } + system + listOf("settings" to 5) +
+            listOf(10, 12).map { "notification" to it }, routed())
+
+        onPersistenceWorker { db.runInTransaction { writeRoutedUsageRows(db, last, null, null) } }
+        assertEquals(ModuleResult.Ok(1), ResearchPersistenceGate.usageSink(context)
+            .write(listOf(QueueEntry(5, 5, JsonSerializer.serializeQueueEntry(last.appUsage)))))
+        fun count(table: UploadQueueTable) = db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM ${table.tableName}")
+            .use { it.moveToFirst(); it.getInt(0) }
+        val typed = listOf(UploadQueueTable.IN_APP_SECTIONS, UploadQueueTable.SYSTEM_EVENTS, UploadQueueTable.DEVICE_SETTINGS,
+            UploadQueueTable.NOTIFICATIONS)
+        assertEquals(listOf(3, 8, 1, 2), typed.map(::count))
+
+        eraseAndReaccept(device)
+        eraseAndReaccept(notifications)
+        eraseAndReaccept(lifecycle)
+        eraseAndReaccept(sections)
+        assertEquals(listOf(0, 0, 0, 0), typed.map(::count))
+        val stored = db.queueEntryData().getNextEntries(10).single { it.id == 5L }
+        assertEquals(app.map { it.second }, JsonSerializer.deserializeQueueEntry(stored.data).map { (it as ExtractedUsageEvent).eventType })
     }
 
     @Test fun usageReadStartsAtTheNewAcceptanceAndRefusalCannotResurrectItsOldCheckpoint() {

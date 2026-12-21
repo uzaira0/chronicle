@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.collection.identification
 
+import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcomes
+
 import android.content.Context
 import androidx.annotation.StringRes
 import com.openlattice.chronicle.R
@@ -9,6 +11,7 @@ import com.openlattice.chronicle.collection.state.CollectionGate
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.storage.LocalStoreRecoveryRequiredException
+import com.openlattice.chronicle.utils.recoverLocalFailure
 
 internal enum class TargetUserWriteRoute {
     MODULE,
@@ -41,11 +44,21 @@ object TargetUserRouter {
         DeviceUser.NOT_SET -> R.string.user_unassigned_label
     }
 
+    /**
+     * A saved answer opens its Shared Device Use span ([SharedDeviceUseSpans]); the reset to Not Set at an unlock ends
+     * a span whose screen-off was missed. Outside the write's lease: the span writer takes its own.
+     */
+    private fun recordSpan(context: Context, user: DeviceUser) = runCatching {
+        val spans = SharedDeviceUseSpans.of(context)
+        if (user == DeviceUser.NOT_SET) spans.closeMissed()
+        else spans.answered(user, SharedDevicePromptOutcomes.of(context).openPromptShownAt())
+    }.onFailure { android.util.Log.w("TargetUserRouter", "Shared Device Use span not updated: ${it.javaClass.simpleName}") }
+
     fun setTargetUser(
         context: Context,
         user: DeviceUser,
         enrollmentSettings: EnrollmentSettings? = null,
-    ): ModuleResult = try {
+    ): ModuleResult = recoverLocalFailure({
         // Construct inside the guarded block. Default-argument expressions are evaluated by the
         // caller before this method starts, so local-store recovery failures would escape the
         // router's error contract.
@@ -74,10 +87,10 @@ object TargetUserRouter {
                 }
             }
         }
+        if (persisted && result is ModuleResult.Ok) recordSpan(context, user)
         if (persisted) result else ModuleResult.Skipped("no active study enrollment")
-    } catch (error: LocalStoreRecoveryRequiredException) {
-        throw error
-    } catch (error: Exception) {
+    }) { error ->
+        if (error is LocalStoreRecoveryRequiredException) throw error
         ModuleResult.Failed(
             error,
             redactedMessage = "target-user write failed: ${error.javaClass.simpleName}",

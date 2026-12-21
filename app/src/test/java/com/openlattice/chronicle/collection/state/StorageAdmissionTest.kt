@@ -5,10 +5,12 @@ import android.content.SharedPreferences
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.EnrollmentTestStores
+import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
 import com.openlattice.chronicle.preferences.STUDY_ID
 import com.openlattice.chronicle.services.upload.LOCAL_STORAGE_RESERVE_BYTES
 import com.openlattice.chronicle.storage.ChronicleDb
+import com.openlattice.chronicle.storage.CollectionModuleStateEntity
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.storedInstant
 import java.lang.reflect.Proxy
@@ -45,6 +47,8 @@ class StorageAdmissionTest {
         EnrollmentTestStores.prefs = prefs
         db = Room.inMemoryDatabaseBuilder(context, ChronicleDb::class.java).allowMainThreadQueries().build()
         EnrollmentTestStores.db = db
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(
+            AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id, true, "ACCEPTED", null, false, 1))
         val id = db.uploadServerDao().insert(UploadServerEntity(
             name = "test", url = "https://localhost", studyId = prefs.getString(STUDY_ID, "")!!,
             participantId = "participant", sourceRandomDeviceId = "device", createdAt = "2026-09-01T00:00:00Z",

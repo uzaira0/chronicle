@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.serialization
 
+import com.openlattice.chronicle.study.SilenceFormSetting
+import com.openlattice.chronicle.study.SharedDeviceUseAnswer
 import androidx.annotation.Keep
 import com.openlattice.chronicle.services.upload.DedicatedRowReceipt
 import com.openlattice.chronicle.android.DiscardedRow
@@ -192,6 +194,13 @@ private class PlatformValueJsonAdapters(private val wireDates: Boolean) {
     // Protocol enums use their stable wire ids rather than JVM constant names.
 
     @ToJson
+    fun sharedDeviceUseAnswerToJson(value: SharedDeviceUseAnswer): String = value.wireValue
+
+    @FromJson
+    fun sharedDeviceUseAnswerFromJson(value: String): SharedDeviceUseAnswer =
+        SharedDeviceUseAnswer.fromWireValue(value)
+
+    @ToJson
     fun androidCollectionSourceToJson(value: AndroidCollectionSource): String = value.id
 
     // Strict: a value names a source this build must know (acknowledgments, the app's own records). Settings maps are
@@ -336,7 +345,9 @@ private fun readAndroidSources(
  * The android projection of the study's DataCollection setting (`GET .../settings/collection/android` and the
  * enrollment manifest's `collectionSettings`). Only `platform` android and `CollectionSettings.version` 3 are
  * read; a source id this build does not know is skipped (a newer server can add sources), and so is any field a
- * source entry carries that this build does not know.
+ * source entry carries that this build does not know. `originalChronicle` (absent = false) and `silentAfterHours`
+ * (absent or null = no silence form, else 1 to SilenceFormSetting.MAX_SILENT_AFTER_HOURS) are the study's Original Chronicle
+ * switch and silence form length.
  */
 private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory {
     override fun create(
@@ -352,6 +363,8 @@ private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory
                 var platform: String? = null
                 var version: Int? = null
                 var settingsVersion: Int? = null
+                var silentAfterHours: Int? = null
+                var originalChronicle = false
                 var sawSources = false
                 reader.beginObject()
                 while (reader.hasNext()) {
@@ -359,6 +372,10 @@ private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory
                         "platform" -> platform = reader.nextString()
                         "version" -> version = reader.nextInt()
                         "settingsVersion" -> settingsVersion = reader.nextInt()
+                        "silentAfterHours" -> silentAfterHours =
+                            if (reader.peek() == JsonReader.Token.NULL) reader.nextNull<Int>() else reader.nextInt()
+                        "originalChronicle" -> originalChronicle =
+                            if (reader.peek() == JsonReader.Token.NULL) reader.nextNull<Boolean>() == true else reader.nextBoolean()
                         "sources" -> {
                             sawSources = true
                             readAndroidSources(reader, sourceAdapter, sources)
@@ -376,7 +393,11 @@ private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory
                 val revision = settingsVersion ?: throw JsonDataException("settingsVersion missing at ${reader.path}")
                 if (revision < 1) throw JsonDataException("settingsVersion must be positive at ${reader.path}")
                 if (!sawSources) throw JsonDataException("sources missing at ${reader.path}")
-                return AndroidCollectionSettings(CollectionSettings.CURRENT_VERSION, revision, sources)
+                if (silentAfterHours != null && silentAfterHours !in SILENT_AFTER_HOURS_RANGE) {
+                    throw JsonDataException("silentAfterHours $silentAfterHours outside $SILENT_AFTER_HOURS_RANGE at ${reader.path}")
+                }
+                return AndroidCollectionSettings(CollectionSettings.CURRENT_VERSION, revision, sources, silentAfterHours,
+                    originalChronicle)
             }
 
             override fun toJson(writer: JsonWriter, value: AndroidCollectionSettings?) {
@@ -394,8 +415,12 @@ private object AndroidCollectionSettingsJsonAdapterFactory : JsonAdapter.Factory
                     sourceAdapter.toJson(writer, setting)
                 }
                 writer.endObject()
+                value.silentAfterHours?.let { writer.name("silentAfterHours").value(it) }
+                writer.name("originalChronicle").value(value.originalChronicle)
                 writer.endObject()
             }
         }
     }
+
+    private val SILENT_AFTER_HOURS_RANGE = 1..SilenceFormSetting.MAX_SILENT_AFTER_HOURS
 }

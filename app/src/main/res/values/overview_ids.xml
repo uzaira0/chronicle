@@ -1,0 +1,10 @@
+<resources>
+    <item name="overviewStudyId" type="id" />
+    <item name="overviewParticipantId" type="id" />
+    <item name="overviewCollectionStatus" type="id" />
+    <item name="overviewLastUpload" type="id" />
+    <item name="overviewLatestTimestamp" type="id" />
+    <item name="overviewServerHealth" type="id" />
+    <item name="overviewUpdateRow" type="id" />
+    <item name="overviewUpdateDetail" type="id" />
+</resources>

@@ -20,6 +20,9 @@ import com.openlattice.chronicle.storage.UploadStatsEntity
  * tables (`dataQueue` composite PK throws on duplicates; `sensor_samples` ignores them).
  */
 
+/** The write failure a fake raises when told to fail its next write; unchecked, like a database write failure. */
+class SimulatedWriteFailure(message: String) : RuntimeException(message)
+
 /**
  * Fake [StorageQueue]. Mirrors `dataQueue`'s composite primary key `(writeTimestamp, id)`
  * — `insertEntries`/`insertEntry` throw on a duplicate key, matching the real DAO which
@@ -37,7 +40,7 @@ class FakeStorageQueue : StorageQueue {
     override fun insertEntries(entries: List<QueueEntry>) {
         if (failNextInsert) {
             failNextInsert = false
-            throw RuntimeException("simulated dataQueue write failure")
+            throw SimulatedWriteFailure("simulated dataQueue write failure")
         }
         for (entry in entries) {
             val key = entry.writeTimestamp to entry.id
@@ -106,7 +109,7 @@ class FakeSensorSampleDao : SensorSampleDao {
     override fun insertAll(samples: List<SensorSampleEntry>) {
         if (failNextInsert) {
             failNextInsert = false
-            throw RuntimeException("simulated sensor_samples write failure")
+            throw SimulatedWriteFailure("simulated sensor_samples write failure")
         }
         // OnConflictStrategy.IGNORE — keep the first row for a given id.
         for (sample in samples) {
@@ -169,7 +172,7 @@ class FakeUploadStatsDao : UploadStatsDao {
     private fun checkFailure() {
         if (failNextWrite) {
             failNextWrite = false
-            throw RuntimeException("simulated upload_stats write failure")
+            throw SimulatedWriteFailure("simulated upload_stats write failure")
         }
     }
 

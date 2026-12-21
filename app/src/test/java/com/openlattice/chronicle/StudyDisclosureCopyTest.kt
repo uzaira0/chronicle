@@ -1,7 +1,6 @@
 package com.openlattice.chronicle
 
 import android.content.Context
-import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import com.openlattice.chronicle.api.EnrollmentPreviewResponse
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -11,7 +10,6 @@ import com.openlattice.chronicle.study.WithdrawalMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 class StudyDisclosureCopyTest {
@@ -23,7 +21,7 @@ class StudyDisclosureCopyTest {
         val message = context.getString(R.string.server_delete_confirm_message)
         assertTrue(message.contains("Data on this device is erased after the server confirms"))
         assertTrue(message.contains("Previously uploaded data is kept or erased according to the study's withdrawal policy"))
-        assertEquals("Withdraw from study", context.getString(R.string.server_delete_confirm_action))
+        assertEquals("Withdraw from Study", context.getString(R.string.server_delete_confirm_action))
     }
 
     @Test
@@ -68,13 +66,12 @@ class StudyDisclosureCopyTest {
             )
         }
 
-        val body = StudyDisclosureCopy.from(preview, labels).body
+        val body = StudyDisclosureCopy.from(preview, labels).body.functions.joinToString("\n")
 
+        assertTrue("Upload Delivery Diagnostics" !in body)
+        assertTrue("Sensor Availability" !in body)
         listOf(
-            "Enabled study functions covered by this agreement",
-            "Upload delivery diagnostics",
-            "Sensor availability",
-            "Questionnaire reminders",
+            "Questionnaire Reminders",
         ).forEach { requiredText ->
             assertTrue("Missing enabled-function disclosure: $requiredText", body.contains(requiredText))
         }
@@ -103,26 +100,16 @@ class StudyDisclosureCopyTest {
         for (mode in WithdrawalMode.values()) {
             val disclosure = StudyDisclosureCopy.from(baseline.copy(manifest = baseline.manifest.copy(withdrawalMode = mode)), labels)
             val erases = mode == WithdrawalMode.ERASE
-            assertTrue(disclosure.body.contains(if (erases) labels.withdrawalPolicy else labels.withdrawalKeeps))
-            org.junit.Assert.assertFalse(disclosure.body.contains(if (erases) labels.withdrawalKeeps else labels.withdrawalPolicy))
+            val withdrawalLine = disclosure.body.details.last().second
+            assertTrue(withdrawalLine.contains(if (erases) labels.withdrawalPolicy else labels.withdrawalKeeps))
+            org.junit.Assert.assertFalse(withdrawalLine.contains(if (erases) labels.withdrawalKeeps else labels.withdrawalPolicy))
         }
     }
 
-    /**
-     * Sensor availability checks every sensor type Chronicle models and uploads the device's list, whether or not the
-     * study enables a sensor module: the line says so in each locale, not "study-requested".
-     */
-    @Test fun sensorAvailabilityLineDescribesEveryModeledSensorInEachLocale() {
-        val english = nonChoiceModuleDisclosureLines(preview(), labels.nonChoiceDisclosure).single { it.startsWith("Sensor availability") }
-        assertTrue(english, english.contains("which of all the sensors Chronicle models this device reports as available or unavailable"))
-        val spanish = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
-            setLocale(Locale.forLanguageTag("es"))
-        }).getString(R.string.disclosure_function_sensor_availability)
-        assertTrue(spanish, spanish.contains("cuáles de todos los sensores modelados por Chronicle están disponibles o no"))
-        listOf(english, spanish).forEach { line ->
-            org.junit.Assert.assertFalse(line, line.contains("study-requested") || line.contains("solicitados por el estudio"))
-            assertTrue(line, line.contains("no sensor measurements") || line.contains("no contiene mediciones de sensores"))
-        }
+    /** The hardware-sensor list is an operational report, not a data type (contract 19 Dec): no disclosure line names it. */
+    @Test fun noDisclosureLineNamesSensorAvailability() {
+        val lines = nonChoiceModuleDisclosureLines(preview(), labels.nonChoiceDisclosure)
+        org.junit.Assert.assertFalse(lines.toString(), lines.any { it.contains("Sensor Availability") })
     }
 
     private fun preview(): EnrollmentPreviewResponse {

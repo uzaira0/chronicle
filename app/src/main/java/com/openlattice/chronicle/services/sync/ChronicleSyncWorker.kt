@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.sync
 
+import com.openlattice.chronicle.services.upload.SilenceForm
 import com.openlattice.chronicle.EnrolledWork
 import com.openlattice.chronicle.collection.battery.scheduleBatteryCollectionWork
 import com.openlattice.chronicle.collection.battery.scheduleBatteryUploadWork
@@ -31,7 +32,10 @@ import com.openlattice.chronicle.services.upload.LocalUploadDiagnosticsStore
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.UPLOAD_NETWORK_CONSTRAINT
 import com.openlattice.chronicle.services.upload.recordCollectionAccessLoss
+import com.openlattice.chronicle.services.upload.recordChronicleStandbyState
 import com.openlattice.chronicle.services.upload.recordRecentProcessExits
+import com.openlattice.chronicle.services.upload.recordVersionChanges
+import com.openlattice.chronicle.services.upload.DeviceSharingReporter
 import com.openlattice.chronicle.services.upload.retryOnStorageFailure
 import com.openlattice.chronicle.services.upload.runCombinedUpload
 import com.openlattice.chronicle.services.usage.USAGE_WORK_NAME
@@ -94,15 +98,21 @@ class ChronicleSyncWorker(context: Context, params: WorkerParameters) : Worker(c
             Log.i(TAG, "Sync run started")
             // Crash/ANR counts since the last run go out with the upload diagnostics below.
             recordRecentProcessExits(applicationContext)
+            // Chronicle and Android updates, and Chronicle's own standby bucket and background restriction, when changed.
+            recordVersionChanges(applicationContext)
+            recordChronicleStandbyState(applicationContext)
+            // A shared-phone answer changed in Settings and not yet taken by the server.
+            DeviceSharingReporter.send(applicationContext)
+            // A silence form answer not yet taken by the server; then, before this run's upload ends the silence, the
+            // form's notification when the phone sent nothing for longer than the study's silence form length.
+            SilenceForm.send(applicationContext)
+            SilenceForm.checkSilence(applicationContext)
             // An accepted module whose Android access was removed (e.g. accessibility on force-stop)
             // collects nothing; report it to the server and tell the participant once per episode.
             recordCollectionAccessLoss(applicationContext)
-            // Device state (battery and charging, Battery Saver, network, low memory) is sampled here,
-            // at boot and when Chronicle opens; no foreground service is kept running for it, and
-            // Android 8+ does not deliver those broadcasts to manifest receivers. The sampler
-            // records only states that changed, so a sample per sync adds no duplicates. Boot
-            // (StartOnBoot) and opening Chronicle (MainActivity) use the same entry point,
-            // DeviceStateSampler.record.
+            // The foreground service listens for device-state changes. Sampling here, at boot and
+            // when Chronicle opens catches changes missed while the receiver was inactive.
+            // The sampler records only states that changed.
             DeviceStateSampler.record(applicationContext)
 
             // Refresh module settings and acknowledgment gates on each coordinated sync.
@@ -177,7 +187,12 @@ fun scheduleChronicleSyncWork(context: Context) {
         try {
             verified.get()
             WorkSchedulingStatus.schedulingSucceeded()
-        } catch (error: Exception) {
+        } catch (error: java.util.concurrent.ExecutionException) {
+            WorkSchedulingStatus.initializationFailed(error, context.applicationContext)
+        } catch (error: java.util.concurrent.CancellationException) {
+            WorkSchedulingStatus.initializationFailed(error, context.applicationContext)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
             WorkSchedulingStatus.initializationFailed(error, context.applicationContext)
         }
     }, Executor { it.run() })

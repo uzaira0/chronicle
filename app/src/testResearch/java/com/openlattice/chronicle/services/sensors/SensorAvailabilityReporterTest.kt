@@ -27,7 +27,7 @@ import org.robolectric.shadows.SensorBuilder
 
 class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     @Test fun requiredDeclineSkipsAvailabilityWithoutCallingTheServer() {
-        enrollWithSensorAvailability(enabled = true)
+        enrollWithHardwareSensor(enabled = true)
         val module = AndroidCollectionSource.BATTERY
         stopOnPersistenceWorker {
             db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(
@@ -90,7 +90,7 @@ class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
      * accelerometer, light and step counter; heart rate is present but not modeled, gyroscope is modeled but absent.
      */
     @Test fun pilotReportListsExactlyThePresentModeledSensors() {
-        enrollWithSensorAvailability(enabled = true, modules = pilot)
+        enrollWithHardwareSensor(enabled = true, modules = pilot)
         installSensors(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_LIGHT, Sensor.TYPE_STEP_COUNTER, Sensor.TYPE_HEART_RATE)
         val (ok, sent) = report()
         assertTrue(ok)
@@ -99,14 +99,14 @@ class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     }
 
     @Test fun aDeviceWithoutModeledSensorsStillReportsAnEmptyList() {
-        enrollWithSensorAvailability(enabled = true, modules = pilot)
+        enrollWithHardwareSensor(enabled = true, modules = pilot)
         val (ok, sent) = report()
         assertTrue(ok)
         assertEquals(listOf(emptySet<AndroidSensorType>()), sent.map { it.availableSensors })
     }
 
     @Test fun aFailedReportIsSurfacedAndTheRetrySendsTheSameList() {
-        enrollWithSensorAvailability(enabled = true, modules = pilot)
+        enrollWithHardwareSensor(enabled = true, modules = pilot)
         installSensors(Sensor.TYPE_PROXIMITY)
         val (failed, first) = report { throw IOException("offline") }
         assertFalse("a failed POST is reported to the caller for retry", failed)
@@ -117,7 +117,7 @@ class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     }
 
     @Test fun availabilityTurnedOffSendsNothing() {
-        enrollWithSensorAvailability(enabled = false, modules = pilot)
+        enrollWithHardwareSensor(enabled = false, modules = pilot)
         installSensors(Sensor.TYPE_ACCELEROMETER)
         val (ok, sent) = report { error("availability is off for this study") }
         assertTrue(ok)
@@ -125,7 +125,7 @@ class SensorAvailabilityReporterTest : ResearchErasureTestFixture() {
     }
 
     @Test fun aReportForAReplacedEnrollmentSendsNothing() {
-        enrollWithSensorAvailability(enabled = true, modules = pilot)
+        enrollWithHardwareSensor(enabled = true, modules = pilot)
         installSensors(Sensor.TYPE_ACCELEROMETER)
         val stale = owner.copy(participantId = "participant-replaced").enrollmentIdentity()
         val (ok, sent) = report(stale) { error("a replaced enrollment must not report") }

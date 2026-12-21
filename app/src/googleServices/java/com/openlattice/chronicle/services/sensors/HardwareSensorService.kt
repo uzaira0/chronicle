@@ -30,6 +30,7 @@ import com.openlattice.chronicle.collection.directboot.DirectBootSnapshotWriter
 import com.openlattice.chronicle.collection.sensors.AndroidSensorGateway
 import com.openlattice.chronicle.collection.sensors.WakingSensorRuntimeScheduler
 import com.openlattice.chronicle.collection.sensors.SensorGateway
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.SensorSettingsRuntimeSettings
@@ -43,9 +44,8 @@ import com.openlattice.chronicle.collection.state.CollectionPersistenceGuard
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.StorageAdmission
 import com.openlattice.chronicle.preferences.DirectBootSensorSnapshot
-import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleReceiver
+import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleRegistration
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
-import com.openlattice.chronicle.services.lifecycle.deviceLifecycleIntentFilter
 import com.openlattice.chronicle.services.promoteForegroundServiceIfPermitted
 import com.openlattice.chronicle.services.startForegroundServiceIfPermitted
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
@@ -55,6 +55,7 @@ import com.openlattice.chronicle.services.upload.recordForExpectedOwner
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import com.openlattice.chronicle.utils.registerSystemBroadcastReceiver
 import java.time.OffsetDateTime
 import java.util.concurrent.Executors
@@ -114,7 +115,6 @@ class HardwareSensorService @JvmOverloads constructor(
     @Volatile private var foregroundStartFailed = false
     // Read and written on the main thread only (onStartCommand and the stopIdleService runnable).
     private var latestStartId = 0
-    private val lifecycleReceiver = DeviceLifecycleReceiver()
     private val collectionAccess = ForegroundCollectionAccess(LocalUploadModuleFamily.SENSOR)
 
     /**
@@ -141,22 +141,21 @@ class HardwareSensorService @JvmOverloads constructor(
         try {
             startupExecutor.execute {
                 if (destroyed) return@execute
-                try {
-                    action()
-                } catch (error: Exception) {
-                    Log.e(TAG, "Sensor storage/runtime initialization unavailable; retrying locally", error)
-                    if (!destroyed) {
-                        val delay = (250L shl attempt.coerceAtMost(7)).coerceAtMost(30_000L)
-                        try {
-                            startupExecutor.schedule({ executeStartup(attempt + 1, action) }, delay, TimeUnit.MILLISECONDS)
-                        } catch (stopped: RejectedExecutionException) {
-                            Log.i(TAG, "Service destroyed before startup retry was scheduled", stopped)
-                        }
-                    }
-                }
+                recoverLocalFailure(action) { error -> retryStartup(attempt, action, error) }
             }
         } catch (error: RejectedExecutionException) {
             Log.i(TAG, "Service startup executor already stopped", error)
+        }
+    }
+
+    private fun retryStartup(attempt: Int, action: () -> Unit, error: Exception) {
+        Log.e(TAG, "Sensor storage/runtime initialization unavailable; retrying locally", error)
+        if (destroyed) return
+        val delay = (250L shl attempt.coerceAtMost(7)).coerceAtMost(30_000L)
+        try {
+            startupExecutor.schedule({ executeStartup(attempt + 1, action) }, delay, TimeUnit.MILLISECONDS)
+        } catch (stopped: RejectedExecutionException) {
+            Log.i(TAG, "Service destroyed before startup retry was scheduled", stopped)
         }
     }
 
@@ -290,7 +289,7 @@ class HardwareSensorService @JvmOverloads constructor(
 
     private fun registerLifecycleReceiver() {
         if (lifecycleReceiverRegistered) return
-        registerSystemBroadcastReceiver(this, lifecycleReceiver, deviceLifecycleIntentFilter())
+        DeviceLifecycleRegistration.acquire(this)
         lifecycleReceiverRegistered = true
         Log.i(TAG, "Device lifecycle receiver registered")
     }
@@ -428,7 +427,7 @@ class HardwareSensorService @JvmOverloads constructor(
             scheduler = WakingSensorRuntimeScheduler(applicationContext),
             collectionGate = { sensorType -> sensorType in collectable },
             reportLoss = { code, count, _ -> Log.w(TAG, "$count direct-boot sensor sample(s) affected: $code") },
-            zeroWrittenIsCountedLoss = true,
+            persistence = SensorPersistence(zeroWrittenIsCountedLoss = true),
         )
         return built
     }
@@ -480,18 +479,17 @@ class HardwareSensorService @JvmOverloads constructor(
         try {
             unregisterReceiver(batteryReceiver)
         } catch (e: IllegalArgumentException) {
-            // Receiver may not have been registered
+            Log.d(TAG, "Battery receiver was not registered", e)
         }
-        try {
-            unregisterReceiver(lifecycleReceiver)
-        } catch (e: IllegalArgumentException) {
-            // Receiver may not have been registered
+        if (lifecycleReceiverRegistered) {
+            DeviceLifecycleRegistration.release(this)
+            lifecycleReceiverRegistered = false
         }
         unlockReceiver?.let {
             try {
                 unregisterReceiver(it)
             } catch (e: IllegalArgumentException) {
-                // Receiver may not have been registered
+                Log.d(TAG, "Unlock receiver was not registered", e)
             }
         }
         unlockReceiver = null
@@ -500,11 +498,11 @@ class HardwareSensorService @JvmOverloads constructor(
         // Queue behind construction/handover so even a late-built controller is stopped.
         startupExecutor.execute {
             try {
-                if (::controller.isInitialized) controller.stop(isServiceDestroy = true)
-            } catch (error: Exception) {
-                Log.e(TAG, "Service-destroy flush failed", error)
-                if (::controller.isInitialized) {
-                    controller.recordDestroyFlushFailure("destroy-flush failed")
+                recoverLocalFailure({ if (::controller.isInitialized) controller.stop(isServiceDestroy = true) }) { error ->
+                    Log.e(TAG, "Service-destroy flush failed", error)
+                    if (::controller.isInitialized) {
+                        controller.recordDestroyFlushFailure("destroy-flush failed")
+                    }
                 }
             } finally {
                 lossExecutor.shutdown()
@@ -587,7 +585,11 @@ private fun sensorStartupExecutor(): ScheduledThreadPoolExecutor = ScheduledThre
  * into the controller's buffer — exactly the path the legacy `onSensorChanged` /
  * `recordSample` took.
  */
-private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolean, reportLoss: (String, Int, AndroidSensorType?) -> Unit): SensorRuntimeController {
+private fun buildSensorController(
+    appContext: Context,
+    isDestroyed: () -> Boolean,
+    reportLoss: (String, Int, AndroidSensorType?) -> Unit,
+): SensorRuntimeController {
     val db = ChronicleDb.getInstance(appContext)
     val clock = ServerClock.of(appContext)
     lateinit var built: SensorRuntimeController
@@ -629,9 +631,11 @@ private fun buildSensorController(appContext: Context, isDestroyed: () -> Boolea
     built = SensorRuntimeController(
         gateway = gateway,
         settings = SensorSettingsRuntimeSettings(appContext),
-        retainOnStop = true,
-        sampleLease = { ResearchPersistenceGate.withReadLease(it) },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(appContext, AndroidCollectionSource.forSensor(it)) },
+        persistence = SensorPersistence(
+            retainOnStop = true,
+            sampleLease = { ResearchPersistenceGate.withReadLease(it) },
+            observationAdmission = { ResearchPersistenceGate.captureObservation(appContext, AndroidCollectionSource.forSensor(it)) },
+        ),
         sink = SensorSampleSink(
             db.sensorSampleDao(),
             persistenceGuard = ResearchPersistenceGate.guard(appContext),

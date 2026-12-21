@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.collection.battery
 
+import com.openlattice.chronicle.collection.BatteryTrigger
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
 import com.openlattice.chronicle.collection.core.SnapshotCollectionModule
@@ -57,18 +58,26 @@ public class BatteryTelemetryCollectionModule(
 
     override fun read(): BatteryReading? = source.read()
 
-    override fun persist(reading: BatteryReading, now: Long): ModuleResult = sink.write(listOf(
-        BatterySampleEntry(
-            id = UUID.randomUUID().toString(),
-            timestamp = storedInstant(Instant.ofEpochMilli(now)),
-            timezone = TimeZone.getDefault().id,
-            levelPercent = reading.levelPercent,
-            chargingState = reading.chargingState.name,
-            plugType = reading.plugType.name,
-            temperatureDeciC = reading.temperatureDeciC,
-            voltageMillivolts = reading.voltageMillivolts,
-            health = reading.health.name,
-            producerVersion = producerVersion,
-        ),
-    ))
+    override fun persist(reading: BatteryReading, now: Long): ModuleResult =
+        sink.write(listOf(reading.toSampleEntry(timestampMillis = now, producerVersion = producerVersion)))
 }
+
+/** One Battery row from [this] reading, taken at [timestampMillis]; [trigger] says what produced it. */
+public fun BatteryReading.toSampleEntry(
+    id: String = UUID.randomUUID().toString(),
+    timestampMillis: Long,
+    trigger: BatteryTrigger = BatteryTrigger.SAMPLE,
+    producerVersion: String? = null,
+): BatterySampleEntry = BatterySampleEntry(
+    id = id,
+    timestamp = storedInstant(Instant.ofEpochMilli(timestampMillis)),
+    timezone = TimeZone.getDefault().id,
+    levelPercent = levelPercent,
+    chargingState = chargingState.name,
+    plugType = plugType.name,
+    temperatureDeciC = temperatureDeciC,
+    voltageMillivolts = voltageMillivolts,
+    health = health.name,
+    producerVersion = producerVersion,
+    trigger = trigger.name,
+)

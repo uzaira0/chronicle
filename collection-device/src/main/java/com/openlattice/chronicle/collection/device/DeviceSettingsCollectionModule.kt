@@ -2,6 +2,7 @@ package com.openlattice.chronicle.collection.device
 
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
 import com.openlattice.chronicle.collection.RingerMode
+import com.openlattice.chronicle.collection.SettingsTrigger
 import com.openlattice.chronicle.collection.ThermalStatus
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.core.PullAccounting
@@ -31,35 +32,57 @@ public class DeviceSettingsCollectionModule(
 
     override fun read(): DeviceSettingsReading? = source.read()
 
-    override fun persist(reading: DeviceSettingsReading, now: Long): ModuleResult = sink.write(listOf(
-        DeviceSettingsSampleEntry(
-            id = UUID.randomUUID().toString(),
-            timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneOffset.UTC).toString(),
-            timezone = TimeZone.getDefault().id,
-            darkMode = reading.darkMode,
-            fontScale = reading.fontScale,
-            accessibilityEnabled = reading.accessibilityEnabled,
-            dndActive = reading.dndActive,
-            batterySaver = reading.batterySaver,
-            thermalStatus = reading.thermalStatus?.name,
-            autoRotate = reading.autoRotate,
-            locationServicesEnabled = reading.locationServicesEnabled,
-            storageFreeBytes = reading.storageFreeBytes,
-            storageTotalBytes = reading.storageTotalBytes,
-            screenBrightness = reading.screenBrightness,
-            screenBrightnessAuto = reading.screenBrightnessAuto,
-            mediaVolume = reading.mediaVolume,
-            mediaVolumeMax = reading.mediaVolumeMax,
-            ringVolume = reading.ringVolume,
-            ringVolumeMax = reading.ringVolumeMax,
-            notificationVolume = reading.notificationVolume,
-            notificationVolumeMax = reading.notificationVolumeMax,
-            alarmVolume = reading.alarmVolume,
-            alarmVolumeMax = reading.alarmVolumeMax,
-            ringerMode = reading.ringerMode?.name,
-        ),
-    ))
+    override fun persist(reading: DeviceSettingsReading, now: Long): ModuleResult =
+        sink.write(listOf(reading.toSampleEntry(timestampMillis = now)))
 }
+
+/** One Settings History row from [this] reading, taken at [timestampMillis] for [trigger]. */
+public fun DeviceSettingsReading.toSampleEntry(
+    id: String = UUID.randomUUID().toString(),
+    timestampMillis: Long,
+    trigger: SettingsTrigger = SettingsTrigger.SNAPSHOT,
+): DeviceSettingsSampleEntry =
+    DeviceSettingsSampleEntry(
+        id = id,
+        timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(timestampMillis), ZoneOffset.UTC).toString(),
+        timezone = TimeZone.getDefault().id,
+        darkMode = darkMode,
+        fontScale = fontScale,
+        accessibilityEnabled = accessibilityEnabled,
+        dndActive = dndActive,
+        batterySaver = batterySaver,
+        thermalStatus = thermalStatus?.name,
+        autoRotate = autoRotate,
+        locationServicesEnabled = locationServicesEnabled,
+        storageFreeBytes = storageFreeBytes,
+        storageTotalBytes = storageTotalBytes,
+        screenBrightness = screenBrightness,
+        screenBrightnessAuto = screenBrightnessAuto,
+        mediaVolume = mediaVolume,
+        mediaVolumeMax = mediaVolumeMax,
+        ringVolume = ringVolume,
+        ringVolumeMax = ringVolumeMax,
+        notificationVolume = notificationVolume,
+        notificationVolumeMax = notificationVolumeMax,
+        alarmVolume = alarmVolume,
+        alarmVolumeMax = alarmVolumeMax,
+        ringerMode = ringerMode?.name,
+        screenTimeoutMillis = screenTimeoutMillis,
+        stayAwakeWhileCharging = stayAwakeWhileCharging,
+        autoTime = autoTime,
+        autoTimeZone = autoTimeZone,
+        screenLockSet = screenLockSet,
+        chronicleBatteryOptimized = chronicleBatteryOptimized,
+        dataSaverEnabled = dataSaverEnabled,
+        homeScreenApp = homeScreenApp,
+        screenWidthPixels = screenWidthPixels,
+        screenHeightPixels = screenHeightPixels,
+        screenDensityDpi = screenDensityDpi,
+        screenXdpi = screenXdpi,
+        screenYdpi = screenYdpi,
+        displayRotation = displayRotation,
+        trigger = trigger.name,
+    )
 
 /**
  * Converts a stored [DeviceSettingsSampleEntry] row into the [AndroidDeviceSettingsEvent] wire
@@ -92,4 +115,20 @@ public fun DeviceSettingsSampleEntry.toAndroidDeviceSettingsEvent(): AndroidDevi
         alarmVolume = alarmVolume,
         alarmVolumeMax = alarmVolumeMax,
         ringerMode = ringerMode?.let { RingerMode.valueOf(it) },
+        trigger = SettingsTrigger.valueOf(trigger),
+        configurationChanges = configurationChanges?.let { names -> names.split(',').filter { it.isNotEmpty() } },
+        screenTimeoutMillis = screenTimeoutMillis,
+        stayAwakeWhileCharging = stayAwakeWhileCharging,
+        autoTime = autoTime,
+        autoTimeZone = autoTimeZone,
+        screenLockSet = screenLockSet,
+        chronicleBatteryOptimized = chronicleBatteryOptimized,
+        dataSaverEnabled = dataSaverEnabled,
+        homeScreenApp = homeScreenApp,
+        screenWidthPixels = screenWidthPixels,
+        screenHeightPixels = screenHeightPixels,
+        screenDensityDpi = screenDensityDpi,
+        screenXdpi = screenXdpi,
+        screenYdpi = screenYdpi,
+        displayRotation = displayRotation,
     )

@@ -6,12 +6,10 @@ import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.job.JobScheduler
 import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.openlattice.chronicle.BuildConfig
-import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.constants.NotificationType
 import com.openlattice.chronicle.security.CallDeadline
@@ -23,42 +21,40 @@ import com.openlattice.chronicle.services.notifications.CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
 import com.openlattice.chronicle.services.upload.DeflateCollectedUploads
 import com.openlattice.chronicle.services.upload.ServerRelease
+import com.openlattice.chronicle.services.upload.announce
 import com.openlattice.chronicle.services.notifications.UNLOCK_MONITORING_CHANNEL_ID
 import com.openlattice.chronicle.services.notifications.NotificationDetails
 import com.openlattice.chronicle.serialization.ChronicleCallAdapterFactory
 import com.openlattice.chronicle.serialization.ChronicleJson
-import com.openlattice.chronicle.services.upload.LAST_UPDATED_SETTING
 import com.openlattice.chronicle.services.upload.withUploadTls
 import com.openlattice.chronicle.services.upload.UploadTransport
-import com.openlattice.chronicle.services.upload.LATEST_TIMESTAMP_UPLOADED_SETTING
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.net.URI
-import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import java.security.MessageDigest
-import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+private fun URI.isBareOrigin(): Boolean =
+    rawUserInfo == null && rawQuery == null && rawFragment == null && (rawPath.isNullOrEmpty() || rawPath == "/")
+
+private fun trustedHttpsHost(host: String, port: Int): Boolean {
+    if (host.isBlank()) return false
+    if (BuildConfig.ALLOW_ANY_SERVER) return port == -1 || port in 1..65535
+    return host == BuildConfig.CHRONICLE_PRODUCTION_HOST.lowercase(Locale.ROOT) && (port == -1 || port == 443)
+}
+
+private fun debugLocalServer(scheme: String, host: String): Boolean =
+    BuildConfig.DEBUG && (scheme == "https" || scheme == "http") &&
+        (host == "localhost" || host == "127.0.0.1" || host.endsWith(".local"))
 
 object Utils {
     private const val TAG = "ChronicleUtils"
-
-    // Controlled research builds may restrict enrollment to one operator-configured host.
-    // Public builds leave this blank and accept any valid system-trusted HTTPS origin.
-    private val CHRONICLE_PRODUCTION_HOST = BuildConfig.CHRONICLE_PRODUCTION_HOST.lowercase(Locale.ROOT)
-    private val TRUSTED_SERVER_HOSTS = buildSet {
-        if (CHRONICLE_PRODUCTION_HOST.isNotBlank()) add(CHRONICLE_PRODUCTION_HOST)
-    }
-
-    fun offsetDateTimeFromEpochMillis( epochMillis: Long ) : OffsetDateTime {
-        return OffsetDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC)
-    }
 
     /** A server or stored ISO timestamp as the phone shows times: localized medium date-time in the phone's zone. */
     fun formatAsMediumDateTime(isoDateTime: String): String {
@@ -85,23 +81,11 @@ object Utils {
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
-        val path = uri.rawPath.orEmpty()
         val defaultPort = if (scheme == "https") 443 else 80
         val port = uri.port
-        val validHttpsPort = port == -1 || port in 1..65535
-
-        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
-        if (path.isNotEmpty() && path != "/") return null
-        // Public self-host-capable builds trust ANY valid https host (still https-only, still no
-        // userinfo/query/fragment/path). Controlled builds keep the fixed allowlist below.
-        val anyServer = BuildConfig.ALLOW_ANY_SERVER &&
-            scheme == "https" && host.isNotBlank() && validHttpsPort
-        val trusted = anyServer ||
-            (scheme == "https" && host in TRUSTED_SERVER_HOSTS && (port == -1 || port == defaultPort))
-        val debugLocal = BuildConfig.DEBUG &&
-            (host == "localhost" || host == "127.0.0.1" || host.endsWith(".local")) &&
-            (scheme == "https" || scheme == "http")
-        if (!trusted && !debugLocal) return null
+        if (!uri.isBareOrigin()) return null
+        val trusted = scheme == "https" && trustedHttpsHost(host, port)
+        if (!trusted && !debugLocalServer(scheme, host)) return null
 
         return buildString {
             append(scheme)
@@ -135,30 +119,6 @@ object Utils {
                 append(String.format(Locale.ROOT, "%02x", hash[i]))
             }
         }
-    }
-
-    fun isValidUUID(possibleUUID: String): Boolean {
-        try {
-            if (possibleUUID.isEmpty()) {
-                return false
-            }
-            UUID.fromString(possibleUUID)
-        } catch (e: IllegalArgumentException) {
-            Log.d(TAG, "Invalid UUID input")
-            return false
-        }
-        return true
-    }
-
-    // Delegates to the R/BuildConfig-free :collection-base helper so the label-lookup
-    // logic has a single home; behaviour is unchanged.
-    fun getAppFullName(context: Context, packageName: String): String =
-        PackageLabels.getAppFullName(context, packageName)
-
-    // Return true if job service is running. In API 24 the solution would be: scheduler.getPendingJob(JOB_ID) != null
-    fun isJobServiceScheduled(context: Context, jobId: Number): Boolean {
-        val jobScheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-        return jobScheduler.allPendingJobs.any { it.id == jobId }
     }
 
     fun createNotificationTargetUrl(
@@ -195,32 +155,9 @@ object Utils {
         return uriBuilder.build().toString()
     }
 
-
-    fun updateUploadInfo(context: Context, latestTimestampUploaded: OffsetDateTime?) {
-        val settings = EncryptedPrefsHelper.getEncryptedPrefs(context)
-        with(settings.edit()) {
-            putString(LAST_UPDATED_SETTING, OffsetDateTime.now(ZoneOffset.UTC).toString())
-            if (latestTimestampUploaded != null) {
-                putString(LATEST_TIMESTAMP_UPLOADED_SETTING, latestTimestampUploaded.toString())
-            }
-            apply()
-        }
-    }
-
-    /**
-     * A study policy's effective date as a localized long date, on the calendar day the researcher entered (its own
-     * offset), so `2026-10-01T00:00:00Z` reads 1 October on a phone in Santiago too.
-     */
+    /** Show the day the policy takes effect in the participant's current time zone. */
     fun formatPolicyDate(effectiveAt: OffsetDateTime): String =
-        effectiveAt.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG))
-
-    fun getLastUpload(context: Context): String = uploadTime(context, LAST_UPDATED_SETTING)
-
-    fun getLatestTimestampUploaded(context: Context): String = uploadTime(context, LATEST_TIMESTAMP_UPLOADED_SETTING)
-
-    private fun uploadTime(context: Context, key: String): String =
-        EncryptedPrefsHelper.getEncryptedPrefs(context).getString(key, null)?.let(::formatAsMediumDateTime)
-            ?: context.getString(R.string.upload_never)
+        effectiveAt.atZoneSameInstant(ZoneId.systemDefault()).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG))
 
     fun createRetrofitAdapter(
         baseUrl: String,
@@ -252,9 +189,11 @@ object Utils {
             }
             // Compress collected uploads when the savings justify it.
             .addInterceptor(DeflateCollectedUploads)
-            // The server's release, which decides when rows it refused by name are sent again.
+            // Every request names this build and the oldest server release it works with. The server's release in the
+            // answer decides whether uploads wait for a server update and when rows it refused by name are sent again.
             .addInterceptor { chain ->
-                chain.proceed(chain.request()).also { ServerRelease.observe(trustedBaseUrl, it.header(ServerRelease.HEADER)) }
+                chain.proceed(ServerRelease.announce(chain.request()))
+                    .also { ServerRelease.observe(trustedBaseUrl, it.header(ServerRelease.HEADER)) }
             }
             // Any host can be enrolled from a QR code, so a hostile or broken server must not
             // be able to exhaust memory with one response. The largest real response (study

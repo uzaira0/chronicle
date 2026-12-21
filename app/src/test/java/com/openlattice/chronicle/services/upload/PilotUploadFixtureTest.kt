@@ -73,6 +73,8 @@ class PilotUploadFixtureTest {
         assertEquals(List(3) { 3600 }, rows.map { OffsetDateTime.parse(it["timestamp"] as String).offset.totalSeconds })
     }
 
+    // Historical replay scripts select this method by name. Feed it queued labels and activity classes
+    // to verify neither field leaks into App Usage after Shared Device Use and In-App Sections were separated.
     @Test fun usageRowsCarryLabelsActivityClassZoneAndTheirIds() {
         val ids = (1..4).map { UUID.fromString("00000000-0000-0000-0000-0000000000a$it") }
         val queued = listOf(
@@ -85,7 +87,7 @@ class PilotUploadFixtureTest {
             ExtractedUsageEvent("cl.banco.app", "Activity Paused", fromInteractionType("Activity Paused"),
                 OffsetDateTime.parse("2026-10-30T09:17:00-03:00"), "America/Santiago", "Study participant", "Banco",
                 "cl.banco.app.Login", ids[2], 2, false),
-            // Opened two minutes before the pause above: a second processed session, by another person, in the replay.
+            // Opened two minutes before the pause above, creating a second app session in the replay.
             ExtractedUsageEvent("com.whatsapp", "Activity Resumed", fromInteractionType("Activity Resumed"),
                 OffsetDateTime.parse("2026-10-30T21:38:00-03:00"), "America/Santiago", "Someone else", "WhatsApp",
                 null, ids[3], 2, false),
@@ -97,8 +99,12 @@ class PilotUploadFixtureTest {
 
         val wire = tree(sent.getValue("android"))
         assertEquals(listOf("cl.banco.app", "com.whatsapp", "cl.banco.app", "com.whatsapp"), wire.map { it["appPackageName"] })
-        assertEquals(listOf("Study participant", "Someone else", "Study participant", "Someone else"), wire.map { it["user"] })
-        assertEquals(listOf("cl.banco.app.Login", null, "cl.banco.app.Login", null), wire.map { it["activityClass"] })
+        // The answer and the section name are Shared Device Use's and In-App Sections' own rows (contract 19 Dec).
+        wire.forEach {
+            assertFalse("$it", it.containsKey("user"))
+            assertFalse("$it", it.containsKey("activityClass"))
+        }
+        assertEquals(List(4) { null }, wire.map { it["serviceClass"] })
         assertEquals(listOf("Banco", "WhatsApp", "Banco", "WhatsApp"), wire.map { it["applicationLabel"] })
         assertEquals(listOf("Activity Resumed", "Activity Paused", "Activity Paused", "Activity Resumed"),
             wire.map { it["interactionType"] })
@@ -169,7 +175,8 @@ class PilotUploadFixtureTest {
         val row = tree(sent.getValue("battery")).single()
         assertEquals(mapOf("id" to id, "timezone" to "America/Santiago", "levelPercent" to 37.0,
             "chargingState" to "DISCHARGING", "plugType" to "UNPLUGGED", "temperatureDeciC" to 291.0,
-            "voltageMillivolts" to 3812.0, "health" to "GOOD", "producerVersion" to null), row.filterKeys { it != "timestamp" })
+            "voltageMillivolts" to 3812.0, "health" to "GOOD", "producerVersion" to null, "trigger" to "SAMPLE"),
+            row.filterKeys { it != "timestamp" })
         assertEquals("2026-10-30T15:00:00Z", OffsetDateTime.parse(row["timestamp"] as String).toInstant().toString())
         export()
     }

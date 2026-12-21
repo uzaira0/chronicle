@@ -22,6 +22,7 @@ gson_classes=(
 )
 persisted_classes=(
   com.openlattice.chronicle.storage.UploadDiagnosticEntity
+  com.openlattice.chronicle.storage.DiagnosticDetail
   com.openlattice.chronicle.services.upload.LocalUploadIssueBucket
   com.openlattice.chronicle.preferences.InteractionPolicySnapshot
   com.openlattice.chronicle.collection.InteractionPolicy

@@ -31,6 +31,7 @@ import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
 import com.openlattice.chronicle.collection.sensors.SensorGateway
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeScheduler
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeSettings
@@ -127,17 +128,22 @@ abstract class ResearchErasureTestFixture {
         db.close()
     }
 
-    /** Sensor availability is not consent-gated; the enrollment's study settings switch it. */
-    protected fun enrollWithSensorAvailability(enabled: Boolean,
-                                               modules: Map<AndroidCollectionSource, AndroidSourceSetting> = emptyMap()): UploadServerEntity {
-        // Production never stores a decision row for it; drop the one setUp() seeds for every module.
-        db.openHelper.writableDatabase.execSQL("DELETE FROM collection_module_state WHERE moduleId = ?",
-            arrayOf(AndroidCollectionSource.SENSOR_AVAILABILITY.id))
+    /**
+     * The sensor-availability report is an operational report sent while at least one hardware sensor is on (contract
+     * reading 10); [enabled] switches the accelerometer in the enrollment's study settings, beside [modules].
+     */
+    protected fun enrollWithHardwareSensor(enabled: Boolean,
+                                           modules: Map<AndroidCollectionSource, AndroidSourceSetting> = emptyMap()): UploadServerEntity {
         val preview = ChronicleJson.moshi
             .adapter(EnrollmentPreviewResponse::class.java)
             .fromJson(javaClass.getResource("/enrollment-preview.json")!!.readText())!!
-        val settings = preview.manifest.collectionSettings.let { it.copy(sources = it.sources + modules +
-            (AndroidCollectionSource.SENSOR_AVAILABILITY to AndroidSourceSetting(enabled = enabled))) }
+        // The accelerometer is the one hardware sensor the study can have on; every other one is off.
+        val otherSensorsOff = AndroidCollectionSource.entries.filter { it.active && it.sensorType != null }
+            .associateWith { AndroidSourceSetting(enabled = false) }
+        val settings = preview.manifest.collectionSettings.let { it.copy(sources = it.sources + otherSensorsOff + modules +
+            (AndroidCollectionSource.SENSOR_ACCELEROMETER to AndroidSourceSetting(enabled = enabled))) }
+        // The setUp accepted and enabled every module; each hardware sensor follows these settings instead.
+        otherSensorsOff.keys.forEach { consent(it, ParticipantDecision.ACCEPTED, enabled = settings.sources[it]?.enabled == true) }
         val manifest = preview.manifest.copy(studyId = UUID.fromString(owner.studyId),
             participantId = owner.participantId, serverOrigin = owner.url, collectionSettings = settings,
             settingsVersion = settings.settingsVersion)
@@ -216,8 +222,10 @@ abstract class ResearchErasureTestFixture {
         SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)),
         scheduler,
         collectionGate = { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(it)) },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
-        sampleLease = { ResearchPersistenceGate.withReadLease(it) }, retainOnStop = retain)
+        persistence = SensorPersistence(
+            observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
+            sampleLease = { ResearchPersistenceGate.withReadLease(it) }, retainOnStop = retain,
+        ))
 
     @Suppress("DEPRECATION")
     protected fun scroll(time: Long, direction: Int): AccessibilityEvent {

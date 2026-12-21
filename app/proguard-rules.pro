@@ -99,6 +99,10 @@
 -keep class com.openlattice.chronicle.collection.ConsentTrigger { *; }
 -keep class com.openlattice.chronicle.collection.AndroidConnectivityStateEvent { *; }
 -keep class com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent { *; }
+# These upload rows do not match Android*Event below. Moshi needs their property names.
+-keep class com.openlattice.chronicle.collection.AndroidInAppSection { *; }
+-keep class com.openlattice.chronicle.collection.AndroidNotificationEntry { *; }
+-keep class com.openlattice.chronicle.collection.AndroidSharedDeviceUseAnswer { *; }
 -keep class com.openlattice.chronicle.collection.BatterySample { *; }
 # Moshi reflects the release report and both lists of nested records.
 -keep class com.openlattice.chronicle.collection.AndroidReleaseDiagnostics { *; }
@@ -141,6 +145,7 @@
 # Durable reflective JSON needs stable fields, constructors and the Kotlin metadata attributes above.
 -keep class com.openlattice.chronicle.services.upload.LocalUploadIssueBucket { *; }
 -keep class com.openlattice.chronicle.storage.UploadDiagnosticEntity { *; }
+-keep class com.openlattice.chronicle.storage.DiagnosticDetail { *; }
 -keep class com.openlattice.chronicle.preferences.InteractionPolicySnapshot { *; }
 -if class com.openlattice.chronicle.storage.*SampleEntry
 -keep class com.openlattice.chronicle.storage.<1>SampleEntry { *; }
@@ -190,3 +195,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Protobuf Lite resolves these fields by their generated names at runtime.
+-keepclassmembers class com.openlattice.chronicle.sensor.** extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}

@@ -6,7 +6,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
-import com.google.android.material.textfield.TextInputLayout
 import com.openlattice.chronicle.R
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
@@ -34,7 +33,7 @@ class TitleHeadingCompatibilityTest {
                 val activity = controller.get()
                 activity.setContentView(R.layout.activity_enrollment)
                 val label = activity.findViewById<TextView>(R.id.serverUrlTextView).text.toString()
-                val hint = activity.findViewById<TextInputLayout>(R.id.serverUrlTextLayout).hint.toString()
+                val hint = activity.findViewById<TextView>(R.id.serverUrlText).hint.toString()
                 assertEquals(activity.getString(R.string.server_url_hint), label)
                 assertEquals(activity.getString(R.string.enrollment_server_hint), hint)
                 assertNotEquals(label, hint)

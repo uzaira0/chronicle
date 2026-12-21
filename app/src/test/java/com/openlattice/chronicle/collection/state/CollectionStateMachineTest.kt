@@ -431,19 +431,15 @@ class CollectionStateMachineTest {
     }
 
     @Test fun testReconcileExcludesNonAckGatedOperationalModules() {
-        // upload_telemetry / sensor_availability / questionnaire default-enabled but their
-        // collection is NOT CollectionGate-gated, so they must never enter the consent
-        // lifecycle — otherwise a consent screen would list modules the decision does not gate.
         val nonGated = setOf(
-            AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
-            AndroidCollectionSource.SENSOR_AVAILABILITY,
             AndroidCollectionSource.QUESTIONNAIRE,
         )
-        val resolvedAll = (nonGated + AndroidCollectionSource.USAGE_EVENTS).associateWith {
+        val gated = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.UPLOAD_DIAGNOSTICS)
+        val resolvedAll = (nonGated + gated).associateWith {
             ResolvedModuleSetting(it, AndroidSourceSetting(enabled = true), ResolutionSource.SAFE_DEFAULT, true)
         }
         val transitions = CollectionStateMachine.reconcile(emptyMap(), resolvedAll, settingVersion = 1)
-        assertEquals(listOf(AndroidCollectionSource.USAGE_EVENTS), transitions.map { it.moduleId })
+        assertEquals(gated, transitions.map { it.moduleId }.toSet())
         assertTrue(transitions.none { it.moduleId in nonGated })
         // The set is exactly the CollectionGate.collects(...) call sites — guards drift. Each
         // per-sensor module is gated individually (per-sensor consent redesign).
@@ -466,6 +462,8 @@ class CollectionStateMachineTest {
                 AndroidCollectionSource.CONNECTIVITY,
                 AndroidCollectionSource.APP_NETWORK_USAGE,
                 AndroidCollectionSource.DEVICE_SETTINGS,
+                AndroidCollectionSource.UPLOAD_DIAGNOSTICS,
+                AndroidCollectionSource.NOTIFICATIONS,
             ) + SENSOR_SOURCES,
             CollectionStateMachine.ACK_GATED_MODULES,
         )

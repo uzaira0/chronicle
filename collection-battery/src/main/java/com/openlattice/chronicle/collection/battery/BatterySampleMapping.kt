@@ -3,6 +3,7 @@ package com.openlattice.chronicle.collection.battery
 import com.openlattice.chronicle.collection.BatteryChargingState
 import com.openlattice.chronicle.collection.BatteryHealth
 import com.openlattice.chronicle.collection.BatteryPlugType
+import com.openlattice.chronicle.collection.BatteryTrigger
 import com.openlattice.chronicle.collection.BatterySample
 import com.openlattice.chronicle.storage.BatterySampleEntry
 import java.time.OffsetDateTime
@@ -27,4 +28,5 @@ public fun BatterySampleEntry.toBatterySample(): BatterySample = BatterySample(
     voltageMillivolts = voltageMillivolts,
     health = BatteryHealth.valueOf(health),
     producerVersion = producerVersion,
+    trigger = BatteryTrigger.valueOf(trigger),
 )

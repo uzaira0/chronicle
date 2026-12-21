@@ -16,6 +16,7 @@ import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.InteractionSampleEntry
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.interactionSampleDao
+import java.lang.invoke.MethodHandles
 import java.lang.reflect.Proxy
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
@@ -73,7 +74,8 @@ class InteractionUploadQuarantineTest {
                 arrayOf(RestrictedChronicleStudyApi::class.java)) { _, method, args ->
                 check(method.name == "uploadAndroidInteractionData")
                 uploadedIds += decodedUploadBody<List<AndroidInteractionEvent>>(args[3]).map { it.id }
-                method.invoke(target, *args)
+                // Calls the real Retrofit method with the proxy's argument list, no spread copy of the array.
+                MethodHandles.publicLookup().unreflect(method).bindTo(target).invokeWithArguments(args.toList())
             } as RestrictedChronicleStudyApi
 
             assertEquals(0, InteractionUploadWorkerDelegate(context, db, restrictedStudyApiFor = { api }).execute())

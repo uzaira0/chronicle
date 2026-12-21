@@ -1,3 +1,11 @@
+// AGP 9.0.1's bundled R8 reads metadata only through Kotlin 2.3. The app uses Kotlin 2.4.
+pluginManagement {
+    buildscript {
+        repositories { google() }
+        dependencies { classpath 'com.android.tools:r8:9.1.57' }
+    }
+}
+
 include ':app'
 include ':collection-contracts'
 include ':collection-base'

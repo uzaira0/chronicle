@@ -35,7 +35,8 @@ import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.lifecycle.LIFECYCLE_DEDUPE_WINDOW_MS
-import com.openlattice.chronicle.collection.lifecycle.lifecycleDedupeKey
+import com.openlattice.chronicle.collection.lifecycle.LIFECYCLE_DEDUPE_KEY_PREFIX
+import android.os.BatteryManager
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
@@ -48,23 +49,25 @@ import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.PARTICIPANT_ID
+import com.openlattice.chronicle.publishSystemStickyBroadcast
 import com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleReceiver
 import com.openlattice.chronicle.receivers.lifecycle.NotificationDismissedReceiver
 import com.openlattice.chronicle.receivers.lifecycle.PowerSaveModeReceiver
 import com.openlattice.chronicle.receivers.lifecycle.UnlockDeviceReceiver
 import com.openlattice.chronicle.sensors.UsageEventsChronicleSensor
 import com.openlattice.chronicle.storage.ChronicleDb
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.INTERACTION_POWER_SAVE_MODE_ON
 import com.openlattice.chronicle.services.lifecycle.INTERACTION_POWER_SAVE_MODE_OFF
 import com.openlattice.chronicle.services.lifecycle.ACTION_CONNECTIVITY_CHANGE
 import com.openlattice.chronicle.services.lifecycle.INTERACTION_LOW_MEMORY
 import com.openlattice.chronicle.services.lifecycle.deviceLifecycleIntentFilter
+import com.openlattice.chronicle.services.lifecycle.storedLifecycleEvents
 import com.openlattice.chronicle.utils.Utils
 import java.time.Duration
 import java.util.TreeMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,11 +119,20 @@ class DeviceUnlockMonitoringServiceContractTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(1))
     }
 
-    @After fun tearDown() = onPersistenceWorker {
-        ChronicleDb.getInstance(app).close()
-        EnrollmentTestStores.db = null
-        EnrollmentTestStores.prefs = null
-        ResearchPersistenceGate.resetAfterLocalStoreRecovery()
+    @After fun tearDown() = onPersistenceWorker<Unit> {
+        // onDestroy queues a final user reset. Let that write and its gate callbacks finish before closing Room.
+        val database = ChronicleDb.getInstance(app)
+        val close = FutureTask { database.close() }
+        try {
+            DeviceUnlockMonitoringService.afterPendingAuthorizations {
+                ResearchPersistenceGate.executeAsync { close.run() }
+            }
+            close.get(10, TimeUnit.SECONDS)
+        } finally {
+            EnrollmentTestStores.db = null
+            EnrollmentTestStores.prefs = null
+            ResearchPersistenceGate.resetAfterLocalStoreRecovery()
+        }
     }
 
     @Test
@@ -151,7 +163,7 @@ class DeviceUnlockMonitoringServiceContractTest {
             ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
             assertEquals(android.app.Service.START_STICKY, startMonitoringCommand(service, null, 3))
             assertFalse(shadowOf(service).isForegroundStopped)
-            assertEquals(3, monitoringReceivers().size)
+            assertEquals(4, monitoringReceivers().size)
         } finally { controller.destroy() }
     }
 
@@ -206,31 +218,60 @@ class DeviceUnlockMonitoringServiceContractTest {
             val action = app.getString(R.string.action_identify_after_reboot)
             val broadcast = shadowOf(app).broadcastIntents.single { it.action == action }
             assertEquals(app.packageName, broadcast.`package`)
-            assertEquals(3, monitoringReceivers().size)
+            assertEquals(4, monitoringReceivers().size)
         } finally { controller.destroy() }
         assertTrue(monitoringReceivers().isEmpty())
     }
 
     @Test
-    fun receiversAndRebootPromptWaitForAuthorization() {
+    fun identificationReceiversAndRebootPromptWaitForAuthorization() {
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val controller = startForReboot()
+        try {
+            assertRunsOnlyForDeviceState(controller)
+        } finally { controller.destroy() }
+    }
+
+    /**
+     * When only Battery is enabled, the monitor keeps the lifecycle receiver running. It records each battery
+     * change on receipt without showing a Shared Device Use prompt.
+     */
+    @Test fun withSharedDeviceUseOffBatteryAloneKeepsTheDeviceStateReceiver() {
+        decline(AndroidCollectionSource.USER_IDENTIFICATION, AndroidCollectionSource.CONNECTIVITY,
+            AndroidCollectionSource.DEVICE_SETTINGS, AndroidCollectionSource.DEVICE_LIFECYCLE)
+        assertTrue(onPersistenceWorker { deviceMonitoringMayRun(app) && !userIdentificationMonitorRetained(app) })
+        val controller = startForReboot()
+        try {
+            assertFalse(shadowOf(controller.get()).isStoppedBySelf)
+            assertEquals(listOf(DeviceLifecycleReceiver::class.java),
+                monitoringReceivers().map { it.broadcastReceiver.javaClass })
+            assertEquals(0, identifyPrompts())
+            stickyBattery()
+            val before = System.currentTimeMillis()
+            deliverThroughRegisteredReceivers(Intent.ACTION_BATTERY_LOW)
+            awaitDashboardUi(attempts = 1000) {
+                onPersistenceWorker { ChronicleDb.getInstance(app).batterySampleDao().getOldest(10) }.isNotEmpty()
+            }
+            val rows = onPersistenceWorker { ChronicleDb.getInstance(app).batterySampleDao().getOldest(10) }
+            assertEquals(listOf("BATTERY_LOW"), rows.map { it.trigger })
+            assertTrue(java.time.OffsetDateTime.parse(rows.single().timestamp).toInstant().toEpochMilli() >= before)
+        } finally { controller.destroy() }
+        assertTrue(monitoringReceivers().isEmpty())
+    }
+
+    /** With Shared Device Use and every device-state type off, the monitor has nothing to do and registers nothing. */
+    @Test fun withNoJobLeftTheMonitorStopsWithoutReceivers() {
+        decline(AndroidCollectionSource.USER_IDENTIFICATION, *DEVICE_STATE_SOURCES.toTypedArray())
         val controller = startForReboot()
         try {
             assertStopsWithoutReceivers(controller)
         } finally { controller.destroy() }
     }
 
-    /** Device state is sampled without a service: declined identification leaves nothing for the monitor to do. */
-    @Test fun declinedIdentificationStopsTheMonitorThoughDeviceStateIsCollected() {
-        onPersistenceWorker {
-            val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
-            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
-            ResearchPersistenceGate.initialize(app)
-        }
-        val controller = startForReboot()
-        try {
-            assertStopsWithoutReceivers(controller)
-        } finally { controller.destroy() }
+    private fun decline(vararg sources: AndroidCollectionSource) = onPersistenceWorker {
+        val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
+        sources.forEach { source -> dao.get(source.id)?.let { dao.upsert(it.copy(decision = ParticipantDecision.DECLINED.name)) } }
+        ResearchPersistenceGate.initialize(app)
     }
 
     /** The lifecycle receiver as HardwareSensorService registers it: Battery Saver rows, none while paused. */
@@ -276,6 +317,7 @@ class DeviceUnlockMonitoringServiceContractTest {
     }
 
     @Test fun delayedLifecycleExecutorPreservesReceiptTimesAndRepeatedTransitions() {
+        stickyBattery()
         val receiver = registerLifecycleReceiver()
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -338,13 +380,13 @@ class DeviceUnlockMonitoringServiceContractTest {
             setParticipation(ParticipationStatus.PAUSED)
             reconcileInBackground(2)
             assertFalse("a pause keeps the monitor", stopped)
-            assertEquals("a pause keeps every receiver", 3, monitoringReceivers().size)
+            assertEquals("a pause keeps every receiver", 4, monitoringReceivers().size)
             unlockThroughRegisteredReceivers()
             assertEquals("no prompt while paused", 0, identifyPrompts())
 
             setParticipation(ParticipationStatus.ENROLLED)
             reconcileInBackground(3)
-            assertEquals("resume keeps every receiver", 3, monitoringReceivers().size)
+            assertEquals("resume keeps every receiver", 4, monitoringReceivers().size)
             unlockThroughRegisteredReceivers()
             assertEquals("the next unlock after resume prompts", 1, identifyPrompts())
 
@@ -354,19 +396,16 @@ class DeviceUnlockMonitoringServiceContractTest {
         } finally { if (!stopped) controller.destroy() }
     }
 
-    /** With identification declined, no status change starts the monitor: device state needs no service. */
-    @Test fun statusChangesNeverStartAMonitorForDeviceStateAlone() {
-        onPersistenceWorker {
-            val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
-            dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(decision = ParticipantDecision.DECLINED.name))
-            ResearchPersistenceGate.initialize(app)
-        }
+    /** With Shared Device Use declined, enrolling again after a stopping status starts the monitor for device state. */
+    @Test fun reEnrollingStartsTheMonitorForDeviceStateAlone() {
+        decline(AndroidCollectionSource.USER_IDENTIFICATION)
+        val controller = startForReboot()
+        setParticipation(ParticipationStatus.COLLECTION_COMPLETED)
+        assertTrue("a stopping status stops the monitor", monitorStopped())
+        controller.destroy()
         generateSequence { shadowOf(app).nextStartedService }.toList()
-        for (status in listOf(ParticipationStatus.PAUSED, ParticipationStatus.ENROLLED)) {
-            setParticipation(status)
-            assertTrue("$status started the monitor", generateSequence { shadowOf(app).nextStartedService }.toList()
-                .none { it.component?.className == DeviceUnlockMonitoringService::class.java.name })
-        }
+        setParticipation(ParticipationStatus.ENROLLED)
+        assertEquals(DeviceUnlockMonitoringService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
     }
 
     /** A full disk refuses research writes; it does not end the shared-device monitor. */
@@ -376,7 +415,7 @@ class DeviceUnlockMonitoringServiceContractTest {
             onPersistenceWorker { assertFalse(StorageAdmission.allowed(app, 0L)) }
             unlockThroughRegisteredReceivers()
             assertFalse("a storage refusal keeps the monitor", monitorStopped())
-            assertEquals(3, monitoringReceivers().size)
+            assertEquals(4, monitoringReceivers().size)
         } finally { onPersistenceWorker { StorageAdmission.clear(app) }; controller.destroy() }
     }
 
@@ -424,17 +463,28 @@ class DeviceUnlockMonitoringServiceContractTest {
         }
     }
 
-    private fun lifecycleEvents() = ChronicleDb.getInstance(app).queueEntryData().getNextEntries(Int.MAX_VALUE)
-        .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
+    private fun lifecycleEvents(): List<ExtractedUsageEvent> = onPersistenceWorker { storedLifecycleEvents(ChronicleDb.getInstance(app)) }
+
+    /** A Battery reading for the change rows to carry; Robolectric publishes no ACTION_BATTERY_CHANGED by itself. */
+    private fun stickyBattery() = publishSystemStickyBroadcast(app, Intent(Intent.ACTION_BATTERY_CHANGED)
+        .putExtra(BatteryManager.EXTRA_LEVEL, 40).putExtra(BatteryManager.EXTRA_SCALE, 100)
+        .putExtra(BatteryManager.EXTRA_VOLTAGE, 3_900).putExtra(BatteryManager.EXTRA_TEMPERATURE, 300)
+        .putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        .putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING))
 
     private fun assertReceiptTimes(events: List<ExtractedUsageEvent>, receipts: List<LongRange>) {
         assertEquals(receipts.size, events.size)
         events.zip(receipts).forEach { (event, receipt) ->
             assertTrue("${event.timestamp} must fall within receipt $receipt", event.timestamp.toInstant().toEpochMilli() in receipt)
         }
+        // The dedupe state of the latest row's kind was written with it, at the same instant.
         val latest = events.last()
-        assertEquals(latest.timestamp.toInstant().toEpochMilli(),
-            ChronicleDb.getInstance(app).lifecycleStateDao().get(lifecycleDedupeKey(latest))?.observedAt)
+        val observed = onPersistenceWorker {
+            ChronicleDb.getInstance(app).openHelper.readableDatabase.query(
+                "SELECT max(observedAt) FROM lifecycle_state WHERE key LIKE ?",
+                arrayOf("$LIFECYCLE_DEDUPE_KEY_PREFIX${latest.interactionType}:%")).use { it.moveToFirst(); it.getLong(0) }
+        }
+        assertEquals(latest.timestamp.toInstant().toEpochMilli(), observed)
     }
 
     @Test fun delayedConnectivitySnapshotsKeepTheStateAndTimeObservedAtReceipt() {
@@ -460,9 +510,11 @@ class DeviceUnlockMonitoringServiceContractTest {
             release.countDown()
             awaitLifecycleWrites()
             val events = lifecycleEvents()
+            // The network never changes: one Connection Status row.
             assertEquals(1, events.count { it.activityClass?.startsWith("network:") == true })
-            // Robolectric publishes no ACTION_BATTERY_CHANGED: an unknown battery is not recorded as discharging.
+            // Robolectric publishes no ACTION_BATTERY_CHANGED: an unknown battery gives no Battery row.
             assertEquals(0, events.count { it.activityClass?.startsWith("battery:") == true })
+            // Battery Saver changes seen at a connection change are Settings History rows, timed at receipt.
             val powerEvents = events.filter { it.activityClass?.startsWith("power-save:") == true }
             assertEquals(listOf("power-save:on", "power-save:off", "power-save:on"), powerEvents.map { it.activityClass })
             assertReceiptTimes(powerEvents, receipts.filterIndexed { index, _ -> index != 1 })
@@ -479,7 +531,7 @@ class DeviceUnlockMonitoringServiceContractTest {
         assertTrue(shadowOf(manager).allNotifications.isEmpty())
         val controller = startForReboot()
         try {
-            assertStopsWithoutReceivers(controller)
+            assertRunsOnlyForDeviceState(controller)
         } finally { controller.destroy() }
     }
 
@@ -652,7 +704,7 @@ class DeviceUnlockMonitoringServiceContractTest {
         val controller = startForReboot()
         val service = controller.get()
         try {
-            assertEquals(3, monitoringReceivers().size)
+            assertEquals(4, monitoringReceivers().size)
             ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
             shadowOf(service).setThrowInStartForeground(SecurityException("Test permission refusal"))
             assertEquals(android.app.Service.START_NOT_STICKY, service.onStartCommand(null, 0, 2))
@@ -674,7 +726,18 @@ class DeviceUnlockMonitoringServiceContractTest {
         onPersistenceWorker { ResearchPersistenceGate.stop { assertFalse(UnlockMonitoringRuntimeStatus.isDeferred(app)) } }
     }
 
-    /** Without user identification the monitor stops itself and registers nothing, lifecycle receivers included. */
+    /**
+     * Without user identification but with a device-state type on, the monitor keeps running for the device-state
+     * receiver alone: no unlock receiver, no prompt, no reboot prompt.
+     */
+    private fun assertRunsOnlyForDeviceState(controller: ServiceController<DeviceUnlockMonitoringService>) {
+        assertFalse(shadowOf(controller.get()).isStoppedBySelf)
+        assertEquals(listOf(DeviceLifecycleReceiver::class.java), monitoringReceivers().map { it.broadcastReceiver.javaClass })
+        assertEquals(0, identifyPrompts())
+        assertTrue(shadowOf(app).broadcastIntents.none { it.action == app.getString(R.string.action_identify_after_reboot) })
+    }
+
+    /** With neither user identification nor a device-state type, the monitor stops itself and registers nothing. */
     private fun assertStopsWithoutReceivers(controller: ServiceController<DeviceUnlockMonitoringService>) {
         assertTrue(shadowOf(controller.get()).isStoppedBySelf)
         assertTrue(monitoringReceivers().isEmpty())

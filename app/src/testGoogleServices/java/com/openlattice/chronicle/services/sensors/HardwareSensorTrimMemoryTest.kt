@@ -7,9 +7,8 @@ import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
-import com.openlattice.chronicle.models.ExtractedUsageEvent
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.INTERACTION_LOW_MEMORY
+import com.openlattice.chronicle.services.lifecycle.storedLifecycleEvents
 import com.openlattice.chronicle.storage.ChronicleDb
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -56,10 +55,10 @@ class HardwareSensorTrimMemoryTest {
             (receivedAt..System.currentTimeMillis()).also { Thread.sleep(5) }
         } finally { release.countDown() }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (ChronicleDb.getInstance(app).queueEntryData().getSize() == 0 && System.nanoTime() < deadline) Thread.sleep(10)
-        val events = ChronicleDb.getInstance(app).queueEntryData().getNextEntries(Int.MAX_VALUE)
-            .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
+        fun stored() = storedLifecycleEvents(ChronicleDb.getInstance(app))
             .filter { it.interactionType == INTERACTION_LOW_MEMORY }
+        while (stored().isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
+        val events = stored()
         assertEquals(1, events.size)
         val at = events.single().timestamp.toInstant().toEpochMilli()
         assertTrue("$at must fall within receipt $receipt", at in receipt)

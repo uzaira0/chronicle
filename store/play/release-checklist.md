@@ -1,24 +1,47 @@
 # Google Play release checklist
 
-Play ships the **open** variant (`bundleOpenRelease`, `play_variant=openRelease` in
-`privacy.properties`) since v58. Sections below that name older version codes are historical
-evidence only. Current qualification evidence: `privacy.properties`, `verify-play-submission.py` and
-`scripts/play-upload.py check`.
+## Release order for Android 107 and later
 
-This checklist covers Chronicle Internal Testing of the open variant: exact-server enrollment,
-informed consent, the modules in `app/src/open/assets/approved-module-registry.json` (app usage
-and in-app activity class, device lifecycle and settings, battery, connectivity and app network
-usage, unlock-based user identification, 12 hardware sensors up to 200 Hz (the step counter after
-Android's physical activity permission), upload diagnostics,
-questionnaire reminders),
-reliable upload, and in-app Withdraw from study (stops collection and sends a withdrawal request; the
-study team keeps or erases earlier data according to the study's withdrawal policy). Interaction events, notification activity, audio, Health Connect, sleep and activity recognition are excluded;
-a study enabling one is refused at enrollment.
+Play ships `openRelease`. Use [privacy.properties](privacy.properties) for the current build,
+track and decision states. The [Open registry](../../app/src/open/assets/approved-module-registry.json)
+lists the requested permissions and data types. At enrollment, a missing required type blocks
+participation. An unavailable optional type allows enrollment without that type.
 
-## Merged source and diagnostic artifact
+1. Confirm the version and [minimum server release](../../app/min-server-release.txt) before
+   signing. Run `scripts/verify-store-readiness.sh play` and `python3 scripts/play-upload.py check <aab>`.
+   These local checks do not authorize distribution.
+2. Create the closed track for study accounts and record its exact name in `study_track`. In Play
+   Console, remove study accounts from every Internal tester list or group, add them to the closed
+   track and verify both lists before rollout. Resolve any overlap before using `upload`. The
+   uploader checks the track name with Play and cannot confirm tester membership. With authorization,
+   Internal testers can use the candidate server while publication decisions are pending. The uploader
+   replays requests against the candidate pinned by the signed bundle.
+3. Install from Internal on a test device. Run `python3 scripts/play-upload.py verify-installed --serial <serial>`
+   and test enrollment, collection, upload, offline recovery and withdrawal against the candidate.
+   Also verify the universal Play-signed APK via browser download, install and launch. Supply its
+   verified SHA-256 and exact version to the platform's `scripts/build-selfhost-release.py`.
+4. Package the server with that APK and qualify a fresh installation on empty storage. Preserve
+   existing servers and backups. After authorized publication, verify the intended study server.
+5. For study distribution, finish the declarations and record approval for the exact build.
+   Use the uploader's `promote` command with the same AAB after authorization. It checks the approved
+   version, candidate ID and registry, replays every published server from the build's minimum
+   onward, and matches the version and SHA-256 held by Play. Keep the AAB and its SBOM together.
+
+Exercise Notifications through Usage Access without granting notification-listener access.
+Check App Usage, In-App Sections, System Events and Shared Device Use separately. The unlock
+prompt offers **Study Participant** or **Someone Else**. Only the later daily survey adds the
+two other choices. Turn off prompts with Battery enabled and verify the ongoing notification
+remains. Follow both [service demonstrations](foreground-service-declaration.md).
+
+## Historical qualification before the current local workflow
+
+The following records through the selfhost lifecycle section describe earlier builds.
+The retired Actions workflow, its switches and its pass results do not qualify this release.
+
+### Merged source and diagnostic artifact
 
 - [x] Participant-form/questionnaire runtime removed; enrollment monitoring is withdrawal-safe;
-  upload diagnostics are mandatory, disclosed and minimized, and follow study retention or explicit
+  upload diagnostics are consent-gated, disclosed and minimized, and follow study retention or explicit
   erasure; unsupported legacy Firebase/Crashlytics claims removed. Artifact, reviewer and
   Play-delivery checks remain gates below.
 - [x] The verifier binds the AAB's embedded R8 mapping, complete delivered split set, package,
@@ -31,7 +54,7 @@ a study enabling one is refused at enrollment.
 - [ ] Build one sealed final RC only after the version/signing, policy-copy, and Play-account
   inputs are resolved. A public reviewer environment is not an Internal Testing gate.
 
-## Submission contract and sealed-RC gate
+### Submission contract and sealed-RC gate
 
 - [x] `store/play/privacy.properties` is the accountable owner-decision manifest. It records the
   Play-account/package/signing lineage, maximum prior version code, final version, target ages,
@@ -67,7 +90,7 @@ a study enabling one is refused at enrollment.
 - [ ] The current manifest deliberately remains `pending_owner_approval`; a diagnostic verification
   may pass, but a sealed verification must fail until the exact owner inputs below are supplied.
 
-## Android and selfhost interoperability proved
+### Android and selfhost interoperability proved
 
 - [x] A clean API 33 emulator enrolled the exact post-merge AAB-derived split set into a fresh
   synthetic participant on the HTTPS selfhost environment.
@@ -77,7 +100,7 @@ a study enabling one is refused at enrollment.
 - [x] Settings synchronization and the immutable collection acknowledgment completed.
 - [x] Usage polling persisted and uploaded synthetic app-usage records; battery telemetry uploaded;
   the reminder worker reconciled successfully with the fixed minified DTOs.
-- [x] Enabling Identify device user started `DeviceUnlockMonitoringService`; a `USER_PRESENT`
+- [x] Enabling Identify Device User started `DeviceUnlockMonitoringService`; a `USER_PRESENT`
   event opened the private prompt, and selecting the synthetic target attached the expected local
   label to subsequently uploaded usage.
 - [x] Legacy/backend withdrawal compatibility changed the participant to `NOT_ENROLLED`, revoked the only active device key,
@@ -102,7 +125,7 @@ a study enabling one is refused at enrollment.
   `app/build/play-aab-evidence/20260822-post-withdrawal-no-traffic/summary.txt`
   (SHA-256 `43e5b7597bc1ee0178f7bd8bfe8be997ea18e36ee7fc4d5f2de2877cc23303ec`).
 
-## Selfhost lifecycle proved
+### Selfhost lifecycle proved
 
 - [x] The simple selfhost path passed fresh install, doctor/functional smoke, update mechanics,
   backup, rollback/forward recovery, restore, teardown/recreation, restart-order checks, and
@@ -119,7 +142,7 @@ a study enabling one is refused at enrollment.
   compatibility until an actual released predecessor digest exists; the current proof covers the
   versioned bundle update/rollback mechanics.
 
-## Inputs that require the owner or Play Console
+## Current Play Console and approval inputs
 
 - [x] The Google Play account/service-account access and existing `com.bcm.chronicle` package
   ownership were verified; `play_account_status` and `package_ownership_status` are approved.
@@ -147,6 +170,20 @@ a study enabling one is refused at enrollment.
   checks the embedded pins against the Git objects and gitlinks, and replays the Open usage fixture
   from that source with the strict JSON decoder of the server pinned by the same signed platform
   commit. Keep the platform revision and its module pins available in the local Git repositories.
+  The Internal track is for test devices only, which run against servers that are not published yet.
+- [ ] Study phones receive a build only by `scripts/play-upload.py promote`, which puts an uploaded
+  version code on the closed testing track named by `study_track` in `privacy.properties`. Promotion
+  first replays every request the build sends against every published server release from its floor
+  (`app/min-server-release.txt`, the oldest server release it works with) up to the newest, and
+  refuses when the floor is not published or any of those releases refuses a request. It prints the
+  floor: servers older than it refuse the build, and devices hold their data until those servers
+  update. Google Play's rule ("Set up an open, closed, or internal test") is that an account opted
+  into internal testing receives only Internal builds and testers' apps update by themselves within
+  minutes, so study accounts must never be on the Internal tester list. Create the closed track and
+  its tester list in the Play Console, then set `study_track`.
+- [ ] Raising `app/min-server-release.txt` is an explicit edit whose commit states that every server
+  known to be in use is at or above the new floor. Lowering it needs the published-release replay to
+  pass from the lower release.
 - [ ] Each version bump sets a `release_candidate_id` that names the new version code
   (`-v<versionCode>-`); `scripts/play-upload.py check` refuses one that does not.
 - [x] `upload_certificate_sha256` records the dedicated production upload certificate and
@@ -161,14 +198,12 @@ a study enabling one is refused at enrollment.
   records and validates that category so it cannot drift during final sealing.
 - [ ] Export the current Console Data Safety CSV to `store/play/data-safety-console.csv`.
   The sealed-submission verifier compares its deletion-request answer to the UI-tested declaration.
-- [ ] Approve the bundled policy in the declared Play AAB and record the SHA-256 of its compiled
-  `platform_privacy_policy_full` text in `store/play/platform-policy-approved.sha256`.
-  The bundle task verifies the exact AAB; a digest from another flavor or policy text fails.
+- [ ] Review the privacy link and policy wording displayed by the actual Play build.
 - [ ] Update the Console Data Safety declaration against `data-safety.md` to include Crash logs:
   first-party app-crash, native-crash and app not responding counts with occurrence times.
   The earlier declaration omitted these reports. Reconfirm the answers against the final sealed AAB.
-- [x] The owner approved the BCM compliance URL, uninstall wording, retention wording, and current
-  Internal Testing legal copy; the decision manifest records the approver and approval time.
+- [ ] Review submission, version, Data Safety, legal copy and retention wording for this build.
+  Earlier approvals do not cover changed text. Record the approver and UTC time after review.
 - [ ] Before a later Play review stage—not Internal Testing—deploy any required reviewer access,
   provision a durable synthetic reviewer study, and replace the reviewer-instruction marker.
 - [ ] Refresh all bound hashes, set all
@@ -186,12 +221,9 @@ a study enabling one is refused at enrollment.
   Internal Testing without rebuilding it. Google Play returned the matching SHA-256
   `e8f613f969e146360c2d6f6ae790947d4e968d311cc4f579719831c9d644ccce`; a fresh API read-back
   confirmed completed release `2026.08.27-internal.2` containing only version code `55`.
-- [ ] Install through Internal Testing and bind Play's artifact ID, track, installed split paths and
-  hashes, signer, package/version, and embedded RC ID to the sealed receipt.
-- [ ] Rerun the complete delivered-split verifier with `--skip-build`,
-  `--verify-play-delivered`, `--prior-sealed-receipt`, and the original
-  `--release-authority-sha` against the Play-installed package; then run the runtime egress proof.
-  Never rebuild the AAB or accept an unattested parent receipt during this post-upload phase.
+- [ ] Record the Internal install's package, version, installer and base APK signer checked by
+  `verify-installed`. Record the split paths and hashes separately for screenshots.
+  Keep the original signed AAB for promotion.
 - [ ] Capture the required phone, 7-inch, and 10-inch screenshots from that same delivered candidate
   and synthetic test environment, following `assets/screenshots/README.md`.
 - [x] Accessibility API declaration is not applicable: the submitted `openRelease` artifact contains no
@@ -215,18 +247,18 @@ a study enabling one is refused at enrollment.
   25/30. The API 30 Play job lost ADB while booting a cached AOSP image and the run was cancelled;
   no Chronicle flow ran in that job. The workflow cache key is bumped so the next committed run
   downloads a fresh image. This run is infrastructure evidence only, not final sealed evidence.
-- [ ] Repeat that API 23/26/30/33/34/35/36 matrix against the one sealed final AAB; diagnostic
-  evidence never substitutes for final artifact identity.
+- [ ] Verify API 26, 30, 33, 34, 35 and 36 using the final AAB. The current minimum is API 26.
+  The API 23 run above applies only to the older build.
 - [ ] Run the final sealed-artifact offline/retry, reboot, update-preservation, uninstall/reinstall,
   containment/reconnect, and recovery matrix against the authorized synthetic test environment.
-- [ ] Run the disposable predecessor upgrade/restore matrix only after a real predecessor artifact
-  exists.
+- [ ] Exercise the released Android predecessor's in-place update on a test device. For the
+  new server, restore a backup from the same fresh PostgreSQL 19 build into isolated storage.
 - [ ] Obtain independent final source/security/data-flow, Android artifact/Play, and selfhost
   recovery reviews with no unresolved P0/P1 finding.
 
 ## Explicitly deferred
 
 - [x] Health Connect and every nonrequired risky collector are excluded rather than left dormant.
-- [x] Physical-device qualification is deferred until the owner supplies/authorizes the device.
+- [ ] Verify the final Play delivery on an authorized physical test device.
 - [x] Live production deployment and staged rollout are separately authorized future work, not part
   of this non-production qualification.

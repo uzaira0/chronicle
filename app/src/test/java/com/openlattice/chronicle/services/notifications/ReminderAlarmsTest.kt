@@ -7,7 +7,6 @@ import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.impl.utils.ForceStopRunnable
-import com.openlattice.chronicle.BuildConfig
 import com.openlattice.chronicle.ChronicleApplication
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
@@ -21,7 +20,6 @@ import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +65,23 @@ class ReminderAlarmsTest {
         assertEquals(emptyList<String?>(), targets())
     }
 
+    @Test fun unreadableAlarmTimeFailsSafely() {
+        drainAuthorizationWorker()
+        onPersistenceWorker {
+            AuditStores.install(context, enrolled = true)
+            ResearchPersistenceGate.initialize(context)
+            val reminder = NotificationDetails("form", NotificationType.AWARENESS, rule, "Check-in", "Tap")
+            val code = reminder.requestCode()
+            EnrollmentSettings(context).setMobileReminderRequestCodes(setOf(code))
+            val prefs = context.getSharedPreferences(REMINDER_ALARM_STATE_PREFS, Context.MODE_PRIVATE)
+            assertTrue(prefs.edit().putString(code.toString(), "unreadable").commit())
+
+            assertEquals(ReminderArmOutcome.Failed, armReminderOutcome(context, reminder, receiverIntent()))
+            assertFalse(prefs.contains(code.toString()))
+            assertFalse(code in EnrollmentSettings(context).getMobileReminderRequestCodes())
+        }
+    }
+
     /** A surviving sentinel skips arming; a missing sentinel arms WorkManager's alarm, which is not a reminder. */
     @Config(sdk = [28])
     @Test fun workManagersForceStopAlarmBelowAndroid11IsNotAReminder() {
@@ -92,7 +107,6 @@ class ReminderAlarmsTest {
      */
     @Test fun aPreviousTestsEnrollmentNeverReachesTheNextProcessStart() {
         // Without participant-form reminders (amazon) a restore arms nothing, so there is no leak to reproduce.
-        assumeTrue(BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS)
         drainAuthorizationWorker()
         val previous = NotificationDetails("form", NotificationType.AWARENESS, rule, "Check-in", "Tap")
         onPersistenceWorker {

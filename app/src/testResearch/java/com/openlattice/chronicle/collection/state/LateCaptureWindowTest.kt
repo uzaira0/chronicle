@@ -12,12 +12,9 @@ import com.openlattice.chronicle.collection.battery.BatteryTelemetryCollectionMo
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.lifecycle.LifecycleEventMapper
 import com.openlattice.chronicle.collection.sink.BatterySampleSink
-import com.openlattice.chronicle.constants.INTERACTION_BATTERY_CHARGING
 import com.openlattice.chronicle.data.CaptureWindow
 import com.openlattice.chronicle.data.HardStop
 import com.openlattice.chronicle.data.ParticipationStatus
-import com.openlattice.chronicle.models.ExtractedUsageEvent
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.lifecycle.DeviceLifecycleEventRecorder
 import com.openlattice.chronicle.time.ServerClock
 import java.time.Instant
@@ -62,8 +59,9 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
             ParticipationStatus.ENROLLED, emptyList(), null)
     })
 
-    private fun queuedLifecycleTimes(): List<Long> = db.queueEntryData().getNextEntries(100).flatMap { row ->
-        JsonSerializer.deserializeQueueEntry(row.data).map { (it as ExtractedUsageEvent).timestamp.toInstant().toEpochMilli() }
+    /** Lifecycle broadcasts are System Events rows. */
+    private fun queuedLifecycleTimes(): List<Long> = db.openHelper.readableDatabase.query("SELECT timestamp FROM system_event_samples").use {
+        buildList { while (it.moveToNext()) add(OffsetDateTime.parse(it.getString(0)).toInstant().toEpochMilli()) }
     }
 
     private fun batteryTimes(): List<Long> = db.openHelper.readableDatabase.query("SELECT timestamp FROM battery_samples").use {
@@ -74,8 +72,8 @@ class LateCaptureWindowTest : ResearchErasureTestFixture() {
     private fun lateLifecycleWrite(capturedAt: Long, hardStop: HardStop?) {
         onPersistenceWorker {
             ResearchPersistenceGate.stop {
-                DeviceLifecycleEventRecorder.recordAsync(context, LifecycleEventMapper.buildEvent(
-                    "android.intent.action.ACTION_POWER_CONNECTED", INTERACTION_BATTERY_CHARGING, capturedAt))
+                // A System Events row (a power change would be a Battery row since the separation).
+                DeviceLifecycleEventRecorder.recordAsync(context, checkNotNull(LifecycleEventMapper.lowMemoryEvent(10, capturedAt)))
                 assertTrue(ResearchPersistenceGate.applyParticipationStatus(context, owner, fence.settingsGeneration(),
                     ParticipationStatus.ENROLLED, listOf(window), hardStop))
             }

@@ -8,15 +8,19 @@ import com.openlattice.chronicle.storage.MAX_PERSISTED_QUEUE_PAYLOAD_BYTES
 import com.openlattice.chronicle.storage.forEachArchive
 import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.UploadQueueTable
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class UploadReviewRegressionTest : UsageUploadFixture() {
-    @Test fun currentIndivisibleUsageArchiveCanStillBeRedactedBeyondTheCursorWindow() {
-        val sample = JsonSerializer.deserializeQueueEntry(validEntry(1).data).single() as ExtractedUsageEvent
-        val raw = JsonSerializer.serializeQueueEntry(listOf(sample.copy(applicationLabel = "é".repeat(MAX_PERSISTED_QUEUE_PAYLOAD_BYTES))))
-        db.queueEntryData().insertEntry(QueueEntry(1001, 1, raw))
+    /** The App Usage row as the separation stores it: no Shared Device Use answer, no section name. */
+    private fun stored(id: Long) = (JsonSerializer.deserializeQueueEntry(validEntry(id).data).single() as ExtractedUsageEvent)
+        .copy(user = "", activityClass = null)
+
+    @Test fun currentIndivisibleUsageArchiveIsReadAndKeptBeyondTheCursorWindow() {
+        val sample = stored(1).copy(applicationLabel = "é".repeat(MAX_PERSISTED_QUEUE_PAYLOAD_BYTES))
+        db.queueEntryData().insertEntry(QueueEntry(1001, 1, JsonSerializer.serializeQueueEntry(listOf(sample))))
         assertEquals(0, db.queueEntryData().getSize())
         var retained: ExtractedUsageEvent? = null
         db.runInTransaction {
@@ -25,19 +29,17 @@ class UploadReviewRegressionTest : UsageUploadFixture() {
                 retained = JsonSerializer.deserializeQueueEntry(it.rawData).single() as ExtractedUsageEvent
             }
         }
-        assertEquals("", retained!!.user)
-        assertEquals(MAX_PERSISTED_QUEUE_PAYLOAD_BYTES, retained.applicationLabel.length)
+        assertEquals(sample, retained)
     }
 
-    @Test fun oversizedArchiveRetainsUsageEvidenceWhenIdentificationIsErased() {
-        db.queueEntryData().insertEntry(validEntry(1, activityClass = "kept-activity"))
+    @Test fun oversizedArchiveKeepsItsUsageRowWhenIdentificationIsErased() {
+        db.queueEntryData().insertEntry(QueueEntry(1001, 1, JsonSerializer.serializeQueueEntry(listOf(stored(1)))))
         executor { httpError(java.net.HttpURLConnection.HTTP_ENTITY_TOO_LARGE) }.run()
+        val before = db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName).single()
         db.runInTransaction { eraseSharedQueueModuleQuarantine(db, AndroidCollectionSource.USER_IDENTIFICATION) }
         val archive = db.localDataQuarantineDao().forSource(UploadQueueTable.USAGE.tableName).single()
-        val retained = JsonSerializer.deserializeQueueEntry(archive.rawData).single() as ExtractedUsageEvent
-        assertEquals("", retained.user)
-        assertEquals("kept-activity", retained.activityClass)
-        assertEquals("a.b.c", retained.appPackageName)
+        assertArrayEquals(before.rawData, archive.rawData)
+        assertEquals("a.b.c", (JsonSerializer.deserializeQueueEntry(archive.rawData).single() as ExtractedUsageEvent).appPackageName)
     }
 
     @Test fun redactingAnArchiveKeepsItsRejectionStatusAndAppVersion() {

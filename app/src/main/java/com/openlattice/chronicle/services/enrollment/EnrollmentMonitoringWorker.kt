@@ -5,6 +5,7 @@ import com.openlattice.chronicle.services.upload.BackupResponse
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.openlattice.chronicle.utils.recoverCallFailure
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -55,7 +56,7 @@ class EnrollmentMonitoringWorker(
     override fun runWork(): Result {
         // Bound before the request, so a failure is recorded for the enrollment that sent it.
         val diagnostics = runCatching { LocalUploadDiagnosticsStore.of(applicationContext) }.getOrNull()
-        return try {
+        return recoverCallFailure({
             when (pollParticipationStatus(applicationContext)) {
                 StatusPoll.NO_ENROLLMENT -> Result.success()
                 // The settings or the owner changed while the request was in flight; the next poll applies.
@@ -69,7 +70,7 @@ class EnrollmentMonitoringWorker(
                     Result.success()
                 }
             }
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Enrollment monitoring failed: ${e.javaClass.simpleName}")
             // A refused or unreachable status check is visible to the study, not only in logcat.
             runCatching { diagnostics?.recordFailure(LocalUploadModuleFamily.APP_RUNTIME, e) }

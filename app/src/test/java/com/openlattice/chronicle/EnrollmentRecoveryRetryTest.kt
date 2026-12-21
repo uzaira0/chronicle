@@ -59,7 +59,7 @@ class EnrollmentRecoveryRetryTest {
             )
             val revision = preview.manifest.collectionSettings
             val plan = CollectionLoopCoordinator(context).consentPlanFor(revision)
-            assertEquals(listOf(AndroidCollectionSource.BATTERY), plan.optional)
+            assertEquals(setOf(AndroidCollectionSource.BATTERY, AndroidCollectionSource.UPLOAD_DIAGNOSTICS), plan.optional.toSet())
             assertTrue(plan.required.isEmpty())
             val invitation = EnrollmentInvitation(preview.manifest.studyId, preview.manifest.participantId,
                 preview.manifest.serverOrigin, "new-open-enrollment")

@@ -20,6 +20,22 @@ import org.robolectric.RobolectricTestRunner
 class OrientationRecreationTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
+    @Test fun originalUsageDisclosureSurvivesRecreationBeforeEnrollment() {
+        AuditStores.install(context, enrolled = false)
+        val plan = ConsentPlan(required = listOf(AndroidCollectionSource.USAGE_EVENTS), optional = emptyList())
+        val intent = CollectionOrientationActivity.intent(context, plan, originalChronicle = true)
+        ActivityScenario.launch<CollectionOrientationActivity>(intent).use { scenario ->
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                val notices = activity.getString(R.string.consent_original_usage_collects_3)
+                val group = activity.findViewById<android.view.ViewGroup>(R.id.orientationCollects)
+                val matches = arrayListOf<android.view.View>()
+                group.findViewsWithText(matches, notices, android.view.View.FIND_VIEWS_WITH_TEXT)
+                assertEquals(1, matches.size)
+            }
+        }
+    }
+
     @Test fun stepAndDecisionsSurviveRecreation() {
         AuditStores.install(context, enrolled = false)
         val plan = ConsentPlan(
@@ -33,7 +49,7 @@ class OrientationRecreationTest {
                 val progress = ViewModelProvider(activity)[CollectionOrientationActivity.Progress::class.java]
                 assertEquals(1, progress.current)
                 assertEquals(setOf(AndroidCollectionSource.USAGE_EVENTS), progress.accepted.toSet())
-                assertTrue(activity.findViewById<TextView>(R.id.orientationStep).text.startsWith("2 of 2 · "))
+                assertTrue(activity.findViewById<TextView>(R.id.orientationStep).text.endsWith(" · 2 of 2"))
             }
         }
     }

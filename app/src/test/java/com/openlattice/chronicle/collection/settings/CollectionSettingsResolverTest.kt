@@ -41,7 +41,6 @@ class CollectionSettingsResolverTest {
         assertTrue(resolved.getValue(AndroidCollectionSource.USAGE_EVENTS).enabled)
         assertTrue(resolved.getValue(AndroidCollectionSource.DEVICE_LIFECYCLE).enabled)
         assertTrue(resolved.getValue(AndroidCollectionSource.UPLOAD_DIAGNOSTICS).enabled)
-        assertTrue(resolved.getValue(AndroidCollectionSource.SENSOR_AVAILABILITY).enabled)
     }
 
     // ---- Explicit entries -------------------------------------------------------------

@@ -50,6 +50,7 @@ class EnrollmentServerRefusalTest {
     private fun await(condition: () -> Boolean) {
         repeat(100) {
             shadowOf(Looper.getMainLooper()).idle()
+            EnrollmentTestStores.answerSharedDeviceQuestion()
             if (condition()) return
             Thread.sleep(20)
         }

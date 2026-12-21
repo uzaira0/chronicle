@@ -14,7 +14,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.gson.Gson
-import com.openlattice.chronicle.BuildConfig
+import com.google.gson.JsonParseException
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.api.ChronicleStudyApi
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -44,9 +44,13 @@ import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import com.openlattice.chronicle.telemetry.LocalTelemetry
 import com.openlattice.chronicle.utils.Utils.getPendingIntentMutabilityFlag
+import com.openlattice.chronicle.utils.recoverCallFailure
+import com.openlattice.chronicle.utils.recoverLocalFailure
+import java.net.URISyntaxException
 import java.time.OffsetDateTime
 import java.util.*
 import java.util.concurrent.TimeUnit
+import org.dmfs.rfc5545.recur.InvalidRecurrenceRuleException
 import org.dmfs.rfc5545.recur.RecurrenceRule
 
 const val NOTIFICATIONS_INTERVAL_MIN = 15L
@@ -73,31 +77,21 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
     private var armingFailed = false
     private lateinit var chronicleApi: ChronicleStudyApi
 
-    override fun runWork(): Result = try {
+    override fun runWork(): Result = recoverCallFailure({
         val expected = ResearchPersistenceGate.captureOwner(applicationContext)
         if (expected == null) Result.success()
         else ResearchPersistenceGate.runIfExpectedOwner(applicationContext, expected) { workAdmitted() } ?: Result.success()
-    } catch (error: Exception) {
+    }) { error ->
         Log.w(TAG, "Reminder reconciliation failed", error)
         Result.retry()
     }
 
     private fun workAdmitted(): Result {
 
-        if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-            WorkManager.getInstance(applicationContext).cancelUniqueWork(NOTIFICATIONS_WORK_NAME)
-            eraseSurveyArtifacts(applicationContext)
-            EnrollmentSettings(applicationContext).apply {
-                setMobileReminderRequestCodes(emptySet())
-                setAwarenessNotificationsEnabled(false)
-            }
-            return if (armingFailed) Result.retry() else Result.success()
-        }
-
         // required by android 8.0 and higher.
         applicationContext.createLocalizedNotificationChannels()
 
-        try {
+        return recoverCallFailure({
             enrollmentSettings = EnrollmentSettings(applicationContext)
             studyId = enrollmentSettings.getStudyId()
             participantId = enrollmentSettings.getParticipantId()
@@ -120,15 +114,15 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
                 sourceRandomDeviceId = server.sourceRandomDeviceId,
                 apiKey = requireNotNull(server.apiKey),
             )
-            return if (armingFailed) Result.retry() else Result.success()
-        } catch (e: Exception) {
+            if (armingFailed) Result.retry() else Result.success()
+        }) { e ->
             // A transport failure or gateway error is retried; runWork logs it once.
             if (isTransportFailure(e) || generateSequence<Throwable>(e) { it.cause }
                     .any { it is ChronicleCallException && it.code in 502..504 }) throw e
             Log.e(TAG, "Reminder reconciliation failed", e)
             LocalTelemetry.recordException(e)
             LocalTelemetry.logEvent(TelemetryEvents.NOTIFICATIONS_FAILURE, null)
-            return Result.failure()
+            Result.failure()
         }
     }
 
@@ -152,16 +146,15 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
                     if (!enrollmentSettings.isUserIdentificationEnabled()) return@mapNotNull null
                     NotificationType.AWARENESS
                 }
-                ParticipantFormKind.QUESTIONNAIRE -> {
-                    if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-                        Log.w(TAG, "Ignoring questionnaire reminder outside the approved distribution boundary")
-                        return@mapNotNull null
-                    }
-                    NotificationType.QUESTIONNAIRE
-                }
+                ParticipantFormKind.QUESTIONNAIRE -> NotificationType.QUESTIONNAIRE
+                // Android posts no reminder of these kinds. Skipping one keeps the survey and questionnaire
+                // reminders armed: an error here failed the whole run, so a Time Use Diary entry stopped them all.
                 ParticipantFormKind.ENROLLMENT,
                 ParticipantFormKind.TIME_USE_DIARY,
-                ParticipantFormKind.PORTAL -> error("Server returned unsupported Android reminder kind")
+                ParticipantFormKind.PORTAL -> {
+                    Log.w(TAG, "Skipping a ${form.formKind} reminder: Android posts none of this kind")
+                    return@mapNotNull null
+                }
             }
             NotificationDetails(
                 id = form.resourceId?.toString() ?: studyId.toString(),
@@ -194,13 +187,13 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
 
         enrollmentSettings.setMobileReminderRequestCodes(
             enrollmentSettings.getMobileReminderRequestCodes() + notification.requestCode())
-        try {
+        recoverLocalFailure<Unit>({
             when (val outcome = armReminderOutcome(applicationContext, notification, createNotificationIntent(notification))) {
                 is ReminderArmOutcome.Armed -> Log.i(javaClass.name, "notification time: ${Date(outcome.triggerAtMillis)}")
                 ReminderArmOutcome.NotDue -> Unit
                 ReminderArmOutcome.Failed -> armingFailed = true
             }
-        } catch (e: Exception) {
+        }) { e ->
             armingFailed = true
             reportReminderArmFailure(applicationContext, notification, reminderAlarmIntent(applicationContext), e)
         }
@@ -241,7 +234,10 @@ internal fun getNextRecurringDate(recurrenceRule: String, afterMillis: Long, zon
         }
     }
     next
-} catch (error: Exception) {
+} catch (error: InvalidRecurrenceRuleException) {
+    Log.i(TAG, "Unable to resolve reminder recurrence", error)
+    null
+} catch (error: IllegalArgumentException) {
     Log.i(TAG, "Unable to resolve reminder recurrence", error)
     null
 }
@@ -278,7 +274,7 @@ internal fun armReminderOutcome(
     notification: NotificationDetails,
     intent: Intent,
     consumedAtMillis: Long? = null,
-): ReminderArmOutcome = try {
+): ReminderArmOutcome = recoverLocalFailure({
     synchronized(REMINDER_SCHEDULE_LOCK) {
         // A retired code (form removed, rule changed) must never be armed again.
         if (notification.requestCode() !in EnrollmentSettings(context).getMobileReminderRequestCodes()) {
@@ -313,7 +309,7 @@ internal fun armReminderOutcome(
         endReminderFailureEpisode(context, notification.requestCode())
         ReminderArmOutcome.Armed(triggerAt)
     }
-} catch (error: Exception) {
+}) { error ->
     reportReminderArmFailure(context, notification, intent, error)
     ReminderArmOutcome.Failed
 }
@@ -333,7 +329,6 @@ private fun reminderCacheKey(owner: UploadServerEntity, requestCode: Int): Strin
  */
 internal fun restoreReminderAlarms(context: Context) {
     check(ResearchPersistenceGate.isOnAuthorizationWorker()) { "Reminder restores run on the authorization worker" }
-    if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) return
     val owner = ResearchPersistenceGate.captureOwner(context) ?: return
     ResearchPersistenceGate.runIfExpectedOwner(context, owner) {
         if (EnrollmentSettings(context).getParticipationStatus() != ParticipationStatus.ENROLLED) return@runIfExpectedOwner
@@ -351,7 +346,10 @@ private fun cachedReminder(uri: String?): Pair<Intent, NotificationDetails>? = t
     uri?.let { Intent.parseUri(it, Intent.URI_INTENT_SCHEME) }?.let { intent ->
         Gson().fromJson(intent.getStringExtra(NOTIFICATION_DETAILS), NotificationDetails::class.java)?.let { intent to it }
     }
-} catch (error: Exception) {
+} catch (error: URISyntaxException) {
+    Log.e(TAG, "Cached reminder unreadable: ${error.javaClass.simpleName}")
+    null
+} catch (error: JsonParseException) {
     // The next network refresh re-arms this code from the manifest.
     Log.e(TAG, "Cached reminder unreadable: ${error.javaClass.simpleName}")
     null
@@ -359,8 +357,9 @@ private fun cachedReminder(uri: String?): Pair<Intent, NotificationDetails>? = t
 
 /** Queues [restoreReminderAlarms] on the authorization worker; what it cannot finish waits for the next process start. */
 internal fun restoreReminderAlarmsAsync(context: Context) = ResearchPersistenceGate.executeAsync {
-    try { restoreReminderAlarms(context) }
-    catch (error: Exception) { Log.e(TAG, "Reminder restore waits for the next process start: ${error.javaClass.simpleName}") }
+    recoverLocalFailure<Unit>({ restoreReminderAlarms(context) }) { error ->
+        Log.e(TAG, "Reminder restore waits for the next process start: ${error.javaClass.simpleName}")
+    }
 }
 
 /**
@@ -494,12 +493,6 @@ internal fun clearReminderAlarmState(context: Context, requestCode: Int? = null)
 }
 
 fun scheduleNotificationsWorker(context: Context, policy: ExistingPeriodicWorkPolicy) {
-    if (!BuildConfig.ALLOW_PARTICIPANT_FORM_REMINDERS) {
-        WorkManager.getInstance(context).cancelUniqueWork(NOTIFICATIONS_WORK_NAME)
-        return
-    }
-
-
     val workRequest: PeriodicWorkRequest =
         PeriodicWorkRequestBuilder<NotificationsWorker>(
             NOTIFICATIONS_INTERVAL_MIN,

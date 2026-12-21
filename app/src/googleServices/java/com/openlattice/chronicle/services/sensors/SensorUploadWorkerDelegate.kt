@@ -103,7 +103,7 @@ class SensorUploadWorkerDelegate internal constructor(
             override fun delivered(items: List<SensorSampleEntry>, count: Int) =
                 recordDelivered(db, server, UploadQueueTable.SENSOR, count, items.maxOf { it.timestamp })
         }
-        return QueueUpload(context, db, server, stream).execute(stopped, onFailure = { error ->
+        return QueueUpload(context, db, server, SensorSampleEntry::class.java, stream).execute(stopped, onFailure = { error ->
             recordFailure(server, error)
             onFailure(error)
         })

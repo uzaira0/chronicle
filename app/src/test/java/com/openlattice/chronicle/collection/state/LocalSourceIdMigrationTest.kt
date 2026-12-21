@@ -122,7 +122,8 @@ class LocalSourceIdMigrationTest {
         assertEquals(mapOf("android_sleep_segments" to "enrollment"), prefs("capture_registration_status").all)
         assertEquals(mapOf("episode" to 5L), prefs("capture_registration_episode_android_activity_recognition").all)
         assertTrue(prefs("capture_registration_episode_activity_recognition").all.isEmpty())
-        assertEquals(setOf("android_upload_diagnostics", "android_sensor_availability"),
+        // Sensor Availability is no longer a data type, so its old id is dropped rather than renamed.
+        assertEquals(setOf("android_upload_diagnostics"),
             prefs("applied_operational_modules").getStringSet("enrollment", null))
     }
 

@@ -1,0 +1,9 @@
+<resources>
+    <item type="id" name="identifyUserStatus" />
+    <item type="id" name="surveyNotificationStatus" />
+    <item type="id" name="studyPolicyEffectiveAt" />
+    <item type="id" name="openServerSettingsButton" />
+    <item type="id" name="serverNameText" />
+    <item type="id" name="serverStudyIdText" />
+    <item type="id" name="serverParticipantIdText" />
+</resources>

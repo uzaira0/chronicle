@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.services.usage
 
+import com.openlattice.chronicle.collection.identification.DeviceUser
 import android.app.AppOpsManager
 import android.app.Application
 import android.app.usage.UsageEvents
@@ -61,13 +62,13 @@ class UsageLabelTimelineTest {
      */
     @Test fun aSelectionAfterABackwardClockChangeWins() {
         select(t0 + 10 * minute, "Child")
-        select(t0 + 6 * minute, "Someone else")
-        assertEquals("Someone else", db.userQueueEntryData().currentUserOr("none"))
+        select(t0 + 6 * minute, "Someone Else")
+        assertEquals("Someone Else", db.userQueueEntryData().currentUserOr("none"))
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 11 * minute, "next")
-        assertEquals(mapOf("next" to "Someone else"), labels(t0 + 6 * minute, t0 + 12 * minute))
+        assertEquals(mapOf("next" to "Someone Else"), labels(t0 + 6 * minute, t0 + 12 * minute))
         db.userQueueEntryData().deleteEntriesWithLowerTimestamp(t0 + 12 * minute)
-        assertEquals("Someone else", db.userQueueEntryData().currentUserOr("none"))
-        assertEquals(mapOf("next" to "Someone else"), labels(t0 + 6 * minute, t0 + 12 * minute))
+        assertEquals("Someone Else", db.userQueueEntryData().currentUserOr("none"))
+        assertEquals(mapOf("next" to "Someone Else"), labels(t0 + 6 * minute, t0 + 12 * minute))
     }
 
     /**
@@ -82,9 +83,9 @@ class UsageLabelTimelineTest {
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 3 * minute, "screen-off")
         usage(UsageEvents.Event.KEYGUARD_HIDDEN, t0 + 4 * minute)
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 5 * minute, "next-session")
-        select(t0 + 6 * minute, "Someone else")
+        select(t0 + 6 * minute, "Someone Else")
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 7 * minute, "answered")
-        assertEquals(mapOf("same-session" to "Child", "screen-off" to "", "next-session" to "", "answered" to "Someone else"),
+        assertEquals(mapOf("same-session" to "Child", "screen-off" to "", "next-session" to "", "answered" to "Someone Else"),
             labels(t0, t0 + 8 * minute))
         assertEquals(mapOf("next-session" to ""), labels(t0 + 5 * minute - 1, t0 + 6 * minute))
     }
@@ -98,8 +99,23 @@ class UsageLabelTimelineTest {
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + minute, "after-child")
         select(t0 + 2 * minute, "Other")
         usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 3 * minute, "after-other")
-        assertEquals(mapOf("after-child" to "Study participant", "after-other" to "Someone else"),
+        assertEquals(mapOf("after-child" to "Study Participant", "after-other" to "Someone Else"),
             labels(t0, t0 + 4 * minute))
         assertEquals(listOf("Other", "Target child"), db.userQueueEntryData().getUserTimestamps().map { it.user })
+    }
+
+    /**
+     * The prompt now saves the App Usage Survey's Title Case answers. A selection an earlier build saved in sentence
+     * case labels new rows with the Title Case value, the one the survey and the preprocessing app read.
+     */
+    @Test fun aSentenceCaseSelectionLabelsNewRowsInTitleCase() {
+        select(t0, "Study participant")
+        usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + minute, "after-participant")
+        select(t0 + 2 * minute, "Someone else")
+        usage(UsageEvents.Event.ACTIVITY_RESUMED, t0 + 3 * minute, "after-someone")
+        assertEquals(mapOf("after-participant" to "Study Participant", "after-someone" to "Someone Else"),
+            labels(t0, t0 + 4 * minute))
+        assertEquals("Study Participant", DeviceUser.STUDY_PARTICIPANT.stored)
+        assertEquals("Someone Else", DeviceUser.SOMEONE_ELSE.stored)
     }
 }

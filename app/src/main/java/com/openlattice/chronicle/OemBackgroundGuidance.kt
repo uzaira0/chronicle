@@ -15,7 +15,8 @@ object OemBackgroundGuidance {
         else -> null
     }
 
-    fun matches(manufacturer: String): Boolean = vendorKey(manufacturer) != null
+    // Samsung's Unrestricted setting is already covered by the battery step.
+    fun matches(manufacturer: String): Boolean = vendorKey(manufacturer)?.let { it != "samsung" } == true
 
     // Keep component selection independent of Android so plain JVM tests can verify order.
     internal fun preferredComponents(manufacturer: String): List<Pair<String, String>> =

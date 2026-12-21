@@ -31,7 +31,7 @@ class ReviewerNotesContractTest {
             assertFalse("stale label 'Identify user'", Regex("""Identify user\b""").containsMatchIn(note))
         }
         val reviewer = notes.first()
-        listOf(channel, openSettings, "Pop on screen", "Allow", "Usage access").forEach {
+        listOf(channel, openSettings, "Pop on screen", "Allow", "Usage Access").forEach {
             assertTrue("reviewer notes miss: $it", reviewer.contains(it))
         }
     }

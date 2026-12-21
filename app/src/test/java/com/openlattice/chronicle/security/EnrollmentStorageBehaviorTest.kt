@@ -8,6 +8,7 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.constants.PARTICIPANT_ID
 import com.openlattice.chronicle.constants.STUDY_ID
+import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -19,6 +20,22 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class EnrollmentStorageBehaviorTest {
+    @Test fun clearingEnrollmentRemovesThePreviousParticipantsPauseHistory() = onPersistenceWorker {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val db = EnrollmentTestStores.install(context, enrolled = true)
+        try {
+            val settings = EnrollmentSettings(context)
+            settings.setParticipationStatus(ParticipationStatus.PAUSED)
+            assertTrue(settings.getParticipationHistory().isNotEmpty())
+            settings.clearEnrollment()
+            assertTrue(EnrollmentSettings(context).getParticipationHistory().isEmpty())
+        } finally {
+            db.close()
+            EnrollmentTestStores.db = null
+            EnrollmentTestStores.prefs = null
+        }
+    }
+
     @Test fun identityUsesTheSecureProviderAndRoutingRejectsAnotherStudyOrParticipant() = onPersistenceWorker {
         val base: Context = ApplicationProvider.getApplicationContext()
         val ordinary = mutableListOf<SharedPreferences>()

@@ -10,6 +10,10 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.openlattice.chronicle.collection.AndroidConnectivityStateEvent
 import com.openlattice.chronicle.collection.AndroidDeviceSettingsEvent
+import com.openlattice.chronicle.collection.AndroidInAppSection
+import com.openlattice.chronicle.collection.AndroidNotificationEntry
+import com.openlattice.chronicle.collection.AndroidSharedDeviceUseAnswer
+import com.openlattice.chronicle.collection.AndroidSystemEvent
 import com.openlattice.chronicle.collection.DistributionCollectionContributions
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.services.upload.DedicatedUploadBatch
@@ -21,9 +25,14 @@ import com.openlattice.chronicle.services.upload.UploadQueueSingleFlight
 import com.openlattice.chronicle.services.upload.runEnrolledUpload
 import com.openlattice.chronicle.services.upload.UploadWorker
 import com.openlattice.chronicle.services.upload.exactActiveEnrollmentServerResolution
+import com.openlattice.chronicle.services.upload.toAndroidInAppSection
+import com.openlattice.chronicle.services.upload.toAndroidNotificationEntry
+import com.openlattice.chronicle.services.upload.toAndroidSharedDeviceUseAnswer
+import com.openlattice.chronicle.services.upload.toAndroidSystemEvent
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
+import com.openlattice.chronicle.utils.recoverCallFailure
 import java.util.concurrent.TimeUnit
 
 private val TAG = ExpansionUploadWorker::class.java.simpleName
@@ -34,7 +43,8 @@ private const val EXPANSION_UPLOAD_INTERVAL_MIN = 15L
 private const val EXPANSION_UPLOAD_MAX_ATTEMPTS = 5
 
 /**
- * Periodic [Worker] that uploads connectivity and device-settings buffers plus streams contributed
+ * Periodic [Worker] that uploads the Connection Status, Settings History, System Events, In-App Sections,
+ * Notifications and Shared Device Use queues plus streams contributed
  * by the non-Play research distribution.
  *
  * Mirrors [com.openlattice.chronicle.collection.audio.AudioUploadWorkerDelegate]: each stream is
@@ -45,7 +55,7 @@ class ExpansionUploadWorker(context: Context, workerParameters: WorkerParameters
     Worker(context, workerParameters) {
 
     override fun doWork(): Result {
-        return try {
+        return recoverCallFailure({
             if (inputData.getBoolean(INPUT_COLLECT_EXPANSION_BEFORE_UPLOAD, false)) {
                 ResearchPersistenceGate.collectForCurrentOwner(applicationContext) {
                     collectExpansionSamples(applicationContext)
@@ -68,7 +78,7 @@ class ExpansionUploadWorker(context: Context, workerParameters: WorkerParameters
                     UploadQueueSingleFlight.release(EXPANSION_UPLOAD_WORK_NAME)
                 }
             }
-        } catch (e: Exception) {
+        }) { e ->
             Log.e(TAG, "Expansion upload worker failed", e)
             Result.failure()
         }
@@ -96,6 +106,13 @@ class ExpansionUploadWorkerDelegate(
         val servers = listOf(server)
         val streams = linkedMapOf<UploadQueueTable, () -> Int>()
         streams.putAll(DistributionCollectionContributions.uploadAdditionalStreams(this, servers))
+        addDeviceStreams(streams, servers)
+        addParticipantStreams(streams, servers)
+        return streams.values.sumOf { it() }
+    }
+
+    /** Connection Status, Settings History and System Events, in that order. */
+    private fun addDeviceStreams(streams: MutableMap<UploadQueueTable, () -> Int>, servers: List<UploadServerEntity>) {
         streams[UploadQueueTable.CONNECTIVITY_STATE] = {
             uploadStream(
                 servers,
@@ -132,12 +149,75 @@ class ExpansionUploadWorkerDelegate(
                 ),
             )
         }
-        return streams.values.sumOf { it() }
+        streams[UploadQueueTable.SYSTEM_EVENTS] = {
+            uploadStream(servers, DedicatedUploadSource(
+                elementType = AndroidSystemEvent::class.java,
+                getOldest = { db.systemEventSampleDao().getOldestForUpload(it) },
+                getByIds = { db.systemEventSampleDao().getByIds(it) },
+                idOf = { it.id },
+                toDto = { it.toAndroidSystemEvent() },
+                table = UploadQueueTable.SYSTEM_EVENTS,
+                deleteByIds = { db.systemEventSampleDao().deleteByIds(it) },
+                plainUpload = { studyId, server, headers, body ->
+                    UploadWorker.getChronicleStudyApi(server.url)
+                        .uploadAndroidSystemEvents(studyId, server.participantId, headers, body)
+                },
+            ))
+        }
     }
 
-    internal fun <T : Any, D : Any> uploadStream(
+    /** In-App Sections, Notifications and Shared Device Use, in that order. */
+    private fun addParticipantStreams(streams: MutableMap<UploadQueueTable, () -> Int>, servers: List<UploadServerEntity>) {
+        streams[UploadQueueTable.IN_APP_SECTIONS] = {
+            uploadStream(servers, DedicatedUploadSource(
+                elementType = AndroidInAppSection::class.java,
+                getOldest = { db.inAppSectionSampleDao().getOldestForUpload(it) },
+                getByIds = { db.inAppSectionSampleDao().getByIds(it) },
+                idOf = { it.id },
+                toDto = { it.toAndroidInAppSection() },
+                table = UploadQueueTable.IN_APP_SECTIONS,
+                deleteByIds = { db.inAppSectionSampleDao().deleteByIds(it) },
+                plainUpload = { studyId, server, headers, body ->
+                    UploadWorker.getChronicleStudyApi(server.url)
+                        .uploadAndroidInAppSections(studyId, server.participantId, headers, body)
+                },
+            ))
+        }
+        streams[UploadQueueTable.NOTIFICATIONS] = {
+            uploadStream(servers, DedicatedUploadSource(
+                elementType = AndroidNotificationEntry::class.java,
+                getOldest = { db.notificationSampleDao().getOldestForUpload(it) },
+                getByIds = { db.notificationSampleDao().getByIds(it) },
+                idOf = { it.id },
+                toDto = { it.toAndroidNotificationEntry() },
+                table = UploadQueueTable.NOTIFICATIONS,
+                deleteByIds = { db.notificationSampleDao().deleteByIds(it) },
+                plainUpload = { studyId, server, headers, body ->
+                    UploadWorker.getChronicleStudyApi(server.url)
+                        .uploadAndroidNotifications(studyId, server.participantId, headers, body)
+                },
+            ))
+        }
+        streams[UploadQueueTable.SHARED_DEVICE_USE] = {
+            uploadStream(servers, DedicatedUploadSource(
+                elementType = AndroidSharedDeviceUseAnswer::class.java,
+                getOldest = { db.sharedDeviceUseSampleDao().getOldestForUpload(it) },
+                getByIds = { db.sharedDeviceUseSampleDao().getByIds(it) },
+                idOf = { it.id },
+                toDto = { it.toAndroidSharedDeviceUseAnswer() },
+                table = UploadQueueTable.SHARED_DEVICE_USE,
+                deleteByIds = { db.sharedDeviceUseSampleDao().deleteByIds(it) },
+                plainUpload = { studyId, server, headers, body ->
+                    UploadWorker.getChronicleStudyApi(server.url)
+                        .uploadAndroidSharedDeviceUse(studyId, server.participantId, headers, body)
+                },
+            ))
+        }
+    }
+
+    internal inline fun <reified T : Any, D : Any> uploadStream(
         servers: List<UploadServerEntity>, source: DedicatedUploadSource<T, D>,
-    ): Int = DedicatedUploadBatch(context, db, servers.single(), source, stopped).execute()
+    ): Int = DedicatedUploadBatch(context, db, servers.single(), source, T::class.java, stopped).execute()
 }
 
 /** Schedules the periodic [ExpansionUploadWorker]. Idempotent; constrained to run only with network. */

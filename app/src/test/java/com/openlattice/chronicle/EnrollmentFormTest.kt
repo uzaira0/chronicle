@@ -1,9 +1,18 @@
 package com.openlattice.chronicle
 
+import android.graphics.drawable.GradientDrawable
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.descendants
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,6 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class EnrollmentFormTest {
@@ -18,7 +29,7 @@ class EnrollmentFormTest {
         val state: EnrollmentScreen,
         val submitVisibility: Int,
         val submitEnabled: Boolean,
-        val progressVisibility: Int,
+        val elapsedVisibility: Int,
         val doneVisibility: Int = View.INVISIBLE,
         val doneEnabled: Boolean = true,
         val message: Int? = null,
@@ -26,40 +37,49 @@ class EnrollmentFormTest {
 
     @Test fun everyScreenRendersItsControlsAndMessage() = withForm { activity, form ->
         val cases = listOf(
-            Rendering(EnrollmentScreen.Editing(), View.VISIBLE, true, View.INVISIBLE),
-            Rendering(EnrollmentScreen.Reviewing(), View.VISIBLE, false, View.VISIBLE),
-            Rendering(EnrollmentScreen.Reviewing(loading = false), View.VISIBLE, false, View.INVISIBLE),
-            Rendering(EnrollmentScreen.Submitting(), View.INVISIBLE, false, View.VISIBLE),
-            Rendering(EnrollmentScreen.Recovery(RecoveryKind.PENDING), View.VISIBLE, true, View.INVISIBLE,
+            // A button that cannot be pressed is hidden; a busy screen says what it is doing.
+            Rendering(EnrollmentScreen.Editing(), View.VISIBLE, true, View.GONE),
+            Rendering(EnrollmentScreen.Reviewing(), View.INVISIBLE, false, View.INVISIBLE, message = R.string.enrollment_checking),
+            Rendering(EnrollmentScreen.Reviewing(loading = false), View.INVISIBLE, false, View.GONE),
+            Rendering(EnrollmentScreen.Submitting(), View.INVISIBLE, false, View.INVISIBLE, message = R.string.enrolling_message),
+            Rendering(EnrollmentScreen.Recovery(RecoveryKind.PENDING), View.VISIBLE, true, View.GONE,
                 doneVisibility = View.VISIBLE, message = R.string.enrollment_pending_retry),
-            Rendering(EnrollmentScreen.Recovery(RecoveryKind.ISSUED), View.VISIBLE, true, View.INVISIBLE,
+            Rendering(EnrollmentScreen.Recovery(RecoveryKind.ISSUED), View.VISIBLE, true, View.GONE,
                 message = R.string.enrollment_issued_retry),
-            Rendering(EnrollmentScreen.Recovery(RecoveryKind.STATUS_UNAVAILABLE), View.VISIBLE, true, View.INVISIBLE,
+            Rendering(EnrollmentScreen.Recovery(RecoveryKind.STATUS_UNAVAILABLE), View.VISIBLE, true, View.GONE,
                 message = R.string.enrollment_recovery_unavailable),
-            Rendering(EnrollmentScreen.Recovery(RecoveryKind.CANCELLING), View.INVISIBLE, false, View.VISIBLE,
-                doneVisibility = View.VISIBLE, doneEnabled = false, message = R.string.enrollment_pending_retry),
-            Rendering(EnrollmentScreen.Recovery(RecoveryKind.CANCELLATION_FAILED), View.VISIBLE, true, View.INVISIBLE,
+            Rendering(EnrollmentScreen.Recovery(RecoveryKind.CANCELLING), View.INVISIBLE, false, View.INVISIBLE,
+                doneVisibility = View.INVISIBLE, doneEnabled = false, message = R.string.enrollment_pending_retry),
+            Rendering(EnrollmentScreen.Recovery(RecoveryKind.CANCELLATION_FAILED), View.VISIBLE, true, View.GONE,
                 doneVisibility = View.VISIBLE, message = R.string.enrollment_cancel_failed),
-            Rendering(EnrollmentScreen.Editing(R.string.enrollment_attempt_cancelled), View.VISIBLE, true, View.INVISIBLE,
+            Rendering(EnrollmentScreen.Editing(R.string.enrollment_attempt_cancelled), View.VISIBLE, true, View.GONE,
                 message = R.string.enrollment_attempt_cancelled),
             Rendering(EnrollmentScreen.Result(R.string.device_enroll_success), View.GONE, false, View.GONE,
                 doneVisibility = View.VISIBLE, message = R.string.device_enroll_success),
-            Rendering(EnrollmentScreen.Failure(R.string.device_enroll_failure), View.VISIBLE, true, View.INVISIBLE,
+            Rendering(EnrollmentScreen.Failure(R.string.device_enroll_failure), View.VISIBLE, true, View.GONE,
                 message = R.string.device_enroll_failure),
         )
         cases.forEach { expected ->
             form.render(expected.state)
+            val waiting = expected.state is EnrollmentScreen.Submitting
+            val heading = activity.findViewById<TextView>(R.id.enrollingTitle)
+            assertEquals(if (waiting) View.VISIBLE else View.GONE, heading.visibility)
+            if (waiting) assertEquals(activity.getString(R.string.enrolling_title), heading.text.toString())
+            assertEquals(if (waiting || expected.state is EnrollmentScreen.Result) View.GONE else View.VISIBLE,
+                activity.findViewById<View>(R.id.enrollmentFields).visibility)
             assertEquals(expected.submitVisibility, activity.findViewById<View>(R.id.button).visibility)
             assertEquals(expected.submitEnabled, activity.findViewById<View>(R.id.button).isEnabled)
             // Every recovery screen but a running cancellation offers a retry.
             val retries = (expected.state as? EnrollmentScreen.Recovery)?.kind?.let { it != RecoveryKind.CANCELLING } == true
             assertEquals(activity.getString(if (retries) R.string.enrollment_retry else R.string.action_start_collection),
                 activity.findViewById<TextView>(R.id.button).text.toString())
-            assertEquals(expected.progressVisibility, activity.findViewById<View>(R.id.enrollmentProgress).visibility)
+            assertEquals(expected.elapsedVisibility, activity.findViewById<View>(R.id.enrollmentElapsed).visibility)
+            assertEquals(if (waiting) View.VISIBLE else View.GONE, activity.findViewById<View>(R.id.enrollmentWait).visibility)
             assertEquals(expected.doneVisibility, activity.findViewById<View>(R.id.doneButton).visibility)
             assertEquals(expected.doneEnabled, activity.findViewById<View>(R.id.doneButton).isEnabled)
             val status = activity.findViewById<TextView>(R.id.statusMessage)
-            assertEquals(if (expected.message == null) View.INVISIBLE else View.VISIBLE, status.visibility)
+            val statusHidden = expected.message == null || expected.message == R.string.enrollment_link_required
+            assertEquals(if (statusHidden) View.GONE else View.VISIBLE, status.visibility)
             expected.message?.let { assertEquals(activity.getString(it), status.text.toString()) }
             val fieldsVisibility = if (expected.state is EnrollmentScreen.Result) View.GONE else View.VISIBLE
             listOf(R.id.studyIdTextLayout, R.id.participantIdTextLayout, R.id.studyIdTextView,
@@ -69,6 +89,51 @@ class EnrollmentFormTest {
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.serverUrlTextLayout).visibility)
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.serverUrlTextView).visibility)
         }
+    }
+
+    // 18 Dec: with animations off the spinner froze into a circular arrow under the form for 25 s, with no text.
+    @Test fun waitingShowsStepsAndSecondsWithAnimationsOff() = withForm { activity, form ->
+        for (scale in listOf(Settings.Global.ANIMATOR_DURATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE,
+                Settings.Global.WINDOW_ANIMATION_SCALE)) Settings.Global.putFloat(activity.contentResolver, scale, 0f)
+        val started = SystemClock.elapsedRealtime()
+        form.render(EnrollmentScreen.Submitting(startedAt = started))
+        val root = activity.window.decorView as ViewGroup
+        assertTrue("nothing on the screen may depend on animation", root.descendants.none { it is ProgressBar })
+        val step = activity.findViewById<TextView>(R.id.enrollmentWaitStep)
+        val segments = activity.findViewById<LinearLayout>(R.id.enrollmentWaitSegments)
+        val elapsed = activity.findViewById<TextView>(R.id.enrollmentElapsed)
+        fun filled() = (0 until segments.childCount).map {
+            (segments.getChildAt(it).background as GradientDrawable).color?.defaultColor == activity.getColor(R.color.eq_primary)
+        }
+        assertEquals("Sending Your Choices · 1 of 2", step.text.toString())
+        assertEquals(listOf(true, false), filled())
+        assertEquals(View.INVISIBLE, elapsed.visibility)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertEquals("1 second has passed.", elapsed.text.toString())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+        assertEquals(View.VISIBLE, elapsed.visibility)
+        assertEquals("12 seconds have passed.", elapsed.text.toString())
+        form.render(EnrollmentScreen.Submitting(step = EnrollmentStep.SETTING_UP, startedAt = started))
+        assertEquals("Setting Up This Device · 2 of 2", step.text.toString())
+        assertEquals(listOf(true, true), filled())
+        assertEquals("12 seconds have passed.", elapsed.text.toString())
+        form.render(EnrollmentScreen.Result(R.string.device_enroll_success))
+        assertEquals(View.GONE, elapsed.visibility)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.enrollmentWait).visibility)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+        assertEquals(View.GONE, elapsed.visibility)
+    }
+
+    @Config(qualifiers = "es")
+    @Test fun waitingReadsInSpanish() = withForm { activity, form ->
+        val started = SystemClock.elapsedRealtime()
+        form.render(EnrollmentScreen.Submitting(startedAt = started))
+        assertEquals("Registrando este dispositivo", activity.findViewById<TextView>(R.id.enrollingTitle).text.toString())
+        assertEquals("Enviando sus decisiones · 1 de 2", activity.findViewById<TextView>(R.id.enrollmentWaitStep).text.toString())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(12))
+        assertEquals("Han pasado 12 segundos.", activity.findViewById<TextView>(R.id.enrollmentElapsed).text.toString())
+        form.render(EnrollmentScreen.Reviewing())
+        assertEquals("Revisando los datos de su registro.", activity.findViewById<TextView>(R.id.statusMessage).text.toString())
     }
 
     @Test fun terminalCountSurvivesStatusChangesAndClearsForNewEnrollment() = withForm { activity, form ->

@@ -13,11 +13,9 @@ import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.collection.lifecycle.LIFECYCLE_DEDUPE_WINDOW_MS
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
-import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import com.openlattice.chronicle.receivers.lifecycle.StartOnBoot
-import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.notifications.deviceMonitoringMayRun
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -27,7 +25,6 @@ import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -40,8 +37,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Device state (battery and charging, Battery Saver, network, low memory) is sampled by [DeviceStateSampler] at boot,
- * when Chronicle is opened and on each periodic sync; no foreground service is kept running for it. The unlock
- * monitor runs only for user identification: with device state collected and identification off, nothing starts it.
+ * when Chronicle is opened and on each periodic sync, and its changes are received by the device monitor, which runs
+ * whenever a device-state type is enabled, regardless of the Shared Device Use setting.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34], shadows = [EnrollmentTestStores.LifecycleModules::class])
@@ -63,19 +60,23 @@ class DeviceStateSamplingTest {
         ResearchPersistenceGate.resetAfterLocalStoreRecovery()
     }
 
-    @Test fun deviceStateWithIdentificationOffRunsNoUnlockMonitor() {
+    @Test fun deviceStateWithIdentificationOffStillRunsTheMonitorForItsReceiver() {
         onPersistenceWorker { EncryptedPrefsHelper.getEncryptedPrefs(app).edit().putBoolean(IDENTIFY_USER, false).commit() }
-        assertFalse("device state alone must not keep a foreground service", onPersistenceWorker { deviceMonitoringMayRun(app) })
+        assertTrue("device state keeps the monitor", onPersistenceWorker { deviceMonitoringMayRun(app) })
         generateSequence { shadowOf(app).nextStartedService }.toList()
         onPersistenceWorker { DeviceUnlockMonitoringService.reconcile(app) }
-        assertNull("no unlock monitor start", shadowOf(app).nextStartedService)
-        // A sticky restart Android delivers anyway stops at once and registers nothing.
+        assertEquals(DeviceUnlockMonitoringService::class.java.name, shadowOf(app).nextStartedService?.component?.className)
         val controller = Robolectric.buildService(DeviceUnlockMonitoringService::class.java).create()
         try {
             controller.get().onStartCommand(Intent(), 0, 1)
-            awaitDashboardUi(attempts = 1000) { shadowOf(controller.get()).isStoppedBySelf }
-            assertTrue(shadowOf(app).registeredReceivers.none { it.broadcastReceiver.javaClass.`package`?.name ==
-                "com.openlattice.chronicle.receivers.lifecycle" })
+            awaitDashboardUi(attempts = 1000) {
+                shadowOf(app).registeredReceivers.any {
+                    it.broadcastReceiver is com.openlattice.chronicle.receivers.lifecycle.DeviceLifecycleReceiver
+                }
+            }
+            assertFalse(shadowOf(controller.get()).isStoppedBySelf)
+            assertTrue(shadowOf(app).registeredReceivers.none {
+                it.broadcastReceiver is com.openlattice.chronicle.receivers.lifecycle.UnlockDeviceReceiver })
         } finally { controller.destroy() }
     }
 
@@ -104,7 +105,7 @@ class DeviceStateSamplingTest {
     @Test fun lowMemoryIsRecordedOncePerEpisode() {
         fun sample(low: Boolean) {
             shadowOf(activityManager).setMemoryInfo(ActivityManager.MemoryInfo().apply { lowMemory = low })
-            DeviceLifecycleEventRecorder.recordObserved(app) { DeviceStateSampler(app).poll() }
+            DeviceStateSampler.record(app)
             awaitLifecycleWrites()
             Thread.sleep(LIFECYCLE_DEDUPE_WINDOW_MS + 1)
         }
@@ -127,6 +128,5 @@ class DeviceStateSamplingTest {
         }
     }
 
-    private fun lifecycleEvents() = ChronicleDb.getInstance(app).queueEntryData().getNextEntries(Int.MAX_VALUE)
-        .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }.filterIsInstance<ExtractedUsageEvent>()
+    private fun lifecycleEvents() = onPersistenceWorker { storedLifecycleEvents(ChronicleDb.getInstance(app)) }
 }

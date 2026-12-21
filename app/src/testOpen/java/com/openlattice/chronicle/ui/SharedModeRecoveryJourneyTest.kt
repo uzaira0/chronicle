@@ -20,17 +20,23 @@ import com.openlattice.chronicle.EnrollmentTestStores
 import com.openlattice.chronicle.R
 import com.openlattice.chronicle.WorkManagerRule
 import com.openlattice.chronicle.audit.AuditStores
+import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
+import com.openlattice.chronicle.data.ParticipationStatus
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.services.notifications.IDENTIFY_USER_CHANNEL_ID
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.utils.Utils
+import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -126,6 +132,54 @@ class SharedModeRecoveryJourneyTest {
     private fun journey(block: (ActivityController<AppCompatActivity>) -> Unit) = withHostedFragment(SettingsHomeFragment()) {
         awaitDashboardUi { it.get().switch().isEnabled }
         block(it)
+    }
+
+    @Test fun sharingSwitchConfirmsLocalCommitBeforeTheNetworkReturns() = journey { controller ->
+        val toggle = controller.get().settings().findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
+        val writer = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sending = CountDownLatch(1)
+        val offline = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val held = CompletableFuture.runAsync {
+            ResearchPersistenceGate.stop {
+                writer.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+        }
+        EnrollmentTestStores.installApi(studyApi { method, _ ->
+            check(method == "recordDeviceSharing")
+            sending.countDown()
+            check(offline.await(10, TimeUnit.SECONDS))
+            completed.countDown()
+            throw IOException("offline")
+        }).use {
+            try {
+                assertTrue(writer.await(5, TimeUnit.SECONDS))
+                toggle.performClick()
+                assertFalse("a blocked write is not a saved answer", toggle.isChecked)
+                assertFalse(toggle.isEnabled)
+                controller.pause().stop().start().resume()
+                assertEquals(View.GONE, toggle.visibility)
+                release.countDown()
+                awaitDashboardUi { toggle.visibility == View.VISIBLE && toggle.isEnabled && toggle.isChecked && sending.count == 0L }
+                assertTrue(EnrollmentSettings(app).pendingSharingAnswers().single().sharedDevice)
+            } finally {
+                release.countDown()
+                offline.countDown()
+                held.get(5, TimeUnit.SECONDS)
+            }
+            assertTrue(completed.await(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun aSharingTapAgainstAClosedStudyRestoresThePreviousAnswer() = journey { controller ->
+        val toggle = controller.get().settings().findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
+        onPersistenceWorker { EnrollmentSettings(app).setParticipationStatus(ParticipationStatus.PAUSED) }
+        toggle.performClick()
+        awaitDashboardUi { toggle.isEnabled }
+        assertFalse(toggle.isChecked)
+        assertTrue(EnrollmentSettings(app).pendingSharingAnswers().isEmpty())
     }
 
     @Test fun aDeniedPromptLeadsToAppNotificationSettingsAndTheSwitchWorksAfterARotatedReturn() {

@@ -2,6 +2,7 @@ package com.openlattice.chronicle.collection.state
 
 import com.openlattice.chronicle.collection.core.ObservationScope
 import com.openlattice.chronicle.EnrolledWork
+import com.openlattice.chronicle.utils.recoverLocalFailure
 import com.openlattice.chronicle.services.notifications.restoreReminderAlarms
 import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
@@ -15,6 +16,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.openlattice.chronicle.collection.AndroidCollectionSource
+import com.openlattice.chronicle.collection.appUsageServiceClass
+import com.openlattice.chronicle.collection.usageLogSource
 import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.collection.capability.DistributionModulePolicy
 import com.openlattice.chronicle.collection.sink.UsageEventSink
@@ -36,6 +39,7 @@ import com.openlattice.chronicle.services.upload.ServerRelease
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
 import com.openlattice.chronicle.services.upload.LocalUploadModuleFamily
 import com.openlattice.chronicle.services.upload.isExpectedProvisionalEnrollmentServer
+import com.openlattice.chronicle.services.upload.SilenceForm
 import com.openlattice.chronicle.services.upload.migrateAccessLossEpisodes
 import com.openlattice.chronicle.services.upload.recordForExpectedOwner
 import com.openlattice.chronicle.services.usage.UsageOccurrenceIdentity
@@ -69,7 +73,7 @@ private val AndroidCollectionSource.snapshotQueue: UploadQueueTable?
         AndroidCollectionSource.BATTERY -> UploadQueueTable.BATTERY
         AndroidCollectionSource.CONNECTIVITY -> UploadQueueTable.CONNECTIVITY_STATE
         AndroidCollectionSource.DEVICE_SETTINGS -> UploadQueueTable.DEVICE_SETTINGS
-        AndroidCollectionSource.DEVICE_LIFECYCLE -> UploadQueueTable.USAGE
+        AndroidCollectionSource.DEVICE_LIFECYCLE -> UploadQueueTable.SYSTEM_EVENTS
         else -> null
     }
 
@@ -83,7 +87,7 @@ private val AndroidCollectionSource.snapshotQueue: UploadQueueTable?
  */
 internal object ResearchPersistenceGate :
     ResearchReadBarrier,
-    ResearchObservationGuards,
+    ResearchUsageGuards,
     ResearchStorageAdmission,
     ResearchAuthorizationStartup,
     ResearchOwnerAdmission,
@@ -111,7 +115,7 @@ internal object ResearchPersistenceGate :
 
     private fun retryInitialization(context: Context, epoch: Long) {
         if (epoch != initializationEpoch.get()) return
-        try {
+        recoverLocalFailure({
             initialize(context)
             if (EnrollmentSettings(context).isEnrolledOrThrow()) {
                 // Process start (also after Android revoked exact alarms, which kills the process and
@@ -126,7 +130,7 @@ internal object ResearchPersistenceGate :
                 initializationQueued.set(false)
                 initializationRetry = null
             }
-        } catch (error: Exception) {
+        }) { error ->
             if (epoch != initializationEpoch.get()) return
             Log.e(TAG, "Research authorization initialization will retry locally", error)
             val delay = (250L shl initializationAttempt.coerceAtMost(7)).coerceAtMost(30_000L)
@@ -139,9 +143,13 @@ internal object ResearchPersistenceGate :
     internal fun enqueueErasureReplay(context: Context) {
         if (!replayQueued.compareAndSet(false, true)) return
         executeAsync {
-            try { CollectionLoopCoordinator(context).replayPendingErasures() }
-            catch (error: Exception) { Log.e(TAG, "Research erasure replay will retry", error) }
-            finally { replayQueued.set(false) }
+            try {
+                recoverLocalFailure({ CollectionLoopCoordinator(context).replayPendingErasures() }) {
+                    Log.e(TAG, "Research erasure replay will retry", it)
+                }
+            } finally {
+                replayQueued.set(false)
+            }
         }
     }
 
@@ -169,7 +177,7 @@ internal object ResearchPersistenceGate :
         val owner = request.expectedOwner ?: return false
         val appContext = context.applicationContext
         var persisted = false
-        try {
+        runCatching {
             barrier.persistIf(
                 allowed = {
                     isSameActiveOwner(appContext, owner) && StorageAdmission.allowed(appContext) &&
@@ -187,7 +195,8 @@ internal object ResearchPersistenceGate :
                     }
                 },
             )
-        } catch (error: Exception) {
+        }.onFailure { error ->
+            if (error !is Exception) throw error
             // The outer transaction must roll back before its caller records the loss.
             if (runCatching { ChronicleDb.getInstance(appContext).inTransaction() }.getOrDefault(false)) throw error
             Log.e(TAG, "Research write admission failed", error)
@@ -198,17 +207,17 @@ internal object ResearchPersistenceGate :
     }
 
     /** Enrolled on this device and not withdrawn, whatever the server-side participation status. */
-    fun isEnrolledIgnoringStatus(context: Context): Boolean = try {
+    fun isEnrolledIgnoringStatus(context: Context): Boolean = recoverLocalFailure({
         isActiveEnrollmentOrThrow(context.applicationContext, request = EnrollmentAdmissionRequest.ANY_PARTICIPATION_STATUS)
-    } catch (error: Exception) {
+    }) { error ->
         Log.e(TAG, "Enrollment check failed", error)
         false
     }
 
     /** Fail-closed one-active-study predicate shared by callbacks and participant controls. */
-    fun isActiveEnrollment(context: Context): Boolean = try {
+    fun isActiveEnrollment(context: Context): Boolean = recoverLocalFailure({
         isActiveEnrollmentOrThrow(context.applicationContext)
-    } catch (error: Exception) {
+    }) { error ->
         Log.e(TAG, "Active-enrollment check failed", error)
         false
     }
@@ -221,8 +230,10 @@ internal object ResearchPersistenceGate :
                       resolved: (() -> Boolean)? = null, stopAction: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             executeAsync {
-                try { stop(operation, completed, resolved, stopAction) }
-                catch (error: Exception) { Log.e(TAG, "Queued research mutation failed", error) }
+                runCatching { stop(operation, completed, resolved, stopAction) }.onFailure {
+                    if (it !is Exception) throw it
+                    Log.e(TAG, "Queued research mutation failed", it)
+                }
             }
             return
         }
@@ -239,40 +250,50 @@ internal object ResearchPersistenceGate :
             return
         }
         barrier.stop(operation?.kind?.cancelsAdmittedUploads == true) {
-            if ((stopDepth.get() ?: 0) == 0) attributedFailure.remove()
-            val previous = operationStack.get()
-            val tagged = operation?.takeIf { it.kind != PrivacyOperationKind.LOCAL_STORE }
-            val effective = tagged ?: previous
-            operationStack.set(effective)
-            stopDepth.set((stopDepth.get() ?: 0) + 1)
-            try {
-                stopAction()
-                if (stopDepth.get() == 1) authorizationContext?.let {
-                    // After every mutation, under the write side: a hard stop clears what is queued before any
-                    // upload can be admitted again, including after a process death between mark and clear.
-                    CollectionHardStop.enforce(it)
-                    publishAuthorization(it)
-                }
-                if (completed()) {
-                    if (tagged != null) { failedOperations.remove(tagged); failureResolvers.remove(tagged) }
-                    if (stopDepth.get() == 1) failedOperations.remove(untaggedFailure)
-                }
-                if (stopDepth.get() == 1) failureResolvers.entries.removeIf { (failed, check) ->
-                    runCatching(check).getOrDefault(false).also { if (it) failedOperations.remove(failed) }
-                }
-            } catch (error: Exception) {
-                if (isStorageFailure(error) && attributedFailure.get() !== error) {
-                    failedOperations.add(effective ?: untaggedFailure)
-                    if (effective != null && effective == tagged && resolved != null) failureResolvers[effective] = resolved
-                    attributedFailure.set(error)
-                    authorization = authorization.copy(accepted = emptySet(), admission = OwnerAdmission.Refused.PERSISTENCE_CLOSED)
-                }
-                throw error
-            } finally {
-                stopDepth.set((stopDepth.get() ?: 1) - 1)
-                operationStack.set(previous)
-            }
+            mutate(operation, completed, resolved, stopAction)
         }
+    }
+}
+
+private fun mutate(operation: PrivacyOperation?, completed: () -> Boolean, resolved: (() -> Boolean)?,
+                   stopAction: () -> Unit) {
+    if ((stopDepth.get() ?: 0) == 0) attributedFailure.remove()
+    val previous = operationStack.get()
+    val tagged = operation?.takeIf { it.kind != PrivacyOperationKind.LOCAL_STORE }
+    val effective = tagged ?: previous
+    operationStack.set(effective)
+    stopDepth.set((stopDepth.get() ?: 0) + 1)
+    try {
+        runCatching {
+            stopAction()
+            finishMutation(tagged, completed)
+        }.onFailure { error ->
+            if (error is Exception && ResearchPersistenceGate.isStorageFailure(error) && attributedFailure.get() !== error) {
+                failedOperations.add(effective ?: untaggedFailure)
+                if (effective != null && effective == tagged && resolved != null) failureResolvers[effective] = resolved
+                attributedFailure.set(error)
+                authorization = authorization.copy(accepted = emptySet(), admission = OwnerAdmission.Refused.PERSISTENCE_CLOSED)
+            }
+        }.getOrThrow()
+    } finally {
+        stopDepth.set((stopDepth.get() ?: 1) - 1)
+        operationStack.set(previous)
+    }
+}
+
+private fun finishMutation(tagged: PrivacyOperation?, completed: () -> Boolean) {
+    if (stopDepth.get() == 1) authorizationContext?.let {
+        // After every mutation, under the write side: a hard stop clears what is queued before any
+        // upload can be admitted again, including after a process death between mark and clear.
+        CollectionHardStop.enforce(it)
+        publishAuthorization(it)
+    }
+    if (completed()) {
+        if (tagged != null) { failedOperations.remove(tagged); failureResolvers.remove(tagged) }
+        if (stopDepth.get() == 1) failedOperations.remove(untaggedFailure)
+    }
+    if (stopDepth.get() == 1) failureResolvers.entries.removeIf { (failed, check) ->
+        runCatching(check).getOrDefault(false).also { if (it) failedOperations.remove(failed) }
     }
 }
 
@@ -306,12 +327,13 @@ internal sealed interface ResearchObservationGuards {
     }
 
     /** Immutable capture; callbacks read only the published snapshot, never Room or the gate. */
-    fun captureObservation(context: Context, moduleId: AndroidCollectionSource?): CollectionPersistenceGuard {
+    fun captureObservation(context: Context, moduleId: AndroidCollectionSource?,
+                           queue: UploadQueueTable? = moduleId?.snapshotQueue): CollectionPersistenceGuard {
         authorizationContext = context.applicationContext
         val snapshot = authorization
         return ObservationToken(context.applicationContext, moduleId, snapshot.ownerKey,
             if (moduleId == null) snapshot.totalGeneration else snapshot.generations[moduleId] ?: -1,
-            !persistenceFailureClosed && snapshot.active && (moduleId == null || moduleId in snapshot.accepted), snapshot.settingsVersion)
+            !persistenceFailureClosed && snapshot.active && (moduleId == null || moduleId in snapshot.accepted), snapshot.settingsVersion, queue)
     }
 
     /**
@@ -332,44 +354,6 @@ internal sealed interface ResearchObservationGuards {
         return ObservationToken(context.applicationContext, moduleId, snapshot.ownerKey,
             snapshot.generations[moduleId] ?: -1, !persistenceFailureClosed && snapshot.active && studyEnabled, snapshot.settingsVersion)
     }
-
-    /**
-     * Optional fields are projected inside insertion's read lease by the decision that held when each
-     * event was captured: a field is kept only where its module's scope admits the event time (floor,
-     * pauses, and the module's own stopped intervals). Turning a field off therefore never strips it
-     * from unread history captured while it was on, and never attaches it to history captured after.
-     */
-    fun usageSink(context: Context): UsageEventSink = ResearchPersistenceGate.withReadLease {
-        val usage = captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
-        UsageEventSink(
-            ChronicleDb.getInstance(context).queueEntryData(), persistenceGuard = usage,
-            prepareEntries = { entries ->
-                val activityScope = observationScope(context, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS)
-                val userScope = observationScope(context, AndroidCollectionSource.USER_IDENTIFICATION)
-                val scope = usageScopeForWrite(context)
-                entries.mapNotNull { entry ->
-                    val samples = JsonSerializer.deserializeQueueEntry(entry.data).filterNot { sample ->
-                        sample is ExtractedUsageEvent && scope.suspends(sample.timestamp.toInstant().toEpochMilli())
-                    }.map { sample ->
-                        if (sample is ExtractedUsageEvent) {
-                            val time = sample.timestamp.toInstant().toEpochMilli()
-                            sample.copy(
-                                activityClass = sample.activityClass.takeIf { activityScope?.admits(time) == true },
-                                user = sample.user.takeIf { userScope?.admits(time) == true }.orEmpty(),
-                            )
-                        } else sample
-                    }
-                    if (samples.isEmpty()) null else QueueEntry(entry.writeTimestamp, entry.id,
-                        JsonSerializer.serializeQueueEntry(samples))
-                }
-            },
-        )
-    }
-
-    /** Recovery can close admission during a write lease. A missing scope must abort the usage checkpoint. */
-    fun usageScopeForWrite(context: Context): ObservationScope =
-        observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
-            ?: throw IOException("Usage capture scope closed during persistence")
 
     /** A DE registration already accepted these RAM entries; HOLD does not revoke its epoch. */
     fun guardForRetainedRegistration(context: Context, module: AndroidCollectionSource, stamp: String?,
@@ -395,16 +379,127 @@ internal sealed interface ResearchObservationGuards {
      * intervals are read from the fence on each call, which places them on the phone's clock as it is now: a copy kept
      * from the last publication stays where the clock was then (4 Dec: two hours behind after a manual step).
      */
-    fun observationScope(context: Context, module: AndroidCollectionSource): ObservationScope? {
+    fun observationScope(context: Context, module: AndroidCollectionSource, live: Boolean = false): ObservationScope? {
         authorizationContext = context.applicationContext
         val snapshot = authorization
         val key = snapshot.ownerKey ?: return null
         if (!snapshot.active || persistenceFailureClosed) return null
         val generation = snapshot.generations[module] ?: return null
         val fence = ResearchErasureFence(context)
-        return ObservationScope("$key:$generation", fence.floor(module), fence.suspendedIntervals(module))
+        return ObservationScope("$key:$generation", fence.floor(module), fence.suspendedIntervals(module, live))
     }
 }
+
+internal sealed interface ResearchUsageGuards : ResearchObservationGuards {
+    /**
+     * The App Usage writer of `dataQueue`. Inside insertion's read lease each row is kept only when its usage-log type
+     * belongs to App Usage (contract section 2, [usageLogSource]) and the capture scope does not suspend its time; the
+     * row keeps the service class on types 19/20 only and no user label. Rows of the other owners (System Events,
+     * Settings History, Notifications, In-App Sections) are written to their own queues by [routeUsageRows] before
+     * this writer sees the rest.
+     */
+    fun usageSink(context: Context): UsageEventSink = ResearchPersistenceGate.withReadLease {
+        val usage = captureObservation(context, AndroidCollectionSource.USAGE_EVENTS)
+        UsageEventSink(
+            ChronicleDb.getInstance(context).queueEntryData(), persistenceGuard = usage,
+            prepareEntries = { entries ->
+                val scope = usageScopeForWrite(context)
+                val originalChronicle = StudyPhoneSettings.originalChronicle(context)
+                entries.mapNotNull { entry ->
+                    val samples = JsonSerializer.deserializeQueueEntry(entry.data).mapNotNull project@{ sample ->
+                        if (sample is ExtractedUsageEvent) {
+                            val time = sample.timestamp.toInstant().toEpochMilli()
+                            if (scope.suspends(time) ||
+                                !admitsUsageEvent(sample.eventType, time, emptyMap(), originalChronicle)) {
+                                return@project null
+                            }
+                            sample.asAppUsageRow(originalChronicle)
+                        } else sample
+                    }
+                    if (samples.isEmpty()) null else QueueEntry(entry.writeTimestamp, entry.id,
+                        JsonSerializer.serializeQueueEntry(samples))
+                }
+            },
+        )
+    }
+
+    /** The scopes of every data type a usage-log read can feed, App Usage included, read inside the write lease. */
+    fun usageOwnerScopes(context: Context): Map<AndroidCollectionSource, ObservationScope?> =
+        usageLogReaders.associateWith { module ->
+            if (DistributionModulePolicy.supports(module)) observationScope(context, module) else null
+        }
+
+    /**
+     * The usage-log read's scope: App Usage's key (the poll cursor and occurrence identities stay keyed by it) with the
+     * times at least one collecting reader ([usageLogReaders]) admits, so the poll runs while any of them is on and not
+     * only App Usage. Each row is still kept only where its own type admits it ([routeUsageRows], [usageSink]).
+     * Null when no reader collects or admission is closed.
+     */
+    fun usageReaderScope(context: Context): ObservationScope? {
+        val key = observationScope(context, AndroidCollectionSource.USAGE_EVENTS)?.key ?: return null
+        val accepted = authorization.accepted
+        val scopes = usageLogReaders.filter { it in accepted && DistributionModulePolicy.supports(it) }
+            .mapNotNull { observationScope(context, it) }
+        return readerScope(key, scopes)
+    }
+
+    /** [usageReaderScope] inside the write lease; a closed scope aborts the usage checkpoint. */
+    fun usageReaderScopeForWrite(context: Context): ObservationScope =
+        usageReaderScope(context) ?: throw IOException("Usage-log reader scope closed during persistence")
+
+    /** Recovery can close admission during a write lease. A missing scope must abort the usage checkpoint. */
+    fun usageScopeForWrite(context: Context): ObservationScope =
+        observationScope(context, AndroidCollectionSource.USAGE_EVENTS)
+            ?: throw IOException("Usage capture scope closed during persistence")
+}
+
+/** The data types other than App Usage that own usage-log rows (contract section 2), plus In-App Sections. */
+internal val usageEventSources = listOf(
+    AndroidCollectionSource.DEVICE_LIFECYCLE, AndroidCollectionSource.DEVICE_SETTINGS,
+    AndroidCollectionSource.NOTIFICATIONS, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS,
+)
+
+/** Every data type whose rows come from Android's usage log: App Usage and [usageEventSources]. */
+internal val usageLogReaders = listOf(AndroidCollectionSource.USAGE_EVENTS) + usageEventSources
+
+/**
+ * One scope over [scopes] under [key]: the earliest floor, and suspended only where every scope refuses the time (its
+ * own suspension, or before its own floor). Null when [scopes] is empty.
+ */
+internal fun readerScope(key: String, scopes: List<ObservationScope>): ObservationScope? {
+    if (scopes.isEmpty()) return null
+    val floor = scopes.minOf { it.floorMillis }
+    val refused = scopes.map { scope ->
+        scope.suspended + listOfNotNull((Long.MIN_VALUE until scope.floorMillis).takeIf { scope.floorMillis > floor })
+    }
+    return ObservationScope(key, floor, refused.reduce(::intersectRanges))
+}
+
+private fun intersectRanges(a: List<LongRange>, b: List<LongRange>): List<LongRange> =
+    a.flatMap { x -> b.mapNotNull { y -> (maxOf(x.first, y.first)..minOf(x.last, y.last)).takeUnless(LongRange::isEmpty) } }
+
+/**
+ * Whether a usage-log row of [type] captured at [at] is stored: App Usage rows always (the capture scope decides
+ * them), rows of another owner only where that owner's scope admits the time, unknown types never.
+ */
+internal fun admitsUsageEvent(
+    type: Int,
+    at: Long,
+    scopes: Map<AndroidCollectionSource, ObservationScope?>,
+    originalChronicle: Boolean = false,
+): Boolean {
+    val source = usageLogSource(type, originalChronicle) ?: return false
+    if (source == AndroidCollectionSource.USAGE_EVENTS) return true
+    return scopes[source]?.admits(at) == true
+}
+
+/** An App Usage row as it is queued: the service class on 19/20 only, no activity class, no user label. */
+internal fun ExtractedUsageEvent.asAppUsageRow(originalChronicle: Boolean = false): ExtractedUsageEvent = copy(
+    activityClass = appUsageServiceClass(eventType, activityClass, originalChronicle),
+    user = "",
+    standbyBucket = standbyBucket.takeIf { eventType == 11 && !originalChronicle },
+    configurationChanges = null,
+)
 
 internal sealed interface ResearchStorageAdmission {
     /** Nonblocking failure boundary; called from MAIN as well as worker error handlers. */
@@ -468,6 +563,7 @@ internal sealed interface ResearchAuthorizationStartup {
         authorizationContext = context.applicationContext
         ResearchPersistenceGate.stop {
             migrateAccessLossEpisodes(context)
+            SilenceForm.migrate(context)
             CollectionLoopCoordinator(context).replayPendingErasures()
         }
     }
@@ -584,17 +680,14 @@ internal sealed interface ResearchParticipationTransitions {
             wasHardStopped = CollectionHardStop.applies(context)
             val settings = EnrollmentSettings(context)
             val previous = settings.getParticipationStatus()
-            val changed = previous != status
             // The durable mark gates uploads even if the process dies before counting and clearing.
             // Also finish any prior stop before accepting a same-enrollment resume.
             if (status == ParticipationStatus.NOT_ENROLLED) settings.setParticipationStatus(status)
             if (wasHardStopped || status == ParticipationStatus.NOT_ENROLLED) CollectionHardStop.clearResumable(context)
-            applyPublishedWindows(context, fence, windows, hardStop, expected.takeIf {
-                status == ParticipationStatus.ENROLLED || status == ParticipationStatus.PAUSED ||
-                    status == ParticipationStatus.COLLECTION_COMPLETED
-            })
-            if (status == ParticipationStatus.ENROLLED || status == ParticipationStatus.PAUSED ||
-                status == ParticipationStatus.COLLECTION_COMPLETED) {
+            val retainsCaptures = status == ParticipationStatus.ENROLLED || status == ParticipationStatus.PAUSED ||
+                status == ParticipationStatus.COLLECTION_COMPLETED
+            applyPublishedWindows(context, fence, windows, hardStop, expected.takeIf { retainsCaptures })
+            if (retainsCaptures) {
                 ChronicleDb.getInstance(context).applySensorCutoff(expected, purgeCutoff, ServerClock.of(context))
             }
             // The poll just measured the server's clock: an acceptance timed only on this phone gets its server time.
@@ -604,29 +697,37 @@ internal sealed interface ResearchParticipationTransitions {
                 ServerRelease.resendRefusedRows(context, ChronicleDb.getInstance(context), fence.queuedCaptureWindows(),
                     expected, release)
             }
-            if (status != ParticipationStatus.NOT_ENROLLED) settings.setParticipationStatus(status)
-            if (status != ParticipationStatus.ENROLLED) {
-                synchronized(REMINDER_SCHEDULE_LOCK) {
-                    settings.getMobileReminderRequestCodes().forEach {
-                        cancelReminderByRequestCode(context, it)
-                    }
-                }
-            }
-            if (changed) fence.settingsChanged()
-            CollectionLoopCoordinator(context).collectorRuntime.updateSensorService()
-            // The monitor's one owner on a status change: a status it does not survive stops it, and ENROLLED or PAUSED after
-            // one starts it again, or marks it deferred until Chronicle is opened (Android 12+ refuses a background start).
-            if (participationRetainsServices(status) != participationRetainsServices(previous)) {
-                DeviceUnlockMonitoringService.reconcile(context)
-            }
-            if (changed && status == ParticipationStatus.ENROLLED) {
-                EnrolledWork.refreshSensorAvailability(context)
-            }
+            updateParticipationServices(context, settings, previous, status, fence)
             applied = true
         }
         // A re-enrollment after Mark not enrolled schedules what the hard stop cancelled.
         if (applied) CollectionHardStop.resumeWorkIfLifted(context, wasHardStopped)
         return applied
+    }
+
+    private fun updateParticipationServices(
+        context: Context, settings: EnrollmentSettings, previous: ParticipationStatus?, status: ParticipationStatus,
+        fence: ResearchErasureFence,
+    ) {
+        val changed = previous != status
+        if (status != ParticipationStatus.NOT_ENROLLED) settings.setParticipationStatus(status)
+        if (status != ParticipationStatus.ENROLLED) {
+            synchronized(REMINDER_SCHEDULE_LOCK) {
+                settings.getMobileReminderRequestCodes().forEach {
+                    cancelReminderByRequestCode(context, it)
+                }
+            }
+        }
+        if (changed) fence.settingsChanged()
+        CollectionLoopCoordinator(context).collectorRuntime.updateSensorService()
+        // The monitor's one owner on a status change: a status it does not survive stops it, and ENROLLED or PAUSED after
+        // one starts it again, or marks it deferred until Chronicle is opened (Android 12+ refuses a background start).
+        if (participationRetainsServices(status) != participationRetainsServices(previous)) {
+            DeviceUnlockMonitoringService.reconcile(context)
+        }
+        if (changed && status == ParticipationStatus.ENROLLED) {
+            EnrolledWork.refreshSensorAvailability(context)
+        }
     }
 
     /** Stores the windows alone, before the last usage poll of an enrollment that is stopping. */
@@ -751,6 +852,7 @@ private class ObservationToken(
     val generation: Long,
     val accepted: Boolean,
     val settingsVersion: Int?,
+    private val captureQueue: UploadQueueTable? = module?.snapshotQueue,
 ) : CollectionPersistenceGuard {
     private val observedAt = SystemClock.elapsedRealtime()
 
@@ -761,7 +863,7 @@ private class ObservationToken(
      */
     val snapshotCapture: Pair<UploadQueueTable, CaptureClockEvidence>?
         get() {
-            val queue = module?.snapshotQueue ?: return null
+            val queue = captureQueue ?: return null
             val clock = ServerClock.of(context)
             val admitted = clock.captureTimeEvidenceAt(observedAt) ?: return null
             val written = clock.captureTimeEvidenceAt(SystemClock.elapsedRealtime())

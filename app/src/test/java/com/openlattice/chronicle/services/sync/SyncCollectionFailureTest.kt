@@ -1,5 +1,7 @@
 package com.openlattice.chronicle.services.sync
 
+import com.openlattice.chronicle.collection.state.CollectionGate
+import com.openlattice.chronicle.collection.state.usageLogReaders
 import android.app.AppOpsManager
 import android.app.Application
 import android.app.usage.UsageEvents
@@ -135,7 +137,12 @@ class SyncCollectionFailureTest {
             FailingUsageProvider.queried = false
             calls.clear()
             server().use { runSync() }
-            assertFalse("$usage usage was read from Android", FailingUsageProvider.queried)
+            // The usage log is still read for another accepted type that reads it (System Events in the research
+            // build), never for App Usage itself: no App Usage row is queued.
+            val otherReader = usage == ParticipantDecision.UNDECIDED && onPersistenceWorker {
+                usageLogReaders.any { it != AndroidCollectionSource.USAGE_EVENTS && CollectionGate.collects(context, it) }
+            }
+            assertEquals("$usage usage was read from Android", otherReader, FailingUsageProvider.queried)
             assertEquals(0, onPersistenceWorker { ChronicleDb.getInstance(context).queueEntryData().getSize() })
             if (usage == ParticipantDecision.DECLINED) {
                 assertTrue(calls.toString(), calls.none { it.startsWith("upload") })

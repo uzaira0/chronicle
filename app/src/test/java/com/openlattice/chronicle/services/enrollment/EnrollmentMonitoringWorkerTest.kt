@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -16,6 +17,7 @@ import com.openlattice.chronicle.audit.AuditStores
 import com.openlattice.chronicle.audit.auditWorkerParameters
 import com.openlattice.chronicle.audit.studyApi
 import com.openlattice.chronicle.collection.state.BackgroundPersistenceRule
+import com.openlattice.chronicle.collection.state.LocalSourceIdMigration
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.data.MobileParticipationStatus
@@ -39,6 +41,7 @@ import java.time.ZoneOffset
 import java.util.Collections
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,6 +86,24 @@ class EnrollmentMonitoringWorkerTest {
     private fun status(value: ParticipationStatus) = MobileParticipationStatus(value, OffsetDateTime.now(ZoneOffset.UTC))
     private fun monitor() = onPersistenceWorker { EnrollmentMonitoringWorker(context, auditWorkerParameters()).doWork() }
     private fun participation() = onPersistenceWorker { EnrollmentSettings(context).getParticipationStatus() }
+
+    @Test fun unreadablePendingErasuresBlockAdmissionAndPolling() {
+        val fence = context.getSharedPreferences(LocalSourceIdMigration.ERASURE_FENCE_PREFS, Context.MODE_PRIVATE)
+        assertTrue(fence.edit().putString("pending", "unreadable").commit())
+        server { status(ParticipationStatus.PAUSED) }
+        assertFalse(onPersistenceWorker { ResearchPersistenceGate.isActiveEnrollment(context) })
+        assertEquals(ListenableWorker.Result.success(), monitor())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun unreadableSettingsGenerationFailsThePollWithoutChangingParticipation() {
+        val fence = context.getSharedPreferences(LocalSourceIdMigration.ERASURE_FENCE_PREFS, Context.MODE_PRIVATE)
+        assertTrue(fence.edit().putString("settings_generation", "unreadable").commit())
+        server { status(ParticipationStatus.PAUSED) }
+        assertEquals(ListenableWorker.Result.failure(), monitor())
+        assertTrue(calls.isEmpty())
+        assertEquals(ParticipationStatus.ENROLLED, participation())
+    }
 
     @Test fun aStatusWithoutAnAdvertisementRetiresThePreviousBurstCapability() {
         onPersistenceWorker {

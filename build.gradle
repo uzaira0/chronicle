@@ -36,6 +36,20 @@ allprojects {
 
     dependencies.components.all(rootProject.guavaPinMetadataRule)
 
+    // AGP's Commons Compress 1.27.1 requests Lang 3.16.0. Fix the dependency before
+    // resolution so detached tool configurations get the same pin as UTP and the app.
+    dependencies.components.all { details ->
+        details.allVariants { variant ->
+            variant.withDependencies { deps ->
+                deps.findAll { it.group == 'org.apache.commons' && it.name == 'commons-lang3' &&
+                    it.versionConstraint.requiredVersion == '3.16.0' }.each { dep ->
+                    dep.version { require('3.20.0') }
+                    dep.because('Align Android tooling with the patched Commons Lang runtime')
+                }
+            }
+        }
+    }
+
     // Jackson annotations remain source-level metadata in chronicle-models. The Android app
     // excludes Jackson's parser/databind runtime and uses a Kotlin-aware Moshi boundary.
     configurations.configureEach {

@@ -18,4 +18,6 @@ data class ConnectivityStateSampleEntry(
     val connected: Boolean,
     val metered: Boolean?,
     val validated: Boolean?,
+    /** Airplane mode at the reading (Connection Status, 19 Dec; SEPARATED_TYPES_MIGRATION). */
+    val airplaneMode: Boolean? = null,
 )

@@ -19,6 +19,10 @@ class QueuePayloadBytesTest {
                         Float::class -> 0f
                         Double::class -> 0.0
                         Boolean::class -> false
+                        // Room embeds the detail's fields as columns of the row; fill the one under test.
+                        DiagnosticDetail::class -> DiagnosticDetail::class.primaryConstructor!!.let { detail ->
+                            detail.callBy(detail.parameters.filter { it.name == column }.associateWith { payload })
+                        }
                         // A TEXT enum column is stored by name; it has a fixed set of values, not a payload.
                         else -> (classifier as? KClass<*>)?.java?.enumConstants?.last()
                             ?: error("Unhandled entity field: $parameter")
@@ -26,7 +30,8 @@ class QueuePayloadBytesTest {
                 }
                 val row = constructor.callBy(values)
                 val expected = values.entries.filter { it.key.name in table.growableColumns }
-                    .sumOf { (_, value) -> ((value as? Enum<*>)?.name ?: value as? String).orEmpty().toByteArray().size.toLong() }
+                    .sumOf { (_, value) -> ((value as? Enum<*>)?.name ?: value as? String).orEmpty().toByteArray().size.toLong() } +
+                    if (values.values.any { it is DiagnosticDetail && it != DiagnosticDetail() }) payload.toByteArray().size.toLong() else 0L
                 assertEquals("${table.tableName}.$column", expected, count(row))
             }
         }
@@ -48,6 +53,11 @@ class QueuePayloadBytesTest {
             Counter(UploadQueueTable.CONNECTIVITY_STATE, ConnectivityStateSampleEntry::class, ConnectivityStateSampleEntry::persistedPayloadBytes),
             Counter(UploadQueueTable.APP_NETWORK_USAGE, AppNetworkUsageSampleEntry::class, AppNetworkUsageSampleEntry::persistedPayloadBytes),
             Counter(UploadQueueTable.DEVICE_SETTINGS, DeviceSettingsSampleEntry::class, DeviceSettingsSampleEntry::persistedPayloadBytes),
+            Counter(UploadQueueTable.SYSTEM_EVENTS, SystemEventSampleEntry::class, SystemEventSampleEntry::persistedPayloadBytes),
+            Counter(UploadQueueTable.IN_APP_SECTIONS, InAppSectionSampleEntry::class, InAppSectionSampleEntry::persistedPayloadBytes),
+            Counter(UploadQueueTable.NOTIFICATIONS, NotificationSampleEntry::class, NotificationSampleEntry::persistedPayloadBytes),
+            Counter(UploadQueueTable.SHARED_DEVICE_USE, SharedDeviceUseSampleEntry::class,
+                SharedDeviceUseSampleEntry::persistedPayloadBytes),
             Counter(UploadQueueTable.DIAGNOSTICS, UploadDiagnosticEntity::class, UploadDiagnosticEntity::persistedPayloadBytes),
         )
         // Usage BLOBs split in StorageQueue; quarantine BLOBs use incremental chunk reads.

@@ -60,7 +60,8 @@ class OrientationOnePageTest(private val module: AndroidCollectionSource, privat
 
         val label = CollectionConsentCopy.label(activity, module)
         val requirement = activity.getString(if (required) R.string.orientation_required else R.string.orientation_optional)
-        assertEquals("1 of 1 · $requirement", text(activity, R.id.orientationStep))
+        assertEquals(activity.getString(R.string.orientation_action_title) + " · 1 of 1", text(activity, R.id.orientationStep))
+        assertEquals(requirement, text(activity, R.id.orientationPill))
         assertEquals(label, text(activity, R.id.orientationTitle))
         assertEquals(activity.getString(if (required) R.string.orientation_required_detail else R.string.orientation_optional_detail),
             text(activity, R.id.orientationRequirementDetail))

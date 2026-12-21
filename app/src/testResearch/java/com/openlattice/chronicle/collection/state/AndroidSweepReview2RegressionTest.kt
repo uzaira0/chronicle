@@ -25,6 +25,7 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
@@ -249,7 +250,7 @@ class AndroidSweepReview2RegressionTest {
         val replacement = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(),
             SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context, module)),
             ManualSensorRuntimeScheduler(false), collectionGate = { ResearchPersistenceGate.collectsNow(context, module) },
-            retainOnStop = true)
+            persistence = SensorPersistence(retainOnStop = true))
         assertEquals(0, replacement.bufferedCount)
         ResearchPersistenceGate.stop { consent(module) }
         replacement.flushBuffer()

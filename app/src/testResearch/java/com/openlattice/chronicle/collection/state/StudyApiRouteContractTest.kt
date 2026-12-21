@@ -75,7 +75,7 @@ class StudyApiRouteContractTest : ResearchErasureTestFixture() {
     }
 
     @Test fun acknowledgmentsUseTheStudyRoute() {
-        enrollWithSensorAvailability(enabled = true)
+        enrollWithHardwareSensor(enabled = true)
         consent(AndroidCollectionSource.BATTERY, ParticipantDecision.DECLINED)
         assertRoute(1) {
             onPersistenceWorker {
@@ -100,7 +100,7 @@ class StudyApiRouteContractTest : ResearchErasureTestFixture() {
     }
 
     @Test fun sensorSettingsUseTheStudyRoute() {
-        enrollWithSensorAvailability(enabled = true)
+        enrollWithHardwareSensor(enabled = true)
         SensorSettings(context).applyResolvedSensors(mapOf(
             AndroidSensorType.accelerometer to AndroidSensorSetting(sensors = setOf(AndroidSensorType.accelerometer)),
         ))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Play artifact contract before uploading or verifying a Play installation."""
+"""Check the Play artifact contract before uploading, promoting to the study track, or verifying a Play installation."""
 
 from __future__ import annotations
 
@@ -20,7 +20,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SUBMISSION = runpy.run_path(str(ROOT / "scripts/verify-play-submission.py"))
 MAXIMUM_UPLOADED_VERSION_CODE = "maximum_uploaded_version_code"
+# The platform commit the build with MAXIMUM_UPLOADED_VERSION_CODE was made from, for the server release gate.
+UPLOADED_PLATFORM_COMMIT = "uploaded_platform_commit"
 TRACK = "internal"
+# The closed testing track study phones are on. It is created by hand in the Play Console and has no default:
+# an unset name refuses a promotion. Test devices stay on TRACK, which gets every build.
+STUDY_TRACK = "study_track"
+STUDY_TRACK_VERSION_CODE = "study_track_version_code"
+STUDY_TRACK_PLATFORM_COMMIT = "study_track_platform_commit"
+STUDY_TRACK_MIN_SERVER_RELEASE = "study_track_min_server_release"
+# Tracks that are not a closed testing track for study phones: test devices, everyone, and open testing.
+NOT_A_STUDY_TRACK = {TRACK, "production", "beta"}
+# The oldest server release a build works with; the app compiles the same file in.
+FLOOR_FILE = "app/min-server-release.txt"
 COMPLETED = "completed"
 PACKAGE = "com.bcm.chronicle"
 PLAY_INSTALLER = "com.android.vending"
@@ -324,6 +336,14 @@ def refuse(errors: list[str]) -> None:
         raise SystemExit(1)
 
 
+def release_metadata_errors(manifest: dict, properties: dict[str, str]) -> list[str]:
+    errors = [f"{key}: artifact metadata differs from approval" for key in RELEASE_METADATA.values()
+              if manifest["metadata"].get(key) != properties[key]]
+    if manifest.get("packaged_registry_sha256") != properties["approved_module_registry_sha256"]:
+        errors.append("packaged registry differs from the approved checked-in registry")
+    return errors
+
+
 def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str, dict[str, str]]:
     properties_path = root / "store/play/privacy.properties"
     snapshot = properties_path.read_bytes()
@@ -347,11 +367,9 @@ def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str, dict[str, 
     if manifest is not None:
         registry_relative, _ = SUBMISSION["registry_contract"](properties)
         approved_hash = properties["approved_module_registry_sha256"]
-        if manifest.get("packaged_registry_sha256") != approved_hash or SUBMISSION["sha256"](root / registry_relative) != approved_hash:
+        if SUBMISSION["sha256"](root / registry_relative) != approved_hash:
             errors.append("packaged registry differs from the approved checked-in registry")
-        for key in RELEASE_METADATA.values():
-            if manifest["metadata"].get(key) != properties[key]:
-                errors.append(f"{key}: artifact metadata differs from approval")
+        errors.extend(release_metadata_errors(manifest, properties))
     try:
         SUBMISSION["verify"](root)
     except (SystemExit, OSError, ValueError, KeyError, StopIteration) as error:
@@ -369,15 +387,13 @@ def check(aab: Path, root: Path = ROOT) -> tuple[dict[str, str], str, dict[str, 
     return properties, digest, manifest["metadata"]
 
 
-def record_uploaded_version(path: Path, version: int) -> None:
-    current = SUBMISSION["read_properties"](path)
-    maximum = max(version, int(current[MAXIMUM_UPLOADED_VERSION_CODE]))
-    updated, count = re.subn(
-        rf"(?m)^[ \t]*{MAXIMUM_UPLOADED_VERSION_CODE}[ \t]*=.*$",
-        f"{MAXIMUM_UPLOADED_VERSION_CODE}={maximum}", path.read_text(encoding="utf-8"),
-    )
-    if count != 1:
-        raise ValueError(f"expected exactly one {MAXIMUM_UPLOADED_VERSION_CODE}")
+def record_properties(path: Path, values: dict[str, str]) -> None:
+    """Replace the value of each named key, which the file must already hold exactly once, in one atomic write."""
+    updated = path.read_text(encoding="utf-8")
+    for key, value in values.items():
+        updated, count = re.subn(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=.*$", lambda _: f"{key}={value}", updated)
+        if count != 1:
+            raise ValueError(f"expected exactly one {key}")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
@@ -392,10 +408,17 @@ def record_uploaded_version(path: Path, version: int) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def check_usage_upload_contract(metadata: dict[str, str]) -> None:
-    test = ROOT.parent / "tests/security/android-usage-wire-contract.py"
-    if not test.is_file():
-        raise ValueError("Play upload requires the platform checkout for the usage contract test")
+def record_uploaded_version(path: Path, version: int, platform_commit: str | None = None) -> None:
+    current = SUBMISSION["read_properties"](path)
+    previous = int(current[MAXIMUM_UPLOADED_VERSION_CODE])
+    values = {MAXIMUM_UPLOADED_VERSION_CODE: str(max(version, previous))}
+    if platform_commit is not None and version >= previous:
+        values[UPLOADED_PLATFORM_COMMIT] = platform_commit
+    record_properties(path, values)
+
+
+def signed_source_pins(metadata: dict[str, str]) -> dict[str, str]:
+    """The commits a bundle was built from, as its signed base manifest records them."""
     pins = {}
     for key in SOURCE_METADATA.values():
         value = metadata.get(key)
@@ -403,18 +426,142 @@ def check_usage_upload_contract(metadata: dict[str, str]) -> None:
         if match is None:
             raise ValueError(f"Signed Play base manifest lacks a full Git SHA for {key}")
         pins[key] = match[1]
+    return pins
+
+
+def replay_android_requests(pins: dict[str, str], *servers: str) -> None:
+    test = ROOT.parent / "tests/security/android-wire-contract.py"
+    if not test.is_file():
+        raise ValueError("Play requires the platform checkout for the Android request replay")
     subprocess.run([
-        sys.executable, "-B", str(test), "--client-revision", pins["platform_commit"], "--server-revision", pins["platform_commit"],
+        sys.executable, "-B", str(test), "--client-revision", pins["platform_commit"], *servers,
         "--android-revision", pins["android_commit"], "--android-tree", pins["android_tree"],
         "--api-revision", pins["api_commit"], "--models-revision", pins["models_commit"],
     ], check=True)
 
 
+def check_candidate_upload_contract(metadata: dict[str, str]) -> None:
+    """Internal devices use the candidate server pinned by the build, even before publication."""
+    pins = signed_source_pins(metadata)
+    replay_android_requests(pins, "--server-revision", pins["platform_commit"])
+
+
+def study_track(properties: dict[str, str]) -> str:
+    track = properties.get(STUDY_TRACK, "")
+    if not track:
+        raise ValueError(f"{STUDY_TRACK} is not set in store/play/privacy.properties: set it to the name of the "
+                         "closed testing track created in the Play Console for study phones. "
+                         "Move all study accounts off Internal and verify both tester lists before uploading.")
+    if track.lower() in NOT_A_STUDY_TRACK:
+        raise ValueError(f"{STUDY_TRACK}={track} is not a closed testing track for study phones")
+    return track
+
+
+def server_floor(pins: dict[str, str]) -> str:
+    """The oldest server release the build works with, read from the Android commit it was built from."""
+    try:
+        floor = run("git", "-C", str(ROOT), "show", f"{pins['android_commit']}:{FLOOR_FILE}").strip()
+    except subprocess.CalledProcessError:
+        floor = ""
+    if not floor:
+        raise ValueError(f"This build names no oldest server release ({FLOOR_FILE} is not in its Android commit), "
+                         "so it cannot go to study phones")
+    return floor
+
+
+def check_published_release_contract(pins: dict[str, str]) -> None:
+    """Study track: every published server release from the build's floor to the newest must take every request.
+
+    Study phones run against published servers. The replay refuses when the floor is not a published release, and
+    when any published release from the floor up has no route for a request or refuses a body."""
+    replay_android_requests(pins, "--published-from-floor")
+
+
+def completed_on(track: dict, version: int) -> bool:
+    return any(release.get("status") == COMPLETED and str(version) in release.get("versionCodes", [])
+               for release in track.get("releases", []))
+
+
+def promote(service_account_json: Path, aab: Path) -> None:
+    """Put a build that is already on the internal track on the study track.
+
+    The bundle is the one that was uploaded: its signed manifest names the build and the commits it was made from,
+    and Play must hold a bundle with the same version code and SHA-256."""
+    properties_path = ROOT / "store/play/privacy.properties"
+    properties = SUBMISSION["verify"](ROOT, for_study=True)
+    track = study_track(properties)
+    digest = SUBMISSION["sha256"](aab)
+    manifest = bundle_manifest(aab)
+    package = properties["package_name"]
+    version = manifest["version_code"]
+    expected_signer = properties["upload_certificate_sha256"].upper()
+    if manifest["package_name"] != package:
+        raise ValueError(f"package_name: expected {package}, actual {manifest['package_name']}")
+    if signer_certificates(aab) != {expected_signer}:
+        raise ValueError("The bundle is not signed with the upload certificate")
+    if version > int(properties[MAXIMUM_UPLOADED_VERSION_CODE]):
+        raise ValueError(f"versionCode {version} was never uploaded to the {TRACK} track; upload it there first")
+    errors = release_metadata_errors(manifest, properties)
+    for key in ("version_code", "version_name"):
+        if str(manifest[key]) != properties[key]:
+            errors.append(f"{key} differs from the approved build")
+    if errors:
+        raise ValueError(", ".join(errors))
+    pins = signed_source_pins(manifest["metadata"])
+    floor = server_floor(pins)
+    check_published_release_contract(pins)
+    if SUBMISSION["sha256"](aab) != digest:
+        raise ValueError("AAB changed during the published-release replay")
+    if SUBMISSION["verify"](ROOT, for_study=True) != properties:
+        raise ValueError("privacy.properties changed during the published-release replay")
+    # Only now are Google's client libraries and the credentials needed, and only the locked ones.
+    require_locked_client_libraries()
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    credentials = service_account.Credentials.from_service_account_file(
+        str(service_account_json), scopes=["https://www.googleapis.com/auth/androidpublisher"],
+    )
+    edits = build("androidpublisher", "v3", credentials=credentials).edits()
+    edit_id = edits.insert(packageName=package, body={}).execute()["id"]
+    committed = False
+    try:
+        held = edits.bundles().list(packageName=package, editId=edit_id).execute().get("bundles", [])
+        if not any(int(bundle.get("versionCode", -1)) == version and bundle.get("sha256") == digest for bundle in held):
+            raise ValueError(f"Play holds no bundle with versionCode {version} and this AAB's SHA-256; "
+                             f"it was never uploaded to the {TRACK} track")
+        edits.tracks().update(
+            packageName=package, editId=edit_id, track=track,
+            body={"track": track, "releases": [{"name": manifest["version_name"],
+                  "versionCodes": [str(version)], "status": COMPLETED}]},
+        ).execute()
+        # A promotion must never cancel or resubmit an unrelated Play review.
+        edits.commit(packageName=package, editId=edit_id, changesInReviewBehavior="ERROR_IF_IN_REVIEW").execute()
+        committed = True
+    finally:
+        if not committed:
+            edits.delete(packageName=package, editId=edit_id).execute()
+    read_id = edits.insert(packageName=package, body={}).execute()["id"]
+    try:
+        current = edits.tracks().get(packageName=package, editId=read_id, track=track).execute()
+    finally:
+        edits.delete(packageName=package, editId=read_id).execute()
+    if not completed_on(current, version):
+        raise ValueError(f"committed versionCode {version} is absent from completed releases on {track}")
+    record_properties(properties_path, {STUDY_TRACK_VERSION_CODE: str(version),
+                                        STUDY_TRACK_PLATFORM_COMMIT: pins["platform_commit"],
+                                        STUDY_TRACK_MIN_SERVER_RELEASE: floor})
+    print(f"Verified completed {track} release: versionCode={version}, name={manifest['version_name']}")
+    print(f"Study phones on {track} now need server release {floor} or newer. Commit store/play/privacy.properties as "
+          f"\"Record Play {track} release {version}, needs server {floor}\".")
+
+
 def upload(service_account_json: Path, aab: Path) -> None:
     properties, digest, metadata = check(aab)
-    check_usage_upload_contract(metadata)
+    study = study_track(properties)
+    check_candidate_upload_contract(metadata)
     if SUBMISSION["sha256"](aab) != digest:
-        raise ValueError("AAB changed during the usage contract check")
+        raise ValueError("AAB changed during the candidate server replay")
     # Only upload needs Google's client libraries and credentials, and only the locked ones.
     require_locked_client_libraries()
     from google.oauth2 import service_account
@@ -430,6 +577,10 @@ def upload(service_account_json: Path, aab: Path) -> None:
     edit_id = edits.insert(packageName=package, body={}).execute()["id"]
     committed = False
     try:
+        # Track lookup confirms the name only. The operator checks membership in Play Console.
+        configured = edits.tracks().get(packageName=package, editId=edit_id, track=study).execute()
+        if configured.get("track") != study:
+            raise ValueError(f"Play did not return the configured {STUDY_TRACK}={study}. Check closed testing tracks.")
         bundle = edits.bundles().upload(
             packageName=package, editId=edit_id,
             media_body=MediaFileUpload(str(aab), mimetype="application/octet-stream"),
@@ -452,10 +603,9 @@ def upload(service_account_json: Path, aab: Path) -> None:
         track = edits.tracks().get(packageName=package, editId=read_id, track=TRACK).execute()
     finally:
         edits.delete(packageName=package, editId=read_id).execute()
-    if not any(release.get("status") == COMPLETED and str(version) in release.get("versionCodes", [])
-               for release in track.get("releases", [])):
+    if not completed_on(track, version):
         raise ValueError(f"committed versionCode {version} is absent from completed releases on {TRACK}")
-    record_uploaded_version(ROOT / "store/play/privacy.properties", version)
+    record_uploaded_version(ROOT / "store/play/privacy.properties", version, signed_source_pins(metadata)["platform_commit"])
     print(f"Verified completed {TRACK} release: versionCode={version}, name={properties['version_name']}")
 
 
@@ -503,6 +653,9 @@ def main() -> None:
     uploading = commands.add_parser("upload")
     uploading.add_argument("service_account_json", type=Path)
     uploading.add_argument("aab", type=Path)
+    promoting = commands.add_parser("promote", help=f"put a build from the {TRACK} track on the study track")
+    promoting.add_argument("service_account_json", type=Path)
+    promoting.add_argument("aab", type=Path, help="the bundle that was uploaded")
     commands.add_parser("verify-installed").add_argument("--serial", required=True)
     args = parser.parse_args()
     try:
@@ -510,6 +663,8 @@ def main() -> None:
             check(args.aab)
         elif args.command == "upload":
             upload(args.service_account_json, args.aab)
+        elif args.command == "promote":
+            promote(args.service_account_json, args.aab)
         else:
             verify_installed(args.serial)
     except Exception as error:

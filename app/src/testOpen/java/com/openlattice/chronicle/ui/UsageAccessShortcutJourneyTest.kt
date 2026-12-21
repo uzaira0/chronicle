@@ -114,7 +114,7 @@ class UsageAccessShortcutJourneyTest {
         shadowOf(app.packageManager).addActivityIfNotPresent(usageSettings)
         shadowOf(app.packageManager).addIntentFilterForActivity(usageSettings,
             IntentFilter(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply { addCategory(Intent.CATEGORY_DEFAULT) })
-        val accessCard = app.getString(R.string.overview_collection_status_access, "").substringAfter("\n\n")
+        val accessCard = app.getString(R.string.overview_collection_status_review)
 
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
@@ -130,7 +130,8 @@ class UsageAccessShortcutJourneyTest {
             val dataSharing = controller.shown()!!.requireView()
             val reviewAccess = app.getString(R.string.ds_review_access)
             awaitDashboardUi { dataSharing.buttons().any { it.text.toString() == reviewAccess } }
-            assertTrue(app.getString(R.string.ds_usage_access_needed) in dataSharing.texts())
+            val usageAccessLine = app.getString(R.string.ds_usage_access_multiple, "App Usage and In-App Sections")
+            assertTrue(dataSharing.texts().toString(), usageAccessLine in dataSharing.texts())
 
             generateSequence { shadowOf(controller.get()).nextStartedActivity }.toList()
             dataSharing.buttons().single { it.text.toString() == reviewAccess }.performClick()
@@ -151,7 +152,7 @@ class UsageAccessShortcutJourneyTest {
             // The participant taps the Overview tab.
             assertTrue(controller.get().findViewById<View>(R.id.nav_overview).performClick())
             assertTrue("the tap opens Overview at once", controller.shown() is OverviewFragment)
-            controller.awaitCard { it.startsWith("Collection status\n") && !it.endsWith(accessCard) }
+            controller.awaitCard { it == app.getString(R.string.overview_collection_status) }
             assertEquals(false, controller.get().findViewById<TextView>(R.id.overviewCollectionStatus).isClickable)
         } finally { controller.pause().stop().destroy() }
     }

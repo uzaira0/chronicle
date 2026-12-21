@@ -3,6 +3,7 @@ package com.openlattice.chronicle
 import android.content.Intent
 import android.view.View
 import android.widget.LinearLayout
+import androidx.core.view.descendants
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -24,7 +25,6 @@ import com.openlattice.chronicle.storage.QueueEntry
 import com.openlattice.chronicle.storage.SensorSampleEntry
 import com.openlattice.chronicle.storage.UserQueueEntry
 import org.hamcrest.CoreMatchers.containsString
-import org.hamcrest.CoreMatchers.not
 import org.hamcrest.Matchers.allOf
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -142,14 +142,17 @@ class MainActivityDecisionTest {
             Intent(AppTestState.context, MainActivity::class.java)
         ).use {
             onView(withId(R.id.nav_uploads)).perform(click())
-            waitForViewTextContaining(R.id.uploadsRemaining, "6")
-            waitForViewTextContaining(R.id.uploadsBreakdown, "Usage/lifecycle 2")
-            waitForViewTextContaining(R.id.uploadsBreakdown, "Battery 4")
-            onView(withId(R.id.uploadsBreakdown)).check(matches(withText(not(containsString("Sensors")))))
-            waitForViewTextContaining(
-                R.id.uploadsBreakdown,
-                "Local participant labels 1 (context only; not an upload queue)",
-            )
+            waitForViewTextContaining(R.id.uploadsRemaining, if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) "9" else "6")
+            onView(withId(R.id.uploadsDetailsButton)).perform(scrollTo(), click())
+            it.onActivity { activity ->
+                val panel = activity.findViewById<LinearLayout>(R.id.uploadsBreakdown)
+                val text = panel.descendants.filterIsInstance<TextView>().joinToString(" ") { view -> view.text }
+                assertTrue(panel.isShown)
+                assertTrue("App and Device Usage 2" in text)
+                assertTrue("Battery 4" in text)
+                if (BuildConfig.ALLOW_RESTRICTED_RESEARCH_PERMISSIONS) assertTrue("Sensors 3" in text) else assertFalse("Sensors" in text)
+                assertTrue("Device-user answers kept on this device: 1. They label app use and are not uploaded on their own." in text)
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 package com.openlattice.chronicle.storage
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -34,4 +35,23 @@ data class DeviceSettingsSampleEntry(
     val alarmVolume: Int? = null,
     val alarmVolumeMax: Int? = null,
     val ringerMode: String? = null,
+    // Settings History fields added 19 Dec (SEPARATED_TYPES_MIGRATION).
+    val screenTimeoutMillis: Long? = null,
+    val stayAwakeWhileCharging: Boolean? = null,
+    val autoTime: Boolean? = null,
+    val autoTimeZone: Boolean? = null,
+    val screenLockSet: Boolean? = null,
+    val chronicleBatteryOptimized: Boolean? = null,
+    val dataSaverEnabled: Boolean? = null,
+    val homeScreenApp: String? = null,
+    val screenWidthPixels: Int? = null,
+    val screenHeightPixels: Int? = null,
+    val screenDensityDpi: Int? = null,
+    val screenXdpi: Float? = null,
+    val screenYdpi: Float? = null,
+    val displayRotation: Int? = null,
+    /** What produced the row (SettingsTrigger name). */
+    @ColumnInfo(defaultValue = "SNAPSHOT") val trigger: String = "SNAPSHOT",
+    /** CONFIGURATION_CHANGE only: the changed Configuration fields, comma-separated; the row id is the type 5 clientEventId. */
+    val configurationChanges: String? = null,
 )

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Settings labels for this Android version; see values/strings.xml. -->
 <resources>
-    <string name="battery_optimization_exemption">To ensure Chronicle works more reliably in the background, please open App battery usage settings, select Chronicle, tap \"Allow background usage\", and choose \"Unrestricted\".</string>
-    <string name="hibernation_exemption">If this device goes unused for a few months, Android pauses Chronicle and removes its permissions, which permanently stops study data collection. Please open the app settings and turn OFF \"Manage app if unused\".</string>
+    <string name="battery_optimization_exemption">To keep Chronicle running in the background, open Settings and select Chronicle. If you see <b>\"Allow background usage\"</b>, tap it. Choose <b>\"Unrestricted\"</b>.</string>
+    <string name="hibernation_exemption">If Chronicle is not opened regularly, Android pauses it and removes its permissions, even when the device is used every day.\n\nThat stops study data collection until someone opens Chronicle again.\n\nOn the App info screen for Chronicle, turn off the switch for unused apps. It may be called <b>\"Manage app if unused\"</b>.</string>
 </resources>

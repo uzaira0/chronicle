@@ -32,19 +32,26 @@ public class ConnectivityStateCollectionModule(
 
     override fun read(): ConnectivityStateReading? = source.read()
 
-    override fun persist(reading: ConnectivityStateReading, now: Long): ModuleResult = sink.write(listOf(
-        ConnectivityStateSampleEntry(
-            id = UUID.randomUUID().toString(),
-            timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(now), ZoneOffset.UTC).toString(),
-            timezone = TimeZone.getDefault().id,
-            eventType = ConnectivityEventType.SNAPSHOT.name,
-            transport = reading.transport.name,
-            connected = reading.connected,
-            metered = reading.metered,
-            validated = reading.validated,
-        ),
-    ))
+    override fun persist(reading: ConnectivityStateReading, now: Long): ModuleResult =
+        sink.write(listOf(reading.toSampleEntry(timestampMillis = now)))
 }
+
+/** One Connection Status row from [this] reading, taken at [timestampMillis]; [eventType] says what produced it. */
+public fun ConnectivityStateReading.toSampleEntry(
+    id: String = UUID.randomUUID().toString(),
+    timestampMillis: Long,
+    eventType: ConnectivityEventType = ConnectivityEventType.SNAPSHOT,
+): ConnectivityStateSampleEntry = ConnectivityStateSampleEntry(
+    id = id,
+    timestamp = OffsetDateTime.ofInstant(Instant.ofEpochMilli(timestampMillis), ZoneOffset.UTC).toString(),
+    timezone = TimeZone.getDefault().id,
+    eventType = eventType.name,
+    transport = transport.name,
+    connected = connected,
+    metered = metered,
+    validated = validated,
+    airplaneMode = airplaneMode,
+)
 
 /**
  * Converts a stored [ConnectivityStateSampleEntry] row into the [AndroidConnectivityStateEvent]
@@ -61,4 +68,5 @@ public fun ConnectivityStateSampleEntry.toAndroidConnectivityStateEvent(): Andro
         connected = connected,
         metered = metered,
         validated = validated,
+        airplaneMode = airplaneMode,
     )

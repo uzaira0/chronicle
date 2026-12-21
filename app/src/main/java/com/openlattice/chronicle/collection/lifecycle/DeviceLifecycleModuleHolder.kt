@@ -14,10 +14,11 @@ import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.nextQueueWriteTimestamp
 import com.openlattice.chronicle.services.lifecycle.RoomLifecycleDedupeStore
+import com.openlattice.chronicle.services.lifecycle.LifecycleReadings
 import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
 
 /**
- * Holds the single app-scoped [DeviceLifecycleCollectionModule] instance and constructs
+ * Holds one app-scoped [DeviceLifecycleCollectionModule] per snapshot owner and constructs
  * it with its production seams (refactor plan §8.2 step 1–11).
  *
  * **Why a holder, not an `object` field of `Context`.** The module must carry mutable
@@ -32,39 +33,31 @@ import com.openlattice.chronicle.services.lifecycle.persistLifecycleEntries
  *
  * The seams wired here mirror the legacy `DeviceLifecycleEventRecorder.recordNow`
  * exactly:
- *  - persistence → [LifecycleEventSink] over `ChronicleDb.queueEntryData()`;
+ *  - persistence → [LifecycleEventSink], whose writer puts each change row in its data type's queue
+ *    (`persistLifecycleEntries`: Battery, Connection Status, Settings History, System Events);
  *  - dedupe → Room state committed with the queue entry;
  *  - enrollment check → `EnrollmentSettings.getParticipationStatus() == ENROLLED`;
  *
  */
 public object DeviceLifecycleModuleHolder {
 
-    @Volatile private var instance: DeviceLifecycleCollectionModule? = null
+    private val modules = mutableMapOf<AndroidCollectionSource, DeviceLifecycleCollectionModule>()
 
-    /**
-     * Returns the shared [DeviceLifecycleCollectionModule], building it on first use from
-     * the application context of [context]. Subsequent calls return the same instance so
-     * its dropped-duplicate / last-event diagnostics accumulate across broadcasts.
-     */
-    public fun get(context: Context): DeviceLifecycleCollectionModule {
-        instance?.let { return it }
-        return synchronized(this) {
-            instance ?: build(context.applicationContext).also { instance = it }
-        }
-    }
+    public fun get(context: Context, source: AndroidCollectionSource): DeviceLifecycleCollectionModule =
+        synchronized(modules) { modules.getOrPut(source) { build(context.applicationContext, source) } }
 
-    private fun build(appContext: Context): DeviceLifecycleCollectionModule {
+    private fun build(appContext: Context, source: AndroidCollectionSource): DeviceLifecycleCollectionModule {
         val db = ChronicleDb.getInstance(appContext)
         return DeviceLifecycleCollectionModule(
             sink = LifecycleEventSink(
                 db.queueEntryData(),
-                persistenceGuard = ResearchPersistenceGate.guard(appContext, AndroidCollectionSource.DEVICE_LIFECYCLE),
-                writeEntries = { persistLifecycleEntries(db, it) },
+                persistenceGuard = ResearchPersistenceGate.guard(appContext, source),
+                writeEntries = { persistLifecycleEntries(db, it, LifecycleReadings(appContext)) },
             ),
             dedupeStore = RoomLifecycleDedupeStore(db),
             enrolled = {
                 EnrollmentSettings(appContext).getParticipationStatus() == ParticipationStatus.ENROLLED &&
-                    CollectionGate.collects(appContext, AndroidCollectionSource.DEVICE_LIFECYCLE)
+                    CollectionGate.collects(appContext, source)
             },
             serializeQueueEntry = { data -> JsonSerializer.serializeQueueEntry(data) },
             nextWriteTimestamp = { wallClockMillis -> db.nextQueueWriteTimestamp(wallClockMillis) },

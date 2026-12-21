@@ -60,6 +60,7 @@ import com.openlattice.chronicle.collection.sensors.FakeSensorGateway
 import com.openlattice.chronicle.collection.sensors.FakeSensorRuntimeSettings
 import com.openlattice.chronicle.collection.sensors.ManualSensorRuntimeScheduler
 import com.openlattice.chronicle.collection.sensors.SensorGateway
+import com.openlattice.chronicle.collection.sensors.SensorPersistence
 import com.openlattice.chronicle.collection.sensors.SensorRuntimeController
 import com.openlattice.chronicle.collection.sink.SensorSampleSink
 import com.openlattice.chronicle.collection.sink.SensorSampleWriter
@@ -116,17 +117,17 @@ import org.robolectric.shadows.ShadowUsageStatsManager
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [28], shadows = [AndroidSweepReworkRegressionTest.UsageProvider::class,
-    AndroidSweepReworkRegressionTest.TriggerManager::class, AndroidSweepReworkRegressionTest.SystemTriggerManager::class])
-class AndroidSweepReworkRegressionTest {
+@Config(application = Application::class, sdk = [28], shadows = [AndroidSweepFixture.UsageProvider::class,
+    AndroidSweepFixture.TriggerManager::class, AndroidSweepFixture.SystemTriggerManager::class])
+abstract class AndroidSweepFixture {
     @get:Rule val workManagerRule = WorkManagerRule()
-    private val context: Context = ApplicationProvider.getApplicationContext()
-    private lateinit var db: ChronicleDb
-    private lateinit var prefs: SharedPreferences
-    private val fence get() = ResearchErasureFence(context)
-    private val owner get() = db.uploadServerDao().getConfiguredServer()!!
-    private val queries = AtomicInteger()
-    private var failQueries = false
+    protected val context: Context = ApplicationProvider.getApplicationContext()
+    protected lateinit var db: ChronicleDb
+    protected lateinit var prefs: SharedPreferences
+    protected val fence get() = ResearchErasureFence(context)
+    protected val owner get() = db.uploadServerDao().getConfiguredServer()!!
+    protected val queries = AtomicInteger()
+    protected var failQueries = false
 
     @Implements(UsageStatsManager::class)
     class UsageProvider : ShadowUsageStatsManager() {
@@ -190,17 +191,16 @@ class AndroidSweepReworkRegressionTest {
         UsageProvider.starts.clear(); UsageProvider.onRead = null
     }
 
-
-    private fun publish() = onPersistenceWorker {
+    protected fun publish() = onPersistenceWorker {
         ResearchPersistenceGate.initialize(context)
     }
 
-    private fun setConsent(module: AndroidCollectionSource, enabled: Boolean = true) {
+    protected fun setConsent(module: AndroidCollectionSource, enabled: Boolean = true) {
         db.collectionModuleStateDao().upsertAll(listOf(CollectionModuleStateEntity(module.id, enabled,
             ParticipantDecision.ACCEPTED.name, 0, false, 1)))
     }
 
-    private fun hold(module: AndroidCollectionSource, enabled: Boolean) = stopOnPersistenceWorker { setConsent(module, enabled) }
+    protected fun hold(module: AndroidCollectionSource, enabled: Boolean) = stopOnPersistenceWorker { setConsent(module, enabled) }
 
     @After fun tearDown() {
         failQueries = false; UsageProvider.onRead = null
@@ -213,7 +213,7 @@ class AndroidSweepReworkRegressionTest {
         db.close()
     }
 
-    private fun duringStop(callback: () -> Unit) {
+    protected fun duringStop(callback: () -> Unit) {
         assertEquals(Looper.getMainLooper(), Looper.myLooper())
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val pool = Executors.newScheduledThreadPool(2)
@@ -231,7 +231,7 @@ class AndroidSweepReworkRegressionTest {
         } finally { release.countDown(); stop.get(5, TimeUnit.SECONDS); pool.shutdownNow() }
     }
 
-    private fun sensorGateway(runtime: SensorRuntimeController? = null,
+    protected fun sensorGateway(runtime: SensorRuntimeController? = null,
                               onLost: (AndroidSensorType) -> Unit = { runtime?.onPersistentRegistrationLost(it) }): AndroidSensorGateway {
         val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         shadowOf(manager).addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER))
@@ -247,7 +247,7 @@ class AndroidSweepReworkRegressionTest {
         }, captureAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) })
     }
 
-    private fun sensorCallback(gateway: AndroidSensorGateway): () -> Unit {
+    protected fun sensorCallback(gateway: AndroidSensorGateway): () -> Unit {
         assertTrue(gateway.registerContinuousSensor(AndroidSensorType.accelerometer, 200_000, 0))
         val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val event = org.robolectric.shadows.SensorEventBuilder.newBuilder(
@@ -255,13 +255,17 @@ class AndroidSweepReworkRegressionTest {
         return { shadowOf(manager).sendSensorEventToListeners(event) }
     }
 
-    private fun runtime(scheduler: ManualSensorRuntimeScheduler = ManualSensorRuntimeScheduler(false)) = SensorRuntimeController(
+    protected fun runtime(scheduler: ManualSensorRuntimeScheduler = ManualSensorRuntimeScheduler(false)) = SensorRuntimeController(
         FakeSensorGateway(), FakeSensorRuntimeSettings(), SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(
             context)),
         scheduler, collectionGate = { ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.forSensor(it)) },
-        observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
-        sampleLease = { ResearchPersistenceGate.withReadLease(it) })
+        persistence = SensorPersistence(
+            observationAdmission = { ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.forSensor(it)) },
+            sampleLease = { ResearchPersistenceGate.withReadLease(it) },
+        ))
+}
 
+class AndroidSweepReworkRegressionTest : AndroidSweepFixture() {
     @Test fun sensorCallbackReturnsOnMainWhileStopHoldsWriteLockWithoutDaoCalls() {
         val runtime = runtime(); val gateway = sensorGateway(runtime)
         try { duringStop(sensorCallback(gateway)); assertEquals(1, runtime.bufferedCount) } finally { gateway.unregisterAll() }
@@ -405,21 +409,27 @@ class AndroidSweepReworkRegressionTest {
         onPersistenceWorker { CollectionLoopCoordinator(context).replayPendingErasures() }
         assertTrue(ResearchPersistenceGate.collectsNow(context, AndroidCollectionSource.USAGE_EVENTS))
     }
+}
 
-
+class AndroidSweepUsageTest : AndroidSweepFixture() {
+    /** The poll serves every usage-log reader, so the window is refused only when every reader is held. */
     @Test fun refusedFirstUsageWindowKeepsItsAcceptedStartAcrossDelegateReplacement() {
-        UsageProvider.onRead = { hold(AndroidCollectionSource.USAGE_EVENTS, false) }
+        UsageProvider.onRead = { usageLogReaders.forEach { hold(it, false) } }
         assertTrue(UsageModuleCollectionDelegate(context).execute())
         val firstStart = UsageProvider.starts.single()
         val scope = ResearchPersistenceGate.observationScope(context, AndroidCollectionSource.USAGE_EVENTS)!!
         assertEquals(firstStart, DaoUsagePollCheckpointStore(db.usagePollCheckpointDao(), scope.key, scope.floorMillis).readPreviousPollTimestamp())
         prefs.edit().putLong(LAST_USAGE_QUERY_TIMESTAMP, firstStart + TimeUnit.MINUTES.toMillis(30)).commit()
-        UsageProvider.onRead = null; hold(AndroidCollectionSource.USAGE_EVENTS, true)
+        UsageProvider.onRead = null; usageLogReaders.forEach { hold(it, true) }
         assertTrue(UsageModuleCollectionDelegate(context).execute())
         assertEquals(firstStart, UsageProvider.starts.last())
     }
 
-    @Test fun acceptedOptionalUsageFieldsSurviveTemporaryHold() {
+    /**
+     * App Usage rows carry neither the activity class (In-App Sections rows) nor a user label (Shared Device Use rows),
+     * whatever the hold: the sink writes the App Usage row only.
+     */
+    @Test fun appUsageRowsCarryNeitherSectionNorUserLabelAcrossATemporaryHold() {
         val sink = ResearchPersistenceGate.usageSink(context)
         // Captured while both fields were collected; the hold comes before it is written.
         val capturedAt = OffsetDateTime.now()
@@ -434,9 +444,10 @@ class AndroidSweepReworkRegressionTest {
         assertEquals(ModuleResult.Ok(1), sink.write(listOf(QueueEntry(1, 1, JsonSerializer.serializeQueueEntry(listOf(event))))))
         val stored = JsonSerializer.deserializeQueueEntry(db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10).single().data)
             .single() as ExtractedUsageEvent
-        assertEquals("accepted-user", stored.user); assertEquals("AcceptedActivity", stored.activityClass)
+        assertEquals("", stored.user); assertNull(stored.activityClass)
     }
 
+    /** The activity class read before In-App Sections was held still gives its In-App Sections row. */
     @Test fun usageDelegateKeepsActivityFieldAcceptedBeforeProviderHold() {
         val manager = context.getSystemService(UsageStatsManager::class.java)
         shadowOf(manager).addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
@@ -445,13 +456,15 @@ class AndroidSweepReworkRegressionTest {
             .setEventType(UsageEvents.Event.MOVE_TO_FOREGROUND).build())
         UsageProvider.onRead = { hold(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS, false) }
         assertTrue(UsageModuleCollectionDelegate(context).execute())
-        val stored = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10)
-            .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
-            .filterIsInstance<ExtractedUsageEvent>().single()
-        assertEquals("AcceptedActivity", stored.activityClass)
+        assertEquals(listOf("AcceptedActivity"), sections())
     }
 
-    /** Unread usage captured before the optional fields were turned off keeps them; later usage does not. */
+    private fun sections(): List<String?> = db.openHelper.readableDatabase
+        .query("SELECT activityClass FROM in_app_section_samples ORDER BY timestamp").use { cursor ->
+            generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toList()
+        }
+
+    /** Unread usage captured before In-App Sections was turned off keeps its section row; later usage does not. */
     @Test fun disablingOptionalFieldsKeepsThemOnUnreadUsageCapturedBeforeTheChange() {
         prefs.edit().putBoolean("identify_user", true).commit()
         val labelledAt = System.currentTimeMillis() - 10_000
@@ -468,7 +481,8 @@ class AndroidSweepReworkRegressionTest {
         val stored = db.queueEntryData().getEntriesAfter(Long.MIN_VALUE, Long.MIN_VALUE, 10)
             .flatMap { JsonSerializer.deserializeQueueEntry(it.data) }
             .filterIsInstance<ExtractedUsageEvent>().sortedBy { it.timestamp }
-        assertEquals(listOf("BeforeActivity" to "labelled-user", null to ""), stored.map { it.activityClass to it.user })
+        assertEquals(listOf<Pair<String?, String>>(null to "", null to ""), stored.map { it.activityClass to it.user })
+        assertEquals(listOf("BeforeActivity"), sections())
     }
 
     /** Usage captured during a per-module stop keeps neither field, even when the wall clock was set back during it. */
@@ -509,7 +523,9 @@ class AndroidSweepReworkRegressionTest {
         assertTrue(collectUsage(context))
         assertTrue(cursor()!! > before!!)
     }
+}
 
+class AndroidSweepHealthAndRecoveryTest : AndroidSweepFixture() {
     @Test fun healthReadWithoutGrantedTypesAcknowledgesWithoutRefusal() {
         stopOnPersistenceWorker { fence.installEnrollment(owner) }
         HealthConnectScopeStore.of(context).replace(emptySet())
@@ -641,7 +657,9 @@ class AndroidSweepReworkRegressionTest {
         assertFalse(fence.hasPendingErasures())
         assertEquals("collected", ResearchPersistenceGate.runIfActive(context) { "collected" })
     }
+}
 
+class AndroidSweepSensorTest : AndroidSweepFixture() {
     @Test fun oneSensorOriginIsValidatedOncePerBatchRatherThanPerEntry() {
         val runtime = runtime()
         val token = ResearchPersistenceGate.captureObservation(context, AndroidCollectionSource.SENSOR_ACCELEROMETER)
@@ -655,7 +673,10 @@ class AndroidSweepReworkRegressionTest {
         var fail = false
         val token = object : CollectionPersistenceGuard {
             override fun persist(persist: () -> Unit): Boolean { persist(); return true }
-            override fun isCurrent(): Boolean { if (fail) error("transient origin validation"); return true }
+            override fun isCurrent(): Boolean {
+                check(!fail) { "transient origin validation" }
+                return true
+            }
         }
         val runtime = runtime()
         runtime.recordSample(AndroidSensorType.accelerometer, floatArrayOf(1f), 3, origin = token)
@@ -726,7 +747,7 @@ class AndroidSweepReworkRegressionTest {
             assertEquals(0, old.bufferedCount)
             val replacement = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(),
                 SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)),
-                ManualSensorRuntimeScheduler(false), retainOnStop = true)
+                ManualSensorRuntimeScheduler(false), persistence = SensorPersistence(retainOnStop = true))
             assertEquals(1, replacement.bufferedCount)
             assertEquals(ModuleResult.Ok(1), replacement.flushBuffer())
         } finally { finish.countDown(); pool.shutdownNow(); assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS)) }
@@ -737,7 +758,10 @@ class AndroidSweepReworkRegressionTest {
         val scheduler = ManualSensorRuntimeScheduler()
         val gateway = FakeSensorGateway()
         val runtime = SensorRuntimeController(gateway, FakeSensorRuntimeSettings(), SensorSampleWriter { ModuleResult.Ok(it.size) }, scheduler,
-            collectionGate = { if (fail) error("transient authorization query"); true })
+            collectionGate = {
+                check(!fail) { "transient authorization query" }
+                true
+            })
         runtime.start(); scheduler.runNext(); fail = true
         scheduler.runNext()
         assertTrue(scheduler.scheduled.isNotEmpty())
@@ -803,7 +827,7 @@ class AndroidSweepReworkRegressionTest {
         val replacement = SensorRuntimeController(FakeSensorGateway(), FakeSensorRuntimeSettings(),
             SensorSampleSink(db.sensorSampleDao(), ResearchPersistenceGate.guard(context)),
             ManualSensorRuntimeScheduler(false), collectionGate = { ResearchPersistenceGate.collectsNow(context, module) },
-            retainOnStop = true, sampleLease = { ResearchPersistenceGate.withReadLease(it) })
+            persistence = SensorPersistence(retainOnStop = true, sampleLease = { ResearchPersistenceGate.withReadLease(it) }))
         assertEquals(1, replacement.bufferedCount)
         hold(module, true)
         assertEquals(ModuleResult.Ok(1), replacement.flushBuffer())

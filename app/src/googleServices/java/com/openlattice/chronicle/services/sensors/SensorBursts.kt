@@ -97,10 +97,8 @@ internal class SensorBursts(private val db: ChronicleDb, private val owner: Uplo
             for (reading in series.sortedBy { it.seq }) {
                 val row = reading.row
                 val at = row.timestamp.toInstant()
-                val first = current.firstOrNull()?.row
                 // Never attach a pre-notice or delayed unproved reading to an otherwise eligible retry.
-                if (first == null || current.first().afterCutoffNotice != reading.afterCutoffNotice || first.timezone != row.timezone || first.timestamp.offset != row.timestamp.offset ||
-                    first.axes.size != row.axes.size || maxOf(at, high) > minOf(at, low).plusSeconds(30)) {
+                if (!joins(current.firstOrNull(), reading) || maxOf(at, high) > minOf(at, low).plusSeconds(30)) {
                     current = mutableListOf()
                     groups.add(current)
                     low = at
@@ -112,6 +110,15 @@ internal class SensorBursts(private val db: ChronicleDb, private val owner: Uplo
             }
         }
         return groups
+    }
+
+    /** Whether [reading] may share a group whose first reading is [first]: same notice side, zone, offset and axes. */
+    private fun joins(first: Reading?, reading: Reading): Boolean {
+        if (first == null) return false
+        val head = first.row
+        val row = reading.row
+        return first.afterCutoffNotice == reading.afterCutoffNotice && head.timezone == row.timezone &&
+            head.timestamp.offset == row.timestamp.offset && head.axes.size == row.axes.size
     }
 
     private fun burst(source: String, sequence: Long, readings: List<Reading>): SensorBurst {

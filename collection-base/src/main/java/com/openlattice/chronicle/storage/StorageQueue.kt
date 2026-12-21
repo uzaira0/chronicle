@@ -11,8 +11,7 @@ import androidx.room.Transaction
  * are technically a set. We could have used LinkedHashSet, but there's no need as we have no
  * plans of performing set operations on returned data.
  */
-@Dao
-interface StorageQueue : BoundedQueueWriter {
+interface UsageQueueQueries {
     @Query("SELECT * FROM dataQueue ORDER BY writeTimestamp ASC LIMIT :size")
     fun getNextEntries( size : Int ) : List<QueueEntry>
 
@@ -30,6 +29,29 @@ interface StorageQueue : BoundedQueueWriter {
     @Query("SELECT MAX(writeTimestamp) FROM dataQueue")
     fun maxWriteTimestamp(): Long?
 
+    @Query(
+        """
+        SELECT * FROM dataQueue
+        WHERE writeTimestamp > :cursorTimestamp
+            OR (writeTimestamp = :cursorTimestamp AND id > :cursorId)
+        ORDER BY writeTimestamp ASC, id ASC
+        LIMIT :limit
+        """
+    )
+    fun getEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
+
+    // Room binds each cursor occurrence separately. Drive the ordered range scan from dataQueue
+    // so SQLite probes the evidence primary key once per candidate, even without ANALYZE statistics.
+    @Query("""SELECT q.* FROM dataQueue q CROSS JOIN upload_queue_evidence e
+        ON e.payloadType='USAGE' AND e.rowId=q.writeTimestamp || ':' || q.id
+        WHERE q.writeTimestamp >= :cursorTimestamp
+        AND (q.writeTimestamp > :cursorTimestamp OR q.id > :cursorId)
+        AND $SENDABLE_EVIDENCE ORDER BY q.writeTimestamp, q.id LIMIT :limit""")
+    fun getUploadEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
+}
+
+@Dao
+interface StorageQueue : BoundedQueueWriter, UsageQueueQueries {
     @Transaction
     fun insertEntry(entry: QueueEntry) = insertEntries(listOf(entry))
 
@@ -67,26 +89,6 @@ interface StorageQueue : BoundedQueueWriter {
 
     @Delete
     fun deleteEntries( entries : List<QueueEntry> )
-
-    @Query(
-        """
-        SELECT * FROM dataQueue
-        WHERE writeTimestamp > :cursorTimestamp
-            OR (writeTimestamp = :cursorTimestamp AND id > :cursorId)
-        ORDER BY writeTimestamp ASC, id ASC
-        LIMIT :limit
-        """
-    )
-    fun getEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
-
-    // Room binds each cursor occurrence separately. Drive the ordered range scan from dataQueue
-    // so SQLite probes the evidence primary key once per candidate, even without ANALYZE statistics.
-    @Query("""SELECT q.* FROM dataQueue q CROSS JOIN upload_queue_evidence e
-        ON e.payloadType='USAGE' AND e.rowId=q.writeTimestamp || ':' || q.id
-        WHERE q.writeTimestamp >= :cursorTimestamp
-        AND (q.writeTimestamp > :cursorTimestamp OR q.id > :cursorId)
-        AND $SENDABLE_EVIDENCE ORDER BY q.writeTimestamp, q.id LIMIT :limit""")
-    fun getUploadEntriesAfter(cursorTimestamp: Long, cursorId: Long, limit: Int): List<QueueEntry>
 
     /** Privacy-first fallback for untagged shared usage/lifecycle rows. */
     @Query("DELETE FROM dataQueue")

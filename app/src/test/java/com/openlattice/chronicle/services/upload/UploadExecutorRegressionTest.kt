@@ -85,6 +85,8 @@ abstract class UsageUploadFixture {
             participantId = "p1", sourceRandomDeviceId = "d1", createdAt = "2026-09-01T00:00:00Z",
         ))
         server = db.uploadServerDao().getById(id)!!
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id,
+            true, ParticipantDecision.ACCEPTED.name, 0, false, 1))
         applyUsagePolicy(1)
         db.recordDecisionDelivery(server, 1, db.nextDecisionSeq())
     }
@@ -156,6 +158,7 @@ abstract class UsageUploadFixture {
 
     protected fun lifecycleEvent(usage: ExtractedUsageEvent) = usage.copy(
         appPackageName = ANDROID_SYSTEM_PACKAGE,
+        eventType = fromInteractionType(INTERACTION_BATTERY_CHARGING),
         interactionType = INTERACTION_BATTERY_CHARGING, user = "", clientEventId = UUID.randomUUID())
 
     protected fun assertRejectedRowIsIsolated(status: Int, refuse: (Int) -> Nothing = { httpError(it, rowRejectedBody) }) {
@@ -194,7 +197,11 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         assertEquals(listOf(unsupported), queued())
     }
 
-    @Test fun decliningIdentificationCountsEachWaitingEventOnceAndUploadsItWithoutItsLabel() {
+    /**
+     * Shared Device Use answers are their own queue (contract 19 Dec): usage rows carry no label, so declining
+     * Shared Device Use erases nothing from the usage queue and every waiting row still uploads once.
+     */
+    @Test fun decliningIdentificationLeavesTheUsageQueueAndUploadsEachWaitingEventOnce() {
         applyUsagePolicy(1)
         val queue = db.queueEntryData()
         fun event(id: Long) = JsonSerializer.deserializeQueueEntry(validEntry(id).data).single() as ExtractedUsageEvent
@@ -211,16 +218,13 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         enqueuePoll(1_003, waiting)
         enqueuePoll(1_004, waiting)
         val expectedId = queued().first { it.timestamp == waiting.timestamp }.clientEventId
-        assertEquals(1, queued().filter { it.timestamp == waiting.timestamp && it.user.isNotEmpty() }
-            .distinctBy { it.clientEventId }.size)
         db.runInTransaction { eraseSharedQueueModule(db, AndroidCollectionSource.USER_IDENTIFICATION) }
 
-        assertEquals(1, count("SELECT sum(count) FROM upload_diagnostics WHERE issueCode = 'MODULE_POLICY_ERASED'"))
+        assertEquals(0, count("SELECT coalesce(sum(count), 0) FROM upload_diagnostics WHERE issueCode = 'MODULE_POLICY_ERASED'"))
         assertEquals(0, executor().run())
         assertEquals(0, executor().run())
         val sentAfterDecline = posts.drop(1).flatten().single()
         assertEquals(expectedId, sentAfterDecline.clientEventId)
-        assertEquals("", sentAfterDecline.user)
         assertEquals(0, queue.getSize())
     }
 
@@ -409,7 +413,8 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
         assertEquals(stored.size, count("SELECT sum(usageEventsUploaded) FROM upload_stats"))
     }
 
-    @Test fun activityRedactionPreservesHistoricalVersionForDisabledUsageFlush() {
+    /** In-App Sections rows are their own queue (contract 19 Dec): erasing it leaves the App Usage row, which uploads no class. */
+    @Test fun erasingInAppSectionsKeepsTheAppUsageRowAtItsHistoricalVersion() {
         val queue = db.queueEntryData()
         applyUsagePolicy(1)
         queue.insertEntry(validEntry(1, activityClass = "MainActivity"))
@@ -417,8 +422,9 @@ class UploadExecutorRegressionTest : UsageUploadFixture() {
 
         db.runInTransaction { eraseSharedQueueModule(db, AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS) }
 
-        Assert.assertNull(queued().single().activityClass)
+        assertEquals(1, queued().size)
         executor().run()
+        Assert.assertTrue(posts.flatten().all { it.serviceClass == null })
         assertEquals(listOf(1), usagePosts)
         assertEquals(listOf(1), usageVersions)
     }
@@ -522,7 +528,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
         db.runInTransaction {
             val holds = BackupHolds(db, server)
             holds.observe(mark, true)
-            holds.save("USAGE:${UUID(0, 1)}", "USAGE:1001:1", 0, listOf(AndroidCollectionSource.USAGE_EVENTS),
+            holds.save(BackupRow("USAGE:${UUID(0, 1)}", "USAGE:1001:1", 0, listOf(AndroidCollectionSource.USAGE_EVENTS)),
                 "2026-09-24T10:00:00Z", original.data, 5, 7, mark)
             holds.observe(mark.copy(lineage = "17:3", accepted = null), false)
         }
@@ -541,7 +547,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
             assertEquals(listOf(UUID(0, 2)), queued().map { it.clientEventId })
             assertEquals(1, count("SELECT count(*) FROM backup_copy WHERE lineage='17:2' AND accepted IS NOT NULL"))
             assertEquals(1, count("SELECT count(*) FROM backup_payload"))
-            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+            db.runInTransaction { assertEquals(0, db.releasePage(true)) }
         }
         assertEquals(2, siblings)
     }
@@ -569,7 +575,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
             applyUsagePolicy(11)
             db.runInTransaction {
                 BackupHolds(db, server).apply { observe(BackupResponse("17:3", null, null, false), false); settle() }
-                assertEquals(0, releasePage(sql, true))
+                assertEquals(0, db.releasePage(true))
             }
             fun page(epoch: String) = db.replayPage(server, UploadQueueTable.USAGE,
                 QueueCaptureWindows(listOf(1100L..1200L),
@@ -578,7 +584,7 @@ class UploadQueueContractTest : UsageUploadFixture() {
             assertEquals(0, page("reboot").size)
             // A lost mark cannot turn the old copy into a pressure candidate.
             assertEquals(1, uploader.run())
-            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+            db.runInTransaction { assertEquals(0, db.releasePage(true)) }
             val retry = mock.takeRequest()
             var siblingRan = false
             assertEquals(CombinedUploadOutcome.RETRY, runCombinedUploadCore(0, { uploader.run() }, { siblingRan = true; 0 }))
@@ -603,14 +609,16 @@ class UploadQueueContractTest : UsageUploadFixture() {
             assertEquals(0, uploader.run())
             assertEquals(1, count("SELECT count(*) FROM backup_copy WHERE accepted IS NULL"))
             assertEquals(1, count("SELECT count(*) FROM local_data_quarantine WHERE reason='SERVER_DISCARDED_CAPTURE'"))
-            db.runInTransaction { assertEquals(0, releasePage(sql, true)) }
+            db.runInTransaction { assertEquals(0, db.releasePage(true)) }
             assertEquals(0, uploader.run())
             assertEquals(5, mock.requestCount)
         }
     }
 
     @Test fun replayedUsageEventHasOneHoldAndMissingMarksCannotDowngradeIt() {
-        applyUsagePolicy(1)
+        // App Usage required: its hold is required, and no replay or missing mark may make it optional.
+        db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.USAGE_EVENTS.id,
+            true, ParticipantDecision.ACCEPTED.name, 0, true, 1))
         val entry = validEntry(1)
         db.queueEntryData().insertEntry(entry)
         val receipt = """{"acceptedIds":["${UUID(0, 1)}"],"discardedIds":[],"settingsVersion":1}"""
@@ -878,7 +886,8 @@ class UploadRejectionRegressionTest : UsageUploadFixture() {
             db.queueEntryData().insertEntry(validEntry(1))
             db.holdUnknownDecision(server, 3, 2)
             db.holdUnknownDecision(server, 1, 9)
-            val reply = """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}","settingsVersion":1,"decisionSeq":2,"retryReceiptSha256":"$hash"}"""
+            val reply = """{"msg":"Restored collection acknowledgment ${UUID.randomUUID()}",""" +
+                """"settingsVersion":1,"decisionSeq":2,"retryReceiptSha256":"$hash"}"""
             fun attempt(body: String = reply, afterReply: () -> Boolean = { false }) {
                 val prior = mock.requestCount
                 mock.enqueue(MockResponse().setBody(body))
@@ -1007,6 +1016,18 @@ class UploadRejectionRegressionTest : UsageUploadFixture() {
         Assert.assertTrue(db.decisionHeld(server, 1, 1))
     }
 
+    private fun assertOriginalDecisionHeld(token: String) {
+        Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
+        Assert.assertTrue(db.heldDecisionReceipt(server.copy(url = "https://other"), 5, 7) == null)
+        Assert.assertTrue(db.heldDecisionReceipt(server, 5, 8) == null)
+        Assert.assertTrue(db.decisionHeld(server, 5, 7))
+        Assert.assertFalse(db.decisionHeld(server.copy(createdAt = "other"), 5, 7))
+        db.holdUnknownDecision(server, 5, 7)
+        assertEquals(3, count("SELECT sum(count) FROM upload_diagnostics WHERE issueCode='ORIGINAL_AUTHORIZATION_MISSING'"))
+        db.recordDecisionDelivery(server, 5, 7)
+        Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
+    }
+
     @Test fun unknownDecisionSurvivesRestartAndOnlyBlocksItsOriginalSequence() {
         val file = "decision-${UUID.randomUUID()}.db"
         fun reopen() {
@@ -1018,6 +1039,8 @@ class UploadRejectionRegressionTest : UsageUploadFixture() {
             reopen()
             db.uploadServerDao().insert(server)
             overrideCaptureVersion(5)
+            db.collectionModuleStateDao().upsert(CollectionModuleStateEntity(AndroidCollectionSource.UPLOAD_DIAGNOSTICS.id,
+                true, ParticipantDecision.ACCEPTED.name, 0, false, 5))
             val token = "v1." + "A".repeat(3 * 1024 * 1024)
             db.runInTransaction { db.recordDecisionDelivery(server, 5, 7, token) }
             db.lifecycleStateDao().upsert(LifecycleStateEntity(DECISION_SEQ_KEY, "7", 0))
@@ -1033,15 +1056,7 @@ class UploadRejectionRegressionTest : UsageUploadFixture() {
             assertEquals(mapOf("ORIGINAL_AUTHORIZATION_MISSING" to 3), heldCaptureCounts(db, server))
             assertEquals(0, count("SELECT count(*) FROM local_data_quarantine"))
             reopen()
-            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
-            Assert.assertTrue(db.heldDecisionReceipt(server.copy(url = "https://other"), 5, 7) == null)
-            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 8) == null)
-            Assert.assertTrue(db.decisionHeld(server, 5, 7))
-            Assert.assertFalse(db.decisionHeld(server.copy(createdAt = "other"), 5, 7))
-            db.holdUnknownDecision(server, 5, 7)
-            assertEquals(3, count("SELECT sum(count) FROM upload_diagnostics WHERE issueCode='ORIGINAL_AUTHORIZATION_MISSING'"))
-            db.recordDecisionDelivery(server, 5, 7)
-            Assert.assertTrue(db.heldDecisionReceipt(server, 5, 7)?.receipt == token)
+            assertOriginalDecisionHeld(token)
             db.queueEntryData().insertEntry(validEntry(5))
             db.bindAppliedSettings(server, 5, 6)
             overrideCaptureVersion(6)

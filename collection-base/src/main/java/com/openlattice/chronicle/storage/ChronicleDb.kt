@@ -30,6 +30,10 @@ private const val ENCRYPTED_DB_NAME = "chronicle_encrypted"
         ConnectivityStateSampleEntry::class,
         AppNetworkUsageSampleEntry::class,
         DeviceSettingsSampleEntry::class,
+        SystemEventSampleEntry::class,
+        InAppSectionSampleEntry::class,
+        NotificationSampleEntry::class,
+        SharedDeviceUseSampleEntry::class,
         UploadServerEntity::class,
         SensorSampleDeadLetterEntity::class,
         UploadStatsEntity::class,
@@ -54,6 +58,10 @@ abstract class ChronicleDb : RoomDatabase() {
     abstract fun connectivityStateSampleDao(): ConnectivityStateSampleDao
     abstract fun appNetworkUsageSampleDao(): AppNetworkUsageSampleDao
     abstract fun deviceSettingsSampleDao(): DeviceSettingsSampleDao
+    abstract fun systemEventSampleDao(): SystemEventSampleDao
+    abstract fun inAppSectionSampleDao(): InAppSectionSampleDao
+    abstract fun notificationSampleDao(): NotificationSampleDao
+    abstract fun sharedDeviceUseSampleDao(): SharedDeviceUseSampleDao
     abstract fun uploadServerDao(): UploadServerDao
     abstract fun uploadStatsDao(): UploadStatsDao
     abstract fun usagePollCheckpointDao(): UsagePollCheckpointDao
@@ -66,11 +74,11 @@ abstract class ChronicleDb : RoomDatabase() {
 
     companion object {
         /** The reset release is version 1; a pre-reset database is refused and kept for recovery. */
-        const val VERSION = 10
+        const val VERSION = 11
         /** Every upgrade from version 1, in order; the builder and the migration test both read this list. */
         val ALL_MIGRATIONS: List<Migration> = listOf(DECISION_SEQ_MIGRATION, STORED_INSTANT_MIGRATION,
             BATTERY_PROVENANCE_MIGRATION, QUEUED_TIME_MIGRATION, SENSOR_CAPTURE_TIME_MIGRATION, QUEUE_CAPTURE_TIME_MIGRATION,
-            SOURCE_ID_MIGRATION, BACKUP_MIGRATION, REPLAY_MIGRATION)
+            SOURCE_ID_MIGRATION, BACKUP_MIGRATION, REPLAY_MIGRATION, SEPARATED_TYPES_MIGRATION)
 
         @Volatile
         private var INSTANCE: ChronicleDb? = null
@@ -90,27 +98,19 @@ abstract class ChronicleDb : RoomDatabase() {
             )
             val factory = SupportOpenHelperFactory(passphrase)
 
-            var databaseOpened = false
-            return try {
+            return runCatching {
                 val db = buildRoomInstance(context, factory, databaseName)
                 db.openHelper.writableDatabase
-                databaseOpened = true
                 db
-            } catch (e: LocalStoreRecoveryRequiredException) {
-                throw e
-            } catch (e: Exception) {
+            }.getOrElse { failure ->
+                // The open helper needs this exact array for later pool reopens. Clear it only on failed opens.
+                passphrase.fill(0)
+                if (failure !is Exception || failure is LocalStoreRecoveryRequiredException) throw failure
                 Log.e(TAG, "Encrypted database open failed; preserving the database bundle for recovery.")
                 throw LocalStoreRecoveryRequiredException(
                     LocalStoreRecoveryReason.DATABASE_OPEN_FAILED,
-                    e
+                    failure
                 )
-            } finally {
-                // SupportOpenHelperFactory/SQLiteOpenHelper retain this exact byte array and
-                // need it if the connection pool reopens the database later in the process.
-                // Clearing it after the first writableDatabase call makes that later open use
-                // an all-zero key and fail with SQLiteNotADatabaseException. On success the
-                // helper owns the passphrase for the database lifetime; failed builds clear it.
-                if (!databaseOpened) passphrase.fill(0)
             }
         }
 

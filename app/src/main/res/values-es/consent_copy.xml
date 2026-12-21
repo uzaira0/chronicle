@@ -1,10 +1,12 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="consent_battery_telemetry_label">Datos de batería del dispositivo</string>
+    <string name="consent_battery_telemetry_label">Batería</string>
     <string name="consent_battery_telemetry_privacy_class">Metadatos del estado del dispositivo</string>
-    <string name="consent_battery_telemetry_collects_1">Nivel de batería, estado de carga y eventos de energía</string>
+    <string name="consent_battery_telemetry_collects_1">El nivel exacto de batería, el estado de carga, el tipo de cargador y la salud, la temperatura y el voltaje de la batería, a intervalos regulares</string>
+    <string name="consent_battery_telemetry_collects_2">Cuándo el dispositivo empieza o deja de cargarse y cuándo la batería queda baja o vuelve a estar bien, registrado en el momento en que ocurre</string>
     <string-array name="consent_battery_telemetry_collects">
         <item>@string/consent_battery_telemetry_collects_1</item>
+        <item>@string/consent_battery_telemetry_collects_2</item>
     </string-array>
     <string name="consent_battery_telemetry_not_collects_1">Cualquier acción que realice en el dispositivo</string>
     <string name="consent_battery_telemetry_not_collects_2">Contenido de aplicaciones o datos personales</string>
@@ -12,9 +14,9 @@
         <item>@string/consent_battery_telemetry_not_collects_1</item>
         <item>@string/consent_battery_telemetry_not_collects_2</item>
     </string-array>
-    <string name="consent_connectivity_state_label">Estado de conectividad</string>
+    <string name="consent_connectivity_state_label">Estado de la conexión</string>
     <string name="consent_connectivity_state_privacy_class">Metadatos del estado del dispositivo</string>
-    <string name="consent_connectivity_state_collects_1">Su tipo de conexión (Wi-Fi, datos móviles o sin conexión) y cuándo cambia</string>
+    <string name="consent_connectivity_state_collects_1">Su tipo de conexión (Wi-Fi, datos móviles o sin conexión), si el modo avión está activado y cuándo cambian, registrado en el momento en que ocurre</string>
     <string name="consent_connectivity_state_collects_2">Si la conexión es de uso medido o está validada</string>
     <string-array name="consent_connectivity_state_collects">
         <item>@string/consent_connectivity_state_collects_1</item>
@@ -28,45 +30,46 @@
         <item>@string/consent_connectivity_state_not_collects_2</item>
         <item>@string/consent_connectivity_state_not_collects_3</item>
     </string-array>
-    <string name="consent_device_lifecycle_label">Estado del dispositivo</string>
+    <string name="consent_device_lifecycle_label">Eventos del sistema</string>
     <string name="consent_device_lifecycle_privacy_class">Metadatos del estado del dispositivo</string>
-    <string name="consent_device_lifecycle_collects_1">Nivel de batería y carga, ahorro de batería, conexión de red y memoria baja, registrados al encender el dispositivo, al abrir Chronicle y aproximadamente cada 15 minutos (con menos frecuencia mientras el dispositivo está inactivo)</string>
-    <string name="consent_device_lifecycle_collects_2">Mientras un sensor está registrando, estos cambios también se registran en el momento en que ocurren</string>
+    <string name="consent_device_lifecycle_collects_1">Cuándo se enciende o apaga la pantalla, se bloquea o desbloquea el dispositivo o se enciende o apaga el dispositivo</string>
+    <string name="consent_device_lifecycle_collects_2">Si el dispositivo tiene poca memoria. Se revisa al encender el dispositivo, al abrir Chronicle y aproximadamente cada 15 minutos (con menos frecuencia mientras el dispositivo está inactivo)</string>
+    <string name="consent_device_lifecycle_collects_3">Cuándo el dispositivo cambia a otro usuario o perfil, se cambia su reloj a mano, entra o sale de Descanso (Doze) o se actualiza Android</string>
     <string-array name="consent_device_lifecycle_collects">
         <item>@string/consent_device_lifecycle_collects_1</item>
         <item>@string/consent_device_lifecycle_collects_2</item>
+        <item>@string/consent_device_lifecycle_collects_3</item>
     </string-array>
     <string name="consent_device_lifecycle_not_collects_1">Cualquier acción que realice en la pantalla</string>
     <string-array name="consent_device_lifecycle_not_collects">
         <item>@string/consent_device_lifecycle_not_collects_1</item>
         <item>@string/consent_battery_telemetry_not_collects_2</item>
     </string-array>
-    <string name="consent_device_settings_label">Configuración del dispositivo</string>
+    <string name="consent_device_settings_label">Historial de configuración</string>
     <string name="consent_device_settings_privacy_class">Metadatos del estado del dispositivo</string>
-    <string name="consent_device_settings_collects_1">Una captura del estado de la configuración del dispositivo — modo oscuro, tamaño de fuente, No molestar, ahorro de batería, rotación automática y opciones similares</string>
-    <string name="consent_device_settings_collects_2">Almacenamiento libre y si los servicios de ubicación están activados</string>
+    <string name="consent_device_settings_collects_1">La configuración y cuándo cambia: modo oscuro, tamaño de fuente, idioma, No interrumpir, ahorro de batería, ahorro de datos, rotación automática, tiempo de espera de la pantalla, mantener encendida al cargar, hora y zona horaria automáticas y si hay un bloqueo de pantalla</string>
+    <string name="consent_device_settings_collects_2">El almacenamiento libre, si los servicios de ubicación están activados, la optimización de batería de Chronicle, la aplicación de inicio y el tamaño, la densidad y la rotación de la pantalla</string>
     <string-array name="consent_device_settings_collects">
         <item>@string/consent_device_settings_collects_1</item>
         <item>@string/consent_device_settings_collects_2</item>
     </string-array>
-    <string name="consent_device_settings_not_collects_1">Cualquier acción que realice en el dispositivo o cualquier contenido de aplicaciones</string>
+    <string name="consent_device_settings_not_collects_1">Lo que hace en las aplicaciones. Chronicle nunca modifica su configuración.</string>
     <string name="consent_device_settings_not_collects_2">Las coordenadas de su ubicación</string>
     <string-array name="consent_device_settings_not_collects">
         <item>@string/consent_device_settings_not_collects_1</item>
         <item>@string/consent_device_settings_not_collects_2</item>
-        <item>@string/consent_connectivity_state_not_collects_3</item>
     </string-array>
-    <string name="consent_in_app_activity_class_label">Actividad dentro de aplicaciones</string>
+    <string name="consent_in_app_activity_class_label">Secciones dentro de aplicaciones</string>
     <string name="consent_in_app_activity_class_privacy_class">Metadatos de comportamiento</string>
-    <string name="consent_in_app_activity_class_collects_1">Qué pantalla está abierta dentro de una aplicación (nombre de la pantalla/actividad de la aplicación), junto con el uso de la aplicación</string>
-    <string name="consent_in_app_activity_class_collects_2">La misma información de tiempo y detalle que el registro de uso de aplicaciones al que se agrega</string>
+    <string name="consent_in_app_activity_class_collects_1">El nombre de la sección de una aplicación que está abierta, tal como la nombró quien desarrolló la aplicación</string>
+    <string name="consent_in_app_activity_class_collects_2">Cuándo se abre y se cierra cada sección</string>
     <string-array name="consent_in_app_activity_class_collects">
         <item>@string/consent_in_app_activity_class_collects_1</item>
         <item>@string/consent_in_app_activity_class_collects_2</item>
     </string-array>
-    <string name="consent_in_app_activity_class_not_collects_1">El texto o contenido mostrado en la pantalla</string>
+    <string name="consent_in_app_activity_class_not_collects_1">Lo que se ve en la pantalla: solo se registra el nombre de la sección, nunca su texto, imágenes ni otro contenido</string>
     <string name="consent_in_app_activity_class_not_collects_2">Lo que escribe, busca o envía por mensaje</string>
-    <string name="consent_in_app_activity_class_not_collects_3">Capturas de pantalla o contenido de la pantalla</string>
+    <string name="consent_in_app_activity_class_not_collects_3">Capturas de pantalla</string>
     <string-array name="consent_in_app_activity_class_not_collects">
         <item>@string/consent_in_app_activity_class_not_collects_1</item>
         <item>@string/consent_in_app_activity_class_not_collects_2</item>
@@ -75,31 +78,51 @@
     <string name="consent_usage_events_label">Uso de aplicaciones</string>
     <string name="consent_usage_events_privacy_class">Metadatos de comportamiento</string>
     <string name="consent_usage_events_collects_1">Qué aplicaciones abre, cuándo y por cuánto tiempo</string>
-    <string name="consent_usage_events_collects_2">Cuándo se enciende o se apaga la pantalla, y cuándo se bloquea o desbloquea el dispositivo</string>
-    <string name="consent_usage_events_collects_3">Cuándo el dispositivo se inicia o se apaga</string>
-    <string name="consent_usage_events_collects_4">Qué aplicación envió una notificación y cuándo la vio (nunca su texto)</string>
-    <string name="consent_usage_events_collects_5">Cuándo usa un acceso directo de una aplicación o interactúa con una aplicación, cuándo cambia un ajuste como la rotación de la pantalla, y cuándo una aplicación trabaja en segundo plano mostrando una notificación</string>
-    <string name="consent_usage_events_collects_6">Con qué frecuencia Android espera que use cada aplicación, y cualquier otra actividad de aplicaciones que Android registre (qué aplicación y cuándo)</string>
+    <string name="consent_usage_events_collects_2">Cuándo una aplicación inicia o detiene una tarea continua en segundo plano, como reproducir música o dar indicaciones</string>
+    <string name="consent_usage_events_collects_3">Cuándo usa una notificación, los widgets o los controles multimedia de una aplicación, y qué aplicación elige en el menú Compartir</string>
+    <string name="consent_usage_events_collects_4">Con qué frecuencia Android espera que use cada aplicación, y cuándo la pantalla de inicio o el asistente muestran parte de una aplicación</string>
     <string-array name="consent_usage_events_collects">
         <item>@string/consent_usage_events_collects_1</item>
         <item>@string/consent_usage_events_collects_2</item>
         <item>@string/consent_usage_events_collects_3</item>
         <item>@string/consent_usage_events_collects_4</item>
-        <item>@string/consent_usage_events_collects_5</item>
-        <item>@string/consent_usage_events_collects_6</item>
+    </string-array>
+    <string name="consent_original_usage_collects_1">Qué aplicaciones usa, cuándo y por cuánto tiempo, y cuándo inician o terminan tareas en segundo plano</string>
+    <string name="consent_original_usage_collects_2">Cuándo usa widgets o controles multimedia, qué aplicación elige en Compartir y cuándo la pantalla de inicio o el asistente muestran parte de una aplicación</string>
+    <string name="consent_original_usage_collects_3">Qué aplicaciones muestran notificaciones o emiten alertas y cuándo usted ve o usa las notificaciones</string>
+    <string name="consent_original_usage_collects_4">Cuándo se enciende o apaga la pantalla, cuándo se bloquea, desbloquea, enciende o apaga el dispositivo y cuándo cambia su configuración</string>
+    <string name="consent_original_usage_collects_5">Cuándo Android cambia su cálculo de la frecuencia con que usted usa una aplicación</string>
+    <string-array name="consent_original_usage_collects">
+        <item>@string/consent_original_usage_collects_1</item>
+        <item>@string/consent_original_usage_collects_2</item>
+        <item>@string/consent_original_usage_collects_3</item>
+        <item>@string/consent_original_usage_collects_4</item>
+        <item>@string/consent_original_usage_collects_5</item>
     </string-array>
     <string name="consent_usage_events_not_collects_1">El contenido dentro de las aplicaciones — mensajes, fotos o videos</string>
-    <string name="consent_usage_events_not_collects_2">Lo que escribe</string>
-    <string name="consent_usage_events_not_collects_3">Páginas web o términos de búsqueda</string>
+    <string name="consent_usage_events_not_collects_2">Lo que escribe, las páginas web que visita o lo que busca</string>
     <string-array name="consent_usage_events_not_collects">
         <item>@string/consent_usage_events_not_collects_1</item>
         <item>@string/consent_usage_events_not_collects_2</item>
-        <item>@string/consent_usage_events_not_collects_3</item>
     </string-array>
-    <string name="consent_user_identification_label">Quién usa el dispositivo</string>
+    <string name="consent_notifications_label">Notificaciones</string>
+    <string name="consent_notifications_privacy_class">Metadatos de comportamiento</string>
+    <string name="consent_notifications_collects_1">Cuándo una aplicación muestra una notificación que emite un sonido o aparece en la pantalla (Notification Interruption)</string>
+    <string name="consent_notifications_collects_2">Cuándo ve una notificación de una aplicación (Notification Seen) y de qué aplicación provino</string>
+    <string-array name="consent_notifications_collects">
+        <item>@string/consent_notifications_collects_1</item>
+        <item>@string/consent_notifications_collects_2</item>
+    </string-array>
+    <string name="consent_notifications_not_collects_1">El título o el texto de una notificación, ni quién la envió</string>
+    <string name="consent_notifications_not_collects_2">Lo que escribe</string>
+    <string-array name="consent_notifications_not_collects">
+        <item>@string/consent_notifications_not_collects_1</item>
+        <item>@string/consent_notifications_not_collects_2</item>
+    </string-array>
+    <string name="consent_user_identification_label">Uso compartido del dispositivo</string>
     <string name="consent_user_identification_privacy_class">Etiqueta de comportamiento proporcionada por el participante</string>
-    <string name="consent_user_identification_collects_1">Después de desbloquear el dispositivo, si la persona que lo utiliza es el participante del estudio u otra persona</string>
-    <string name="consent_user_identification_collects_2">Cuándo se realizó esa selección, para que los eventos posteriores de uso de aplicaciones puedan llevar la misma selección</string>
+    <string name="consent_user_identification_collects_1">Después de desbloquear el dispositivo, quién lo está usando: Participante del estudio u Otra persona</string>
+    <string name="consent_user_identification_collects_2">Cuándo aparece la pregunta, cuándo responde y cuándo vuelve a apagarse la pantalla. Su respuesta se aplica hasta ese momento o hasta que la cambie.</string>
     <string-array name="consent_user_identification_collects">
         <item>@string/consent_user_identification_collects_1</item>
         <item>@string/consent_user_identification_collects_2</item>
@@ -112,8 +135,21 @@
         <item>@string/consent_user_identification_not_collects_2</item>
         <item>@string/consent_user_identification_not_collects_3</item>
     </string-array>
-    <string name="consent_upload_telemetry_label">Diagnósticos de envío</string>
+    <string name="consent_upload_telemetry_label">Diagnóstico de Chronicle</string>
     <string name="consent_upload_telemetry_privacy_class">Diagnósticos operativos</string>
-    <string name="consent_sensor_availability_label">Disponibilidad de sensores</string>
-    <string name="consent_sensor_availability_privacy_class">Capacidades del dispositivo</string>
+    <string name="consent_upload_telemetry_collects_1">Si cada envío se completó, falló o se reintentó, con conteos y horas</string>
+    <string name="consent_upload_telemetry_collects_2">Cada vez que Chronicle se detuvo y por qué, incluidos los cierres inesperados y las veces que dejó de responder o perdió un acceso</string>
+    <string name="consent_upload_telemetry_collects_3">Las actualizaciones de Chronicle, cada lectura del registro de uso de Android (periodo y número de entradas) y los límites en segundo plano</string>
+    <string name="consent_upload_telemetry_collects_4">Si cada pregunta de Uso compartido del dispositivo se mostró, se respondió, se descartó o quedó sin responder, pero no el contenido de la respuesta</string>
+    <string-array name="consent_upload_telemetry_collects">
+        <item>@string/consent_upload_telemetry_collects_1</item>
+        <item>@string/consent_upload_telemetry_collects_2</item>
+        <item>@string/consent_upload_telemetry_collects_3</item>
+        <item>@string/consent_upload_telemetry_collects_4</item>
+    </string-array>
+    <string name="consent_upload_telemetry_not_collects_1">Contenido de aplicaciones, etiquetas de participantes, direcciones de servidores, credenciales, mensajes de error ni seguimientos de pila</string>
+    <string-array name="consent_upload_telemetry_not_collects">
+        <item>@string/consent_battery_telemetry_not_collects_1</item>
+        <item>@string/consent_upload_telemetry_not_collects_1</item>
+    </string-array>
 </resources>

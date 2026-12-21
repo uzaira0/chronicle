@@ -1,5 +1,8 @@
 package com.openlattice.chronicle.api
 
+import androidx.test.core.app.ApplicationProvider
+import com.openlattice.chronicle.recoveryEndMessage
+import com.openlattice.chronicle.generated.EnrollmentAttemptContracts
 import android.app.Application
 import android.os.Build
 import com.openlattice.chronicle.EnrollmentRecoveryResult
@@ -124,20 +127,7 @@ class EnrollmentWireContractTest {
         val response = enroll()
 
         val request = server.takeRequest()
-        assertEquals("POST", request.method)
-        assertEquals(encodedPath("/enroll"), request.path)
-        assertEquals(device, request.getHeader("X-Chronicle-Random-Device-Id"))
-        assertEquals(code, request.getHeader("X-Chronicle-Enrollment-Code"))
-        assertEquals(digest, request.getHeader("X-Chronicle-Manifest-Digest"))
-        assertEquals(attempt, request.getHeader("X-Chronicle-Enrollment-Attempt-Id"))
-        assertEquals(proposed, request.getHeader("X-Chronicle-Proposed-Api-Key"))
-        val body = JSONObject(request.body.clone().readUtf8())
-        assertEquals("com.openlattice.chronicle.sources.AndroidDevice", body.getString("@class"))
-        assertEquals(Build.DEVICE, body.getString("device"))
-        assertEquals(Build.VERSION.CODENAME, body.getString("codename"))
-        assertFalse(body.toString().contains(device))
-        assertFalse(listOf("studyId", "participantId", "randomDeviceId").any(body::has))
-        assertTrue(listOf("device", "model", "codename", "brand", "osVersion", "sdkVersion", "product").all(body::has))
+        checkEnrollment(request)
         assertEquals("the issued key is the proposed one", proposed, response.apiKey)
 
         val manifest = checkNotNull(ChronicleJson.moshi.adapter(EnrollmentPreviewResponse::class.java)
@@ -147,9 +137,10 @@ class EnrollmentWireContractTest {
         val settings = manifest.collectionSettings.copy(sources = AndroidCollectionSource.entries.associateWith {
             AndroidSourceSetting(enabled = it in enabled, required = it == AndroidCollectionSource.USAGE_EVENTS)
         })
-        // The wizard decides the participant-controlled modules; enrollment adds the disclosed operational modules.
+        // Diagnostics must be explicitly accepted before the acknowledgment can include them.
         val partition = enrollmentModulePartition(settings, availableSensorModules = emptySet(),
-            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY),
+            accepted = setOf(AndroidCollectionSource.USAGE_EVENTS, AndroidCollectionSource.BATTERY,
+                AndroidCollectionSource.UPLOAD_DIAGNOSTICS),
             declined = setOf(AndroidCollectionSource.USAGE_EVENTS_ACTIVITY_CLASS))
         val settingsVersion = partition.settingsVersion
         val disclosureVersion = manifest.participantPolicy.version
@@ -170,6 +161,49 @@ class EnrollmentWireContractTest {
         assertNull(report(acknowledgment))
 
         val ack = server.takeRequest()
+        checkAcknowledgment(ack, settingsVersion, disclosureVersion)
+        export("enroll-request", request)
+        export("collection-ack-request", ack)
+
+        val sequenced = acknowledgment.copy(decisionSeq = Long.MAX_VALUE)
+        val token = "v1." + "A_-Z".repeat(10)
+        val reply = """{"msg":"OK","settingsVersion":$settingsVersion,"decisionSeq":${Long.MAX_VALUE},"receipt":"$token"}"""
+        respond(200, reply)
+        assertEquals(token, report(sequenced))
+        assertEquals("v1", server.takeRequest().getHeader("X-Chronicle-Decision-Receipt"))
+        respond(200, """{"msg":"Recorded"}""")
+        assertNull(report(sequenced))
+        for (bad in listOf(reply.replace(Long.MAX_VALUE.toString(), "1"),
+            reply.replace("\"settingsVersion\":$settingsVersion", "\"settingsVersion\":0"),
+            reply.replace(Long.MAX_VALUE.toString(), "\"1\""), reply.replace(token, token + "="),
+            reply.replace(token, token + "AB"), reply.replace(token, token + "AAB"),
+            reply.replace("\"msg\":\"OK\",", ""), reply.replace("OK", ""),
+            reply.replace(token, "v1.AA"), reply.replace(token, "v2." + "A".repeat(40)),
+            """{"receipt":"$token"}""", """{"synthetic_private_field":!}""")) {
+            respond(200, bad)
+            val failure = checkNotNull(runCatching { report(sequenced) }.exceptionOrNull())
+            assertFalse(failure.stackTraceToString().contains("synthetic_private_field"))
+        }
+    }
+
+    private fun checkEnrollment(request: RecordedRequest) {
+        assertEquals("POST", request.method)
+        assertEquals(encodedPath("/enroll"), request.path)
+        assertEquals(device, request.getHeader("X-Chronicle-Random-Device-Id"))
+        assertEquals(code, request.getHeader("X-Chronicle-Enrollment-Code"))
+        assertEquals(digest, request.getHeader("X-Chronicle-Manifest-Digest"))
+        assertEquals(attempt, request.getHeader("X-Chronicle-Enrollment-Attempt-Id"))
+        assertEquals(proposed, request.getHeader("X-Chronicle-Proposed-Api-Key"))
+        val body = JSONObject(request.body.clone().readUtf8())
+        assertEquals("com.openlattice.chronicle.sources.AndroidDevice", body.getString("@class"))
+        assertEquals(Build.DEVICE, body.getString("device"))
+        assertEquals(Build.VERSION.CODENAME, body.getString("codename"))
+        assertFalse(body.toString().contains(device))
+        assertFalse(listOf("studyId", "participantId", "randomDeviceId").any(body::has))
+        assertTrue(listOf("device", "model", "codename", "brand", "osVersion", "sdkVersion", "product").all(body::has))
+    }
+
+    private fun checkAcknowledgment(ack: RecordedRequest, settingsVersion: Int, disclosureVersion: String) {
         assertEquals("POST", ack.method)
         assertNull(ack.getHeader("X-Chronicle-Decision-Receipt"))
         assertEquals(encodedPath("/android/collection-ack"), ack.path)
@@ -189,27 +223,6 @@ class EnrollmentWireContractTest {
         assertEquals(disclosureVersion, sent.getString("disclosureVersion"))
         assertEquals(digest, sent.getString("manifestDigest"))
         assertTrue(sent.getString("appVersion").isNotBlank())
-        export("enroll-request", request)
-        export("collection-ack-request", ack)
-
-        val sequenced = acknowledgment.copy(decisionSeq = Long.MAX_VALUE)
-        val token = "v1." + "A_-Z".repeat(10)
-        val reply = """{"msg":"OK","settingsVersion":$settingsVersion,"decisionSeq":${Long.MAX_VALUE},"receipt":"$token"}"""
-        respond(200, reply)
-        assertEquals(token, report(sequenced))
-        assertEquals("v1", server.takeRequest().getHeader("X-Chronicle-Decision-Receipt"))
-        respond(200, """{"msg":"Recorded"}""")
-        assertNull(report(sequenced))
-        for (bad in listOf(reply.replace(Long.MAX_VALUE.toString(), "1"),
-            reply.replace("\"settingsVersion\":$settingsVersion", "\"settingsVersion\":0"),
-            reply.replace(Long.MAX_VALUE.toString(), "\"1\""), reply.replace(token, token + "="),
-            reply.replace(token, token + "AB"), reply.replace(token, token + "AAB"),
-            reply.replace("\"msg\":\"OK\",", ""), reply.replace("OK", ""),
-            reply.replace(token, "v1.AA"), reply.replace(token, "v2." + "A".repeat(40)),
-            """{"receipt":"$token"}""")) {
-            respond(200, bad)
-            assertTrue(runCatching { report(sequenced) }.isFailure)
-        }
     }
 
     @Test fun aResponseWithoutTheProposedKeyIsVisibleToTheCaller() {
@@ -228,6 +241,8 @@ class EnrollmentWireContractTest {
             Triple(410, apiError(410, "Gone", "ENROLLMENT_CANCELLED"), EnrollmentRecoveryResult.CANCELLED),
             Triple(409, apiError(409, "Conflict", "ENROLLMENT_STUDY_CHANGED"), EnrollmentRecoveryResult.STUDY_CHANGED),
             Triple(409, apiError(409, "Conflict"), null),
+            Triple(409, apiError(409, "Conflict", EnrollmentAttemptContracts.PARTICIPANT_LIMIT_REACHED_CODE),
+                EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED),
             Triple(401, apiError(401, "Unauthorized"), EnrollmentRecoveryResult.TERMINAL_FAILURE),
             Triple(400, apiError(400, "Bad Request"), EnrollmentRecoveryResult.SERVER_INCOMPATIBLE),
             Triple(404, apiError(404, "Not Found"), EnrollmentRecoveryResult.SERVER_INCOMPATIBLE),
@@ -241,6 +256,16 @@ class EnrollmentWireContractTest {
             assertEquals("HTTP $status $body", expected, enrollmentRefusal(error))
             server.takeRequest()
         }
+    }
+
+    /** The participant limit refusal tells the participant, in English and Spanish, to contact the study team. */
+    @Test fun theParticipantLimitRefusalAsksToContactTheStudyTeam() {
+        val message = checkNotNull(recoveryEndMessage(EnrollmentRecoveryResult.PARTICIPANT_LIMIT_REACHED))
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        fun inLocale(tag: String) = app.createConfigurationContext(android.content.res.Configuration(app.resources.configuration)
+            .apply { setLocale(java.util.Locale.forLanguageTag(tag)) }).getString(message)
+        assertEquals("This study is not taking more participants. Contact your study team.", inLocale("en"))
+        assertEquals("Este estudio no admite más participantes. Contacte al equipo del estudio.", inLocale("es"))
     }
 
     @Test fun cancellationOfASentAttemptUsesTheProposedKey() {
