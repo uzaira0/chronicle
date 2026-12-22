@@ -68,7 +68,7 @@ class OverviewFragment : Fragment(R.layout.fragment_overview) {
                     })
                 }
             }
-            refreshDashboardCard({ DashboardDataRepository.serverHealth(app) }) { health ->
+            refreshDashboardCard({ DashboardDataRepository.serverHealth(app) }, watchServer = true) { health ->
                 val message = health?.message ?: getString(R.string.dashboard_server_unavailable)
                 healthRow.removeAllViews()
                 healthRow.factRow(R.drawable.symbol_dns, R.string.overview_server_health, message, R.id.overviewServerHealth,

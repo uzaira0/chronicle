@@ -12,6 +12,7 @@ import com.openlattice.chronicle.api.MobileEnrollmentManifest
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.HealthConnectRecordType
 import com.openlattice.chronicle.collection.state.PendingCollectionAckRecord
+import com.openlattice.chronicle.models.ExtractedUsageEvent
 import com.openlattice.chronicle.serialization.ChronicleJson
 import com.openlattice.chronicle.serialization.JsonSerializer
 import com.openlattice.chronicle.services.upload.holdUnknownDecision
@@ -33,6 +34,60 @@ class ChronicleDbMigrationTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val largeQueueRows = 100_000
     private val version1Payload = ByteArray(256) { it.toByte() }
+
+    @Test fun versions101And102KeepMixedUsageWithoutZoneProvenance() = verifyMixedUsageUpgrade(8)
+
+    @Test fun versions103And104KeepMixedUsageWithZoneProvenance() = verifyMixedUsageUpgrade(10)
+
+    /** A later decision cannot authorize an older mixed queue under the new data types. */
+    private fun verifyMixedUsageUpgrade(version: Int) {
+        val name = "mixed-usage-upgrade-$version"
+        val zone = if (version == 8) "" else ",\"timezoneProvenance\":\"reported_at_read\""
+        // Use the old serialized form, independent of the installed build's queue writer.
+        val bytes = """[
+            {"@class":"com.openlattice.chronicle.models.ExtractedUsageEvent","appPackageName":"org.example",
+             "interactionType":"Activity Resumed","eventType":1,"timestamp":"2026-12-08T10:00:00-03:00",
+             "timezone":"America/Santiago","user":"Study participant","applicationLabel":"Example",
+             "activityClass":"org.example.Main","clientEventId":"00000000-0000-4000-8000-000000000001",
+             "usageIdentityVersion":2,"uncertainReread":false$zone},
+            {"@class":"com.openlattice.chronicle.models.ExtractedUsageEvent","appPackageName":"android",
+             "interactionType":"Device Shutdown","eventType":26,"timestamp":"2026-12-08T10:01:00-03:00",
+             "timezone":"America/Santiago","user":"","applicationLabel":"Android","activityClass":null,
+             "clientEventId":"00000000-0000-4000-8000-000000000002","usageIdentityVersion":2,
+             "uncertainReread":false$zone}
+        ]""".trimIndent().toByteArray()
+        migrations.createDatabase(name, version).use { db ->
+            db.execSQL("INSERT INTO upload_servers (name, url, studyId, participantId, sourceRandomDeviceId, enabled, " +
+                "consecutiveFailures, sensorConsecutiveFailures, batteryConsecutiveFailures, usageUploadSuccessCount, " +
+                "usageUploadFailureCount, sensorUploadSuccessCount, sensorUploadFailureCount, batteryUploadSuccessCount, " +
+                "batteryUploadFailureCount, lastUploadedTimestamp, lastUploadedQueueId, createdAt) VALUES " +
+                "('s', 'https://research.example.org', '$STUDY', 'p', 'device', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'then')")
+            db.execSQL("INSERT INTO dataQueue (writeTimestamp, id, data) VALUES (123, 9, ?)", arrayOf(bytes))
+            db.execSQL("INSERT INTO upload_queue_evidence (payloadType,rowId,settingsVersion,decisionSeq,queuedByServerMillis) " +
+                "VALUES ('USAGE','123:9',5,4,1796734900000)")
+        }
+        val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), name)
+        try {
+            CompletableFuture.runAsync {
+                val server = checkNotNull(room.uploadServerDao().getConfiguredServer())
+                val queue = room.queueEntryData()
+                room.recordDecisionDelivery(server, 5, 5)
+                assertTrue(queue.getUploadEntriesAfter(0, 0, 10).isEmpty())
+                assertEquals(0, count(room.openHelper.readableDatabase, "system_event_samples"))
+                assertEquals(0, count(room.openHelper.readableDatabase, "in_app_section_samples"))
+                assertEquals(UploadQueueEvidence("USAGE", "123:9", 5, 4, 1796734900000L),
+                    room.uploadQueueEvidenceDao().get("USAGE", listOf("123:9")).single())
+                room.recordDecisionDelivery(server, 5, 4)
+                val row = queue.getUploadEntriesAfter(0, 0, 10).single()
+                assertTrue(bytes.contentEquals(row.data))
+                val events = JsonSerializer.deserializeQueueEntry(row.data).filterIsInstance<ExtractedUsageEvent>()
+                assertEquals(listOf(1, 26), events.map { it.eventType })
+                assertEquals(if (version == 8) null else "reported_at_read", events.first().timezoneProvenance)
+                assertEquals("org.example.Main", events.first().activityClass)
+                assertEquals("Study participant", events.first().user)
+            }.get()
+        } finally { room.close() }
+    }
 
     @Test fun sensorQueueUsesCaptureOrderAfterHoldsAndTypeExclusions() {
         val room = ChronicleDb.buildRoomInstance(context, FrameworkSQLiteOpenHelperFactory(), "sensor-picker")

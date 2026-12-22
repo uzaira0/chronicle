@@ -1,6 +1,6 @@
 # Google Play listing, Spanish (Latin America) – es-419
 
-Local draft for build 107. The previous translation was entered in Play Console on
+Local draft for build 108. The previous translation was entered in Play Console on
 2026-11-05. This revision tracks listing.md and awaits owner and BAND review.
 The archived English source below describes the earlier listing.
 
@@ -50,7 +50,7 @@ Configuración > Detalles del servidor del estudio > Retirarse del estudio detie
 
 Chronicle no es un dispositivo médico. No diagnostica, trata, cura ni previene enfermedades. Consulte a un profesional de salud para tomar decisiones médicas.
 
-## Source: English back-translation of the build 107 es-419 draft for review
+## Source: English back-translation of the build 108 es-419 draft for review
 
 App name: Chronicle
 

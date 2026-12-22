@@ -442,9 +442,11 @@
     <string name="enrollment_server_certificate_untrusted">Chronicle no pudo verificar el certificado de seguridad del servidor del estudio. Vuelva a abrir el enlace de invitación o el código QR del equipo del estudio, o solicíteles uno nuevo.</string>
     <string name="server_health_uploads_failing">Los envíos al servidor del estudio siguen fallando. Sus datos permanecen en este dispositivo. Si esto continúa, contacte al equipo del estudio.</string>
     <!-- needs-review -->
-    <string name="server_health_server_older">El servidor del estudio es más antiguo que esta aplicación. Sus datos permanecen en este dispositivo y se enviarán cuando el equipo del estudio actualice el servidor. No necesita hacer nada.</string>
+    <string name="server_hold_notice">Hay envíos pendientes en este dispositivo. Abra Envíos para ver los detalles.</string>
     <!-- needs-review -->
-    <string name="server_health_server_refused">El servidor del estudio no aceptó los datos de esta aplicación. Sus datos permanecen en este dispositivo y se enviarán cuando el equipo del estudio actualice el servidor. No necesita hacer nada.</string>
+    <string name="server_health_server_older">El equipo del estudio debe actualizar el servidor. Los envíos están en pausa. Mantenga Chronicle instalada para conservar los datos pendientes en este dispositivo.</string>
+    <!-- needs-review -->
+    <string name="server_health_server_refused">El servidor del estudio no aceptó un envío. Los datos pendientes siguen en este dispositivo. Si esto continúa, contacte al equipo del estudio.</string>
     <!-- needs-review -->
     <string name="overview_update_title">Actualizar Chronicle</string>
     <!-- needs-review -->

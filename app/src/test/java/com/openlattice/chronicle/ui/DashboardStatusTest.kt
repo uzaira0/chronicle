@@ -76,6 +76,28 @@ class DashboardStatusTest {
             R.id.overviewLastUpload, R.id.overviewLatestTimestamp, R.id.overviewCollectionStatus, R.id.overviewServerHealth)
     }
 
+    @Test fun overviewShowsAndClearsTheHoldWhileOpenEvenWithNotificationsBlocked() {
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val server = onPersistenceWorker { ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer()!! }
+        val warning = context.getString(R.string.server_health_server_older)
+        val fragment = OverviewFragment()
+        try {
+            withHostedFragment(fragment) {
+                fun message() = fragment.requireView().findViewById<TextView>(R.id.overviewServerHealth)?.text
+                awaitDashboardUi { message() != null }
+                onPersistenceWorker {
+                    ServerRelease.observe(server.url, "2026.1.1")
+                    assertTrue(ServerRelease.holdsUploads(context, server))
+                }
+                awaitDashboardUi { message() == warning }
+                ServerRelease.observe(server.url, ServerRelease.FLOOR)
+                awaitDashboardUi { message() != null && message() != warning }
+            }
+        } finally {
+            onPersistenceWorker { ServerRelease.clear(context) }
+        }
+    }
+
     @Test fun uploadCardsBindWhileThePrivacyWriterHasItsLease() = withPrivacyWriter {
         assertBinds(UploadsFragment(), R.id.uploadsRemaining) {
             it.containsUploadHeading(R.id.uploadsAtAGlance, R.string.last_upload_header) &&

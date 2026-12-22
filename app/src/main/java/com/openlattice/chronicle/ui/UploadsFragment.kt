@@ -40,7 +40,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -195,9 +194,7 @@ class UploadsFragment : Fragment(R.layout.fragment_uploads) {
             serverUpdate.removeAllViews()
             serverUpdate.uploadNotice(note?.let { renderServerUpdateNote(it, copy) }.orEmpty(), UploadNoticeTone.FACT)
         }
-        refreshDashboardCard(readNote, bindNote)
-        // A reply that names a new release, to any request, or a changed note is shown at once, not at the next refresh.
-        launch { ServerRelease.changes.drop(1).collect { readDashboardCard(readNote, bindNote) } }
+        refreshDashboardCard(readNote, watchServer = true, bind = bindNote)
     }
 
     private fun CoroutineScope.refreshDetails(local: LinearLayout, held: LinearLayout, app: Context, copy: CopyResolver) {

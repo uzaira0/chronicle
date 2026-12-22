@@ -231,7 +231,7 @@ internal class QueueUpload<T : Any, D : Any>(
                 acknowledge(outcome, capture, evidence)
             }
             if (outcome.accepted.isNotEmpty()) {
-                ServerRelease.uploadAccepted(context, server, family)
+                ServerRelease.uploadAccepted(context, server, table)
                 // The server took rows from this phone: any silence the silence form measures ends here.
                 SilenceForm.delivered(context)
             }
@@ -414,7 +414,7 @@ internal class QueueUpload<T : Any, D : Any>(
         val code = serverErrorCode(body)
         if (code != UploadLimits.UPLOAD_ROW_REJECTED_CODE) {
             // The server refused the request as a whole: Uploads says so until it accepts this data type again.
-            ServerRelease.uploadRefused(context, server, family, code, status)
+            ServerRelease.uploadRefused(context, server, table, code, status)
             return false
         }
         val named = namedRefusals(rows, body)

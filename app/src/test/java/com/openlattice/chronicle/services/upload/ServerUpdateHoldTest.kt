@@ -151,10 +151,32 @@ class ServerUpdateHoldTest {
     }
 
     @Test fun aReplyNamingNoReleaseOrAnUnreadableOneDoesNotEndTheHold() {
-        serverNames("2026.1.1")
+        serverNames("2026.12.12")
         worker()
-        serverNames("main-snapshot")
-        assertEquals(true, note()?.older)
+        ServerRelease.resetMemory()
+        for (release in listOf(null, "main-snapshot")) {
+            statusRelease = release
+            assertEquals(ListenableWorker.Result.success(), worker())
+            assertEquals(listOf("getDeviceParticipationStatus"), calls.distinct())
+            assertEquals(1, queuedUsage())
+            assertEquals(true, note()?.older)
+        }
+
+        statusRelease = ServerRelease.FLOOR
+        assertEquals(ListenableWorker.Result.success(), worker())
+        assertEquals(1, calls.count { it == "uploadAndroidUsageEventData" })
+        assertEquals(0, queuedUsage())
+        assertNull(note())
+    }
+
+    @Test fun unreadableVersionAfterAnOldReleaseCannotRestartTheUploadWorker() {
+        statusRelease = "2026.12.12"
+        worker()
+        statusRelease = "main-snapshot"
+        worker()
+        assertEquals(listOf("getDeviceParticipationStatus"), calls.distinct())
+        assertEquals(1, queuedUsage())
+        assertEquals("2026.12.12", note()?.release)
     }
 
     @Test fun uploadNowWhileHeldAsksTheServerAndStartsTheRunOnlyWhenItIsNewEnough() {
@@ -214,6 +236,26 @@ class ServerUpdateHoldTest {
         assertEquals(ListenableWorker.Result.success(), worker())
         assertEquals(0, queuedUsage())
         assertNull(note())
+    }
+
+    @Test fun aPreviousCompatibleReplyCannotClearALaterUpdateRefusalOrForgetOtherRefusals() {
+        serverNames(ServerRelease.FLOOR)
+        usageFailure = refusal("BAD_REQUEST")
+        worker()
+        usageFailure = null
+        statusFailure = refusal(ServerRelease.SERVER_UPDATE_REQUIRED_CODE)
+        worker()
+        assertEquals(true, note()?.older)
+        assertEquals(setOf(LocalUploadModuleFamily.USAGE_LIFECYCLE.name), note()?.families)
+        assertTrue(onPersistenceWorker { uploadNowWhileHeld(context) })
+        assertTrue(immediateRuns().isEmpty())
+        statusFailure = null
+        assertFalse(onPersistenceWorker { uploadNowWhileHeld(context) })
+        assertEquals(1, queuedUsage())
+        assertEquals(false, note()?.older)
+        worker()
+        assertNull(note())
+        assertEquals(0, queuedUsage())
     }
 
     @Test fun anotherRefusedStatusStepStillCountsAsAFailedUpload() {

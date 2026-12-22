@@ -8,6 +8,7 @@ import com.openlattice.chronicle.collection.state.releaseRefusedRows
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.storage.ChronicleDb
 import com.openlattice.chronicle.storage.SIZE_RETRY_PREFIX
+import com.openlattice.chronicle.storage.UploadQueueTable
 import com.openlattice.chronicle.storage.UploadServerEntity
 import com.openlattice.chronicle.storage.checkLocalStoreWrite
 import com.openlattice.chronicle.utils.Utils
@@ -32,8 +33,19 @@ internal data class ServerUpdateNote(
     val code: String? = null,
     val httpStatus: Int? = null,
     val refusedAt: String? = null,
-    val families: Set<String> = emptySet(),
-)
+    // 107 persisted diagnostic family names. New entries identify the queue, since several share a family.
+    val refusals: Set<String> = emptySet(),
+) {
+    fun afterHold(release: String?): ServerUpdateNote? = when {
+        refusals.isEmpty() -> null
+        code == ServerRelease.SERVER_UPDATE_REQUIRED_CODE -> ServerUpdateNote(false, release, refusals = refusals)
+        else -> copy(older = false, release = release)
+    }
+
+    val families: Set<String> get() = refusals.mapTo(mutableSetOf()) { name ->
+        UploadQueueTable.entries.firstOrNull { it.uploaded && it.name == name }?.let { uploadFamily(it).name } ?: name
+    }
+}
 
 /**
  * The study server's release as it names itself in [HEADER] on its responses. A row the server refused by name (a 400
@@ -61,7 +73,6 @@ internal object ServerRelease {
     private const val RELEASE = "server_release_name"
     // Zero means restored, Long.MAX_VALUE waits for a new release. This one still awaits a clear window.
     private const val RELEASE_DUE = Long.MAX_VALUE - 1
-    private val seen = ConcurrentHashMap<String, String>()
     /** Moves whenever a reply names a different release or the note changes, so the Uploads screen reads them again. */
     val changes: StateFlow<Int> = UpdateNoteStore.changed
 
@@ -120,14 +131,15 @@ internal object ServerRelease {
         checkLocalStoreWrite(context.deleteSharedPreferences(PREFS))
         val prefs = EncryptedPrefsHelper.getEncryptedPrefs(context)
         synchronized(UpdateNoteStore.lock) {
-            checkLocalStoreWrite(prefs.edit().remove(OWNER).remove(RELEASE).remove(NOTE_OWNER).remove(NOTE).commit())
-            UpdateNoteStore.noted = null
+            val edit = prefs.edit().remove(OWNER).remove(RELEASE).remove(NOTE_OWNER).remove(NOTE)
+            checkLocalStoreWrite(ServerHoldNotice.forget(edit).commit())
+            resetMemory()
+            ServerHoldNotice.cancel(context)
         }
-        seen.clear()
         UpdateNoteStore.changed.update { it + 1 }
     }
 
-    /** True only when both names parse and [release] sorts before [floor]: no name, or an unreadable one, holds nothing. */
+    /** A missing or unreadable name cannot start a hold or contradict a known older release. */
     fun olderThanFloor(release: String?, floor: String = FLOOR): Boolean {
         val server = ServerReleaseName.parse(release) ?: return false
         val needed = ServerReleaseName.parse(floor) ?: return false
@@ -138,15 +150,19 @@ internal object ServerRelease {
      * After a status step the server answered: true while the release it names is older than [FLOOR], when the run
      * sends no upload. The note for the Uploads screen is written here and ends here, on the first newer release.
      */
-    fun holdsUploads(context: Context, owner: UploadServerEntity): Boolean {
+    fun holdsUploads(context: Context, owner: UploadServerEntity): Boolean = synchronized(UpdateNoteStore.lock) {
         val release = lastSeen(owner.url)
         val current = note(context, owner)
-        if (olderThanFloor(release)) {
-            if (current?.older != true || current.release != release) UpdateNoteStore.save(context, owner, ServerUpdateNote(true, release))
-            return true
+        val next = when {
+            olderThanFloor(release) -> current?.copy(older = true, release = release) ?: ServerUpdateNote(true, release)
+            // A proxy may hide all versions. If only the status refusal held us, an accepted poll lifts it.
+            // A known older release still needs a compatible name. Keep refused families until acknowledged.
+            current?.older == true && !olderThanFloor(current.release) ->
+                current.afterHold(release)
+            else -> current
         }
-        if (current?.older == true) UpdateNoteStore.save(context, owner, current.copy(older = false).takeIf { it.families.isNotEmpty() })
-        return false
+        UpdateNoteStore.save(context, owner, next)
+        next?.older == true
     }
 
     /**
@@ -156,33 +172,46 @@ internal object ServerRelease {
     fun statusRefusedAsOlder(context: Context, owner: UploadServerEntity, error: Throwable): Boolean {
         val status = uploadHttpStatus(error) ?: return false
         if (status != HTTP_BAD_REQUEST || serverErrorCode(error) != SERVER_UPDATE_REQUIRED_CODE) return false
-        val current = note(context, owner)
-        val release = lastSeen(owner.url)
-        if (current?.older != true || current.release != release || current.code != SERVER_UPDATE_REQUIRED_CODE) {
-            UpdateNoteStore.save(context, owner, ServerUpdateNote(true, release, SERVER_UPDATE_REQUIRED_CODE, status, now()))
+        synchronized(UpdateNoteStore.lock) {
+            val current = UpdateNoteStore.stored(context, owner)
+            val release = refusedRelease(owner, current)
+            // Preserve the original upload error while the server is also refusing status checks.
+            val next = current?.takeIf { it.refusals.isNotEmpty() || it.code == SERVER_UPDATE_REQUIRED_CODE }
+                ?.copy(older = true, release = release)
+                ?: ServerUpdateNote(true, release, SERVER_UPDATE_REQUIRED_CODE, status, now())
+            UpdateNoteStore.save(context, owner, next)
         }
         return true
     }
 
     /**
-     * The server refused a whole upload request of [family] with [status] and [code]; none of its rows was named, so all
-     * stay queued. The Uploads screen shows this until [uploadAccepted] for the same data type.
+     * The server refused a whole upload request for [table]. Keep the note until this queue succeeds.
      */
-    fun uploadRefused(context: Context, owner: UploadServerEntity, family: LocalUploadModuleFamily, code: String?, status: Int) {
-        val current = note(context, owner)
+    fun uploadRefused(
+        context: Context, owner: UploadServerEntity, table: UploadQueueTable, code: String?, status: Int,
+    ) = synchronized(UpdateNoteStore.lock) {
+        val current = UpdateNoteStore.stored(context, owner)
+        val release = when {
+            code == SERVER_UPDATE_REQUIRED_CODE -> refusedRelease(owner, current)
+            current?.older == true && olderThanFloor(current.release) -> current.release
+            else -> lastSeen(owner.url)
+        }
         val token = code?.takeIf { it.length <= MAX_CODE_LENGTH && it.all { c -> c.isLetterOrDigit() || c == '_' } }
         UpdateNoteStore.save(context, owner, ServerUpdateNote(
-            older = current?.older == true || token == SERVER_UPDATE_REQUIRED_CODE, release = lastSeen(owner.url),
-            code = token, httpStatus = status, refusedAt = now(), families = current?.families.orEmpty() + family.name,
+            older = current?.older == true || token == SERVER_UPDATE_REQUIRED_CODE, release = release,
+            code = token, httpStatus = status, refusedAt = now(),
+            refusals = current?.refusals.orEmpty() - uploadFamily(table).name + table.name,
         ))
     }
 
-    /** The server accepted rows of [family] again; the note ends with its last refused data type. */
-    fun uploadAccepted(context: Context, owner: UploadServerEntity, family: LocalUploadModuleFamily) {
+    /** A 107 refusal can only be matched by family. Never clear another queue's specific refusal. */
+    fun uploadAccepted(
+        context: Context, owner: UploadServerEntity, table: UploadQueueTable,
+    ): Unit = synchronized(UpdateNoteStore.lock) {
         val current = note(context, owner) ?: return
-        if (family.name !in current.families) return
-        val rest = current.families - family.name
-        UpdateNoteStore.save(context, owner, if (rest.isEmpty() && !current.older) null else current.copy(families = rest))
+        val rest = current.refusals - table.name - uploadFamily(table).name
+        if (rest == current.refusals) return
+        UpdateNoteStore.save(context, owner, if (rest.isEmpty() && !current.older) null else current.copy(refusals = rest))
     }
 
     /**
@@ -193,10 +222,26 @@ internal object ServerRelease {
         val current = UpdateNoteStore.stored(context, owner)
         val release = lastSeen(owner.url)
         if (current?.older != true || ServerReleaseName.parse(release) == null || olderThanFloor(release)) return current
-        current.copy(older = false).takeIf { it.families.isNotEmpty() }.also { UpdateNoteStore.save(context, owner, it) }
+        current.afterHold(release).also { UpdateNoteStore.save(context, owner, it) }
     }
 
     private const val HTTP_BAD_REQUEST = 400
+}
+
+private val seen = ConcurrentHashMap<String, String>()
+
+/** Drop both process caches without touching the enrollment's persistent hold. */
+internal fun ServerRelease.resetMemory() = synchronized(UpdateNoteStore.lock) {
+    UpdateNoteStore.noted = null
+    seen.clear()
+}
+
+/** An explicit update refusal supersedes an earlier compatible response even if this reply lacks a version. */
+private fun ServerRelease.refusedRelease(owner: UploadServerEntity, current: ServerUpdateNote?): String? {
+    val release = lastSeen(owner.url)
+    if (olderThanFloor(release)) return release
+    if (release != null) seen.remove(origin(owner.url), release)
+    return current?.release?.takeIf { current.older && olderThanFloor(it) }
 }
 
 private const val NOTE_OWNER = "server_update_enrollment"
@@ -231,20 +276,24 @@ private object UpdateNoteStore {
 
     fun save(context: Context, owner: UploadServerEntity, note: ServerUpdateNote?) {
         synchronized(lock) {
-            if (stored(context, owner) == note) return
+            if (stored(context, owner) == note) {
+                ServerHoldNotice.sync(context, owner, note)
+                return
+            }
             val scope = ResearchErasureFence.enrollmentKey(owner)
             val edit = EncryptedPrefsHelper.getEncryptedPrefs(context).edit()
             if (note == null) edit.remove(NOTE_OWNER).remove(NOTE)
             else edit.putString(NOTE_OWNER, scope).putString(NOTE, encode(note))
             checkLocalStoreWrite(edit.commit())
             noted = scope to note
+            ServerHoldNotice.sync(context, owner, note)
         }
         changed.update { it + 1 }
     }
 
     private fun encode(note: ServerUpdateNote): String = JSONObject().put("older", note.older).putOpt("release", note.release)
         .putOpt("code", note.code).putOpt("httpStatus", note.httpStatus).putOpt("refusedAt", note.refusedAt)
-        .put("families", JSONArray(note.families.sorted())).toString()
+        .put("families", JSONArray(note.refusals.sorted())).toString()
 
     private fun decode(text: String): ServerUpdateNote? = runCatching {
         val json = JSONObject(text)

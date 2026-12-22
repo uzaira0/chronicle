@@ -454,8 +454,9 @@
     <string name="server_health_waiting">Study server waiting for upload status</string>
     <string name="server_health_healthy">Study server healthy</string>
     <string name="server_health_uploads_failing">Uploads to the study server keep failing. Your data is kept on this device. If this continues, contact your study team.</string>
-    <string name="server_health_server_older">The study server is older than this app. Your data is kept on this device and is sent after the study team updates the server. You do not need to do anything.</string>
-    <string name="server_health_server_refused">The study server did not accept this app’s data. Your data is kept on this device and is sent after the study team updates the server. You do not need to do anything.</string>
+    <string name="server_hold_notice">Some uploads are waiting on this device. Open Uploads for details.</string>
+    <string name="server_health_server_older">The study team needs to update the server. Uploads are paused. Keep Chronicle installed so the pending data stays on this device.</string>
+    <string name="server_health_server_refused">The study server did not accept an upload. The pending data is still on this device. If this continues, contact your study team.</string>
     <string name="overview_update_title">Update Chronicle</string>
     <string name="overview_update_detail">The study server has build %1$d and this device has build %2$d. Tap to open the download page in your browser.</string>
     <string name="uploads_server_update_header">Waiting for the Study Server</string>

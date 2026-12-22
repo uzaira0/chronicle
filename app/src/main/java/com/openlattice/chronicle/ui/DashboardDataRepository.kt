@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -61,10 +62,13 @@ internal suspend fun <T> readDashboardCard(read: () -> T, bind: (T?) -> Unit): B
     value.also(bind) != null
 }
 
-internal fun <T> CoroutineScope.refreshDashboardCard(read: () -> T, bind: (T?) -> Unit) = launch {
+internal fun <T> CoroutineScope.refreshDashboardCard(read: () -> T, watchServer: Boolean = false, bind: (T?) -> Unit) = launch {
     while (isActive) {
+        // Wake the same reader on a hold change so a slower, earlier read cannot overwrite the new warning.
+        val revision = if (watchServer) ServerRelease.changes.value else null
         readDashboardCard(read, bind)
-        delay(DASHBOARD_REFRESH_MS)
+        if (revision == null) delay(DASHBOARD_REFRESH_MS)
+        else withTimeoutOrNull(DASHBOARD_REFRESH_MS) { ServerRelease.changes.first { it != revision } }
     }
 }
 
@@ -281,14 +285,8 @@ object DashboardDataRepository {
         // The server rejects a not-enrolled device's uploads; those failures say nothing about its health.
         participationStop?.copy?.serverHealth?.let { return ServerHealthSummary(servers.size, context.getString(it)) }
         val enabled = servers.filter { it.enabled }
-        if (enabled.isEmpty() || !online) {
-            // While offline the failure counters still read as healthy because uploads wait for a network.
-            val status = if (enabled.isEmpty()) R.string.server_health_all_disabled else R.string.server_health_offline
-            return ServerHealthSummary(servers.size, context.getString(status))
-        }
-        // The server is older than this app or refused a whole upload request: nothing is lost and nothing is asked of
-        // the participant, so this is said in place of the failure counters' reading. Without the secure store that
-        // holds the note, the counters still say what is known.
+        if (enabled.isEmpty()) return ServerHealthSummary(servers.size, context.getString(R.string.server_health_all_disabled))
+        // Losing connectivity cannot clear a known server hold. Keep the explanation visible even offline.
         val note = try {
             ServerRelease.note(context, enabled.first())
         } catch (_: SecurePreferencesUnavailableException) {
@@ -301,6 +299,7 @@ object DashboardDataRepository {
         }
         val unknown = enabled.count { it.healthStatus() == ServerHealthStatus.UNKNOWN }
         val message = when {
+            !online -> context.getString(R.string.server_health_offline)
             // Online and failing upload after upload (a server refusing this app version never recovers on its own):
             // the data is safe here, but only the study team can fix it.
             unhealthy.any { it.healthStatus() == ServerHealthStatus.UNHEALTHY } ->

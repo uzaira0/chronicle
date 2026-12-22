@@ -160,14 +160,17 @@ internal inline fun retryOnStorageFailure(
  */
 internal fun uploadNowWhileHeld(context: Context): Boolean {
     val expected = ChronicleDb.getInstance(context).uploadServerDao().getConfiguredServer() ?: return false
-    runCatching {
+    val polled = runCatching {
         pollParticipationStatus(context) { error ->
             if (uploadHttpStatus(error) != null) {
                 serverOlderThanThisBuild(context, expected) { ServerRelease.statusRefusedAsOlder(context, expected, error) }
             }
         }
-    }.onFailure { if (it !is Exception) throw it }
-    val held = serverOlderThanThisBuild(context, expected) { ServerRelease.note(context, expected)?.older == true }
+    }.onFailure { if (it !is Exception) throw it }.getOrNull()
+    val held = serverOlderThanThisBuild(context, expected) {
+        if (polled == StatusPoll.APPLIED) ServerRelease.holdsUploads(context, expected)
+        else ServerRelease.note(context, expected)?.older == true
+    }
     if (!held) triggerImmediateChronicleSync(context).result.get()
     return held
 }
