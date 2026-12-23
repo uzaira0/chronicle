@@ -111,6 +111,38 @@ class DeviceUserSpanishTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun failedSettingsAnswerRestoresTheSavedChoiceAndAllowsTheSameButtonToRetry() {
+        install()
+        val controller = Robolectric.buildActivity(Host::class.java).create()
+        controller.get().supportFragmentManager.beginTransaction()
+            .replace(android.R.id.content, SettingsHomeFragment()).commitNow()
+        controller.start().resume().visible()
+        try {
+            val host = controller.get()
+            settledGroup(host).findViewById<Button>(R.id.deviceUserParticipant).performClick()
+            assertEquals(R.id.deviceUserParticipant, settledGroup(host).checkedRadioButtonId)
+            val outcomes = SharedDevicePromptOutcomes.of(context)
+            val shownAt = System.currentTimeMillis()
+            outcomes.shown(shownAt)
+            val sql = ChronicleDb.getInstance(context).openHelper.writableDatabase
+            sql.execSQL("""
+                CREATE TRIGGER refuse_choice BEFORE INSERT ON userQueue
+                BEGIN SELECT RAISE(ABORT, 'synthetic'); END
+            """.trimIndent())
+            val choice = settledGroup(host).findViewById<Button>(R.id.deviceUserSomeoneElse)
+            choice.performClick()
+            awaitDashboardUi { ShadowToast.getTextOfLatestToast() == context.getString(R.string.user_save_failed) }
+            assertEquals(R.id.deviceUserParticipant, settledGroup(host).checkedRadioButtonId)
+            assertEquals(listOf(DeviceUser.STUDY_PARTICIPANT.stored), queuedUsers())
+            assertEquals(shownAt, outcomes.openPromptShownAt())
+            sql.execSQL("DROP TRIGGER refuse_choice")
+            choice.performClick()
+            assertEquals(R.id.deviceUserSomeoneElse, settledGroup(host).checkedRadioButtonId)
+            assertEquals(DeviceUser.SOMEONE_ELSE.stored, queuedUsers().first())
+            assertEquals(null, outcomes.openPromptShownAt())
+        } finally { controller.pause().stop().destroy() }
+    }
+
     private fun settledGroup(host: Host): RadioGroup {
         val fragment = host.supportFragmentManager.findFragmentById(android.R.id.content) as SettingsHomeFragment
         val panel = fragment.requireView().findViewById<View>(R.id.deviceUserPanel)

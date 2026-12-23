@@ -51,22 +51,32 @@ public class UserIdentificationCollectionModule(
     private val userIdentificationEnabled: () -> Boolean,
 ) {
 
-    /** Room history is authoritative; update the preference only after its insert commits. */
-    public fun setTargetUser(user: String): ModuleResult {
+    /** The router saves the span in the same Room transaction as the label, before mirroring it. */
+    public fun setTargetUser(user: String, saveSpan: () -> Unit = {}): ModuleResult {
         if (!userIdentificationEnabled()) {
             Log.i(TAG, "android_user_identification disabled; setTargetUser is a no-op")
             return ModuleResult.Skipped("user identification disabled")
         }
-        return try {
+        try {
             store.insertUserQueueEntry(UserQueueEntry(user = user))
+        } catch (e: Exception) {
+            return writeFailed(e)
+        }
+        // A span failure must propagate to the router's transaction so the label also rolls back.
+        saveSpan()
+        return try {
             store.writeCurrentUserPref(user)
             // itemsCollected is the one queue row written; the label itself is never logged.
             Log.i(TAG, "Target user updated (label redacted)")
             ModuleResult.Ok(1)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to persist target user (label redacted)", e)
-            ModuleResult.Failed(e, redactedMessage = "target-user write failed: ${e.javaClass.simpleName}")
+            writeFailed(e)
         }
+    }
+
+    private fun writeFailed(error: Exception): ModuleResult.Failed {
+        Log.e(TAG, "Failed to persist target user (label redacted)", error)
+        return ModuleResult.Failed(error, redactedMessage = "target-user write failed: ${error.javaClass.simpleName}")
     }
 
     /** Display the last committed attribution even when updating the preference failed. */

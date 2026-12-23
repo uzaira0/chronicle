@@ -44,15 +44,13 @@ object TargetUserRouter {
         DeviceUser.NOT_SET -> R.string.user_unassigned_label
     }
 
-    /**
-     * A saved answer opens its Shared Device Use span ([SharedDeviceUseSpans]); the reset to Not Set at an unlock ends
-     * a span whose screen-off was missed. Outside the write's lease: the span writer takes its own.
-     */
-    private fun recordSpan(context: Context, user: DeviceUser) = runCatching {
-        val spans = SharedDeviceUseSpans.of(context)
-        if (user == DeviceUser.NOT_SET) spans.closeMissed()
-        else spans.answered(user, SharedDevicePromptOutcomes.of(context).openPromptShownAt())
-    }.onFailure { android.util.Log.w("TargetUserRouter", "Shared Device Use span not updated: ${it.javaClass.simpleName}") }
+    private fun route(context: Context, settings: EnrollmentSettings, reset: Boolean) =
+        targetUserWriteRoute(
+            studyAuthorized = settings.isUserIdentificationStudyAuthorized(),
+            participantEnabled = settings.isUserIdentificationEnabled() &&
+                CollectionGate.collects(context, AndroidCollectionSource.USER_IDENTIFICATION),
+            resettingToUnassigned = reset,
+        )
 
     fun setTargetUser(
         context: Context,
@@ -63,32 +61,43 @@ object TargetUserRouter {
         // caller before this method starts, so local-store recovery failures would escape the
         // router's error contract.
         val settings = enrollmentSettings ?: EnrollmentSettings(context)
-        var result: ModuleResult = ModuleResult.Skipped("no active study enrollment")
-        val persisted = ResearchPersistenceGate.persistIfActive(context) {
-            synchronized(this) {
-                // Re-read both scope layers inside the same withdrawal barrier as the actual write.
-                // An Activity or notification that was already open cannot outlive study authorization,
-                // a participant toggle-off, or a terminal withdrawal and then persist a late label.
-                result = when (
-                    targetUserWriteRoute(
-                        studyAuthorized = settings.isUserIdentificationStudyAuthorized(),
-                        participantEnabled = settings.isUserIdentificationEnabled() &&
-                            CollectionGate.collects(context, AndroidCollectionSource.USER_IDENTIFICATION),
-                        resettingToUnassigned = user == DeviceUser.NOT_SET,
-                    )
-                ) {
-                    TargetUserWriteRoute.MODULE -> UserIdentificationModuleHolder.get(context).setTargetUser(user.stored)
-                    TargetUserWriteRoute.RESET_TO_UNASSIGNED -> {
-                        settings.setTargetUser(user.stored)
-                        ModuleResult.Ok(1)
+        val owner = ResearchPersistenceGate.captureOwner(context)
+        val spans = SharedDeviceUseSpans.of(context)
+        val reset = user == DeviceUser.NOT_SET
+        // UsageStats stays outside the prompt lock and Room. A disable may already hold the writer,
+        // so only actual answers take the prompt lock, always before acquiring the Room writer.
+        val off = if (reset || owner == null) null else spans.previousOff()
+        fun save(promptedAt: Long?): ModuleResult {
+            var previous: OpenSharedDeviceSpan? = null
+            var result: ModuleResult = ModuleResult.Skipped("no active study enrollment")
+            var attempted = false
+            val persisted = ResearchPersistenceGate.persistIfActive(context, expectedOwner = owner) {
+                attempted = true
+                synchronized(this) {
+                    // Re-read both scope layers inside the same withdrawal barrier as the actual write.
+                    // An Activity or notification that was already open cannot outlive study authorization,
+                    // a participant toggle-off, or a terminal withdrawal and then persist a late label.
+                    // Snapshot with the reset, not while waiting for the writer. A concurrent answer
+                    // is either already visible here or newer than the expected id used by closeMissed.
+                    if (reset) previous = spans.open()
+                    result = when (route(context, settings, reset)) {
+                        TargetUserWriteRoute.MODULE -> UserIdentificationModuleHolder.get(context).setTargetUser(user.stored) {
+                            if (!reset) spans.answered(user, promptedAt, off = off)
+                        }
+                        TargetUserWriteRoute.RESET_TO_UNASSIGNED -> {
+                            settings.setTargetUser(user.stored)
+                            ModuleResult.Ok(1)
+                        }
+                        TargetUserWriteRoute.REJECT ->
+                            ModuleResult.Skipped("user identification is outside the active study scope")
                     }
-                    TargetUserWriteRoute.REJECT ->
-                        ModuleResult.Skipped("user identification is outside the active study scope")
                 }
             }
+            check(!attempted || persisted) { "Could not commit the device-user answer" }
+            if (persisted && result is ModuleResult.Ok) previous?.let { spans.closeMissed(expected = it) }
+            return result
         }
-        if (persisted && result is ModuleResult.Ok) recordSpan(context, user)
-        if (persisted) result else ModuleResult.Skipped("no active study enrollment")
+        if (reset) save(null) else SharedDevicePromptOutcomes.of(context).answer(::save)
     }) { error ->
         if (error is LocalStoreRecoveryRequiredException) throw error
         ModuleResult.Failed(

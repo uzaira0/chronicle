@@ -321,6 +321,8 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 EnrolledWork.rescheduleSync(appContext)
             } else {
                 Log.w(TAG, "Target-user update failed: ${result.label}")
+                // Restore the last committed choice so tapping the failed option fires a new change.
+                view?.let(::refresh)
                 Toast.makeText(
                     requireContext(),
                     getString(TargetUserRouter.failureMessage(result)),

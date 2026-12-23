@@ -15,7 +15,6 @@ import com.openlattice.chronicle.collection.core.ModuleResult
 import com.openlattice.chronicle.collection.identification.DeviceUser
 import com.openlattice.chronicle.collection.identification.TargetUserRouter
 import com.openlattice.chronicle.preferences.EnrollmentSettings
-import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcomes
 import com.openlattice.chronicle.ui.storageFailureHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,7 +41,6 @@ class UserIdentificationActivity : AppCompatActivity() {
                 val result = withContext(Dispatchers.IO) { runCatching {
                     TargetUserRouter.setTargetUser(appContext, user).also {
                         if (it is ModuleResult.Ok) {
-                            SharedDevicePromptOutcomes.of(appContext).answered()
                             EnrolledWork.rescheduleSync(appContext)
                         }
                     }

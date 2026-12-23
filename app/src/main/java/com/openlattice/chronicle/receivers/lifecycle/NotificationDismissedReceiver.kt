@@ -14,12 +14,15 @@ import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcom
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
+internal const val EXTRA_PROMPT_ID = "sharedDevicePromptId"
+
 class NotificationDismissedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent == null) {
             return
         }
+        val promptId = intent.getStringExtra(EXTRA_PROMPT_ID) ?: return
         val notificationId = intent.let {
             it.extras?.getInt(context.getString(R.string.notification_id))
         }
@@ -32,11 +35,9 @@ class NotificationDismissedReceiver : BroadcastReceiver() {
                 IO_EXECUTOR.execute {
                     try {
                         recoverLocalFailure<Unit>({
-                            SharedDevicePromptOutcomes.of(context.applicationContext).dismissed()
-                            val result = TargetUserRouter.setTargetUser(
-                                context.applicationContext,
-                                DeviceUser.NOT_SET,
-                            )
+                            val result = SharedDevicePromptOutcomes.of(context).dismiss(promptId) {
+                                TargetUserRouter.setTargetUser(context.applicationContext, DeviceUser.NOT_SET)
+                            } ?: return@recoverLocalFailure
                             if (result is ModuleResult.Ok) {
                                 EnrolledWork.rescheduleSync(context.applicationContext)
                             } else {

@@ -28,8 +28,6 @@ import java.util.concurrent.RejectedExecutionException
 
 class UnlockDeviceReceiver : BroadcastReceiver() {
 
-    private lateinit var appContext: Context
-
     companion object  {
         private val IO_EXECUTOR = Executors.newSingleThreadExecutor()
 
@@ -56,7 +54,6 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
     }
 
     private fun handleReceive(context: Context, intent: Intent) {
-        appContext = context
         DeviceUnlockMonitoringService.resetObservedUser(context)
 
         if (!userIdentificationMayRun(context)) {
@@ -113,21 +110,22 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
             .setShowWhen(true)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentIntent(pendingIntent)
-            .setDeleteIntent(createOnDismissedIntent())
             .setAutoCancel(true) // remove when user taps on notification
 
-        return postNotificationIfPermitted(context, context.resources.getInteger(R.integer.identify_user_notification_id),
-            notificationBuilder.build(), IDENTIFY_USER_NOTIFICATION_TAG).also { posted ->
-            if (posted) SharedDevicePromptOutcomes.of(context).shown()
+        return SharedDevicePromptOutcomes.of(context).post { promptId ->
+            notificationBuilder.setDeleteIntent(createOnDismissedIntent(context, promptId))
+            postNotificationIfPermitted(context, context.resources.getInteger(R.integer.identify_user_notification_id),
+                notificationBuilder.build(), IDENTIFY_USER_NOTIFICATION_TAG)
         }
     }
 
-    private fun createOnDismissedIntent(): PendingIntent {
+    private fun createOnDismissedIntent(context: Context, promptId: String): PendingIntent {
         val intent = Intent(NOTIFICATION_DELETED_ACTION)
-        val resources = appContext.resources
-        val notificationId = resources.getInteger(R.integer.dismiss_target_user_notification_id)
-        intent.putExtra(appContext.getString(R.string.notification_id), notificationId)
-
-        return PendingIntent.getBroadcast(appContext, 0, intent, getPendingIntentMutabilityFlag(0))
+            .setPackage(context.packageName)
+            .putExtra(context.getString(R.string.notification_id), context.resources.getInteger(R.integer.dismiss_target_user_notification_id))
+            .putExtra(EXTRA_PROMPT_ID, promptId)
+        // Extras do not distinguish PendingIntents. Never retarget an old swipe to a newer prompt.
+        return PendingIntent.getBroadcast(context, promptId.hashCode(), intent,
+            getPendingIntentMutabilityFlag(PendingIntent.FLAG_CANCEL_CURRENT))
     }
 }
