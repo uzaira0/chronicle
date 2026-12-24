@@ -1,6 +1,7 @@
 package com.openlattice.chronicle
 
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import android.app.AppOpsManager
 import android.content.Context
 import android.os.ParcelFileDescriptor
@@ -127,6 +128,7 @@ internal object AppTestState {
         check(
             EncryptedPrefsHelper.getEncryptedPrefs(context)
                 .edit()
+                .putBoolean(SHARED_DEVICE, userIdentificationEnabled)
                 .putBoolean(IDENTIFY_USER, userIdentificationEnabled)
                 .commit(),
         ) { "Failed to persist the fixture's participant module choice" }

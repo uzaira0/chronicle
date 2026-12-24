@@ -29,6 +29,24 @@
             android:text="@string/dashboard_settings_unavailable"
             android:visibility="gone" />
 
+        <com.openlattice.chronicle.ui.Panel
+            style="@style/Chronicle.Box"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <com.openlattice.chronicle.ui.ActionRow
+                android:id="@+id/phoneSharedSwitchRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/phoneSharedSwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </com.openlattice.chronicle.ui.ActionRow>
+        </com.openlattice.chronicle.ui.Panel>
+
         <TextView
             android:id="@+id/deviceUserHeading"
             style="@style/Chronicle.StartSection"
@@ -42,6 +60,7 @@
         <com.openlattice.chronicle.ui.Panel
             android:id="@+id/settingsIdentificationPanel"
             style="@style/Chronicle.Box"
+            android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
@@ -141,18 +160,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:visibility="gone" />
-
-            <com.openlattice.chronicle.ui.ActionRow
-                android:id="@+id/phoneSharedSwitchRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone">
-
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/phoneSharedSwitch"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
-            </com.openlattice.chronicle.ui.ActionRow>
 
             <com.openlattice.chronicle.ui.ActionRow
                 android:id="@+id/notificationAccessSwitchRow"

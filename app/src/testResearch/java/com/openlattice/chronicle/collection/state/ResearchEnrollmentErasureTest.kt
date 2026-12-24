@@ -76,6 +76,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
             coordinator.applyFetchedSettings(expected, fence.settingsGeneration(), revised)
         })
         val settings = EnrollmentSettings(context)
+        settings.setSharedDevice(true, pendingAt = null)
         assertFalse(settings.isUserIdentificationStudyAuthorized())
         assertFalse(userIdentificationMayRun(context))
         withStudyApi { method ->
@@ -90,7 +91,7 @@ class ResearchEnrollmentErasureTest : ResearchErasureTestFixture() {
         assertTrue(settings.isUserIdentificationStudyAuthorized())
         assertTrue(userIdentificationControlState(
             ResearchPersistenceGate.isActiveEnrollment(context), settings.isUserIdentificationStudyAuthorized(),
-            settings.isUserIdentificationEnabled()).deviceUserChoiceVisible)
+            settings.isUserIdentificationEnabled(), settings.getSharedDevice()).deviceUserChoiceVisible)
         assertTrue(userIdentificationMayRun(context))
         assertEquals(expected.studyDisclosureJson, owner.studyDisclosureJson)
         val result = onPersistenceWorker {

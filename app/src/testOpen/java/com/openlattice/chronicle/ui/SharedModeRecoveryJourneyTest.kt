@@ -129,12 +129,45 @@ class SharedModeRecoveryJourneyTest {
             onPersistenceWorker { ChronicleDb.getInstance(app).collectionModuleStateDao().getAll().toString() })
     }
 
-    private fun journey(block: (ActivityController<AppCompatActivity>) -> Unit) = withHostedFragment(SettingsHomeFragment()) {
-        awaitDashboardUi { it.get().switch().isEnabled }
-        block(it)
+    private fun journey(shared: Boolean = true, block: (ActivityController<AppCompatActivity>) -> Unit) {
+        onPersistenceWorker { EnrollmentSettings(app).setSharedDevice(shared, pendingAt = null) }
+        withHostedFragment(SettingsHomeFragment()) { controller ->
+            controller.visible()
+            val root = controller.get().settings()
+            val sharing = root.findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
+            awaitDashboardUi { sharing.isShown && sharing.isEnabled && sharing.isChecked == shared }
+            assertEquals(shared, controller.get().switch().isEnabled)
+            if (!shared) assertIdentityHidden(root)
+            block(controller)
+        }
     }
 
-    @Test fun sharingSwitchConfirmsLocalCommitBeforeTheNetworkReturns() = journey { controller ->
+    private fun assertIdentityHidden(root: View) {
+        for (id in listOf(R.id.deviceUserHeading, R.id.settingsIdentificationPanel, R.id.identifyUserSwitchRow,
+            R.id.identifyUserSwitch, R.id.identifyUserStatus, R.id.deviceUserPanel, R.id.identifyUserNotificationSettingsButton)) {
+            assertEquals(View.GONE, root.findViewById<View>(id).visibility)
+        }
+        assertTrue(root.findViewById<View>(R.id.phoneSharedSwitch).isShown)
+    }
+
+    @Test fun turningSharingOffHidesIdentificationWithoutLeavingSettings() = journey { controller ->
+        val root = controller.get().settings()
+        val toggle = root.findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
+        assertTrue(controller.get().switch().isShown)
+        val sent = CountDownLatch(1)
+        EnrollmentTestStores.installApi(studyApi { method, _ ->
+            check(method == "recordDeviceSharing")
+            sent.countDown()
+            throw IOException("offline")
+        }).use {
+            toggle.performClick()
+            awaitDashboardUi { toggle.isShown && toggle.isEnabled && !toggle.isChecked && sent.count == 0L }
+            assertIdentityHidden(root)
+            assertEquals(false, EnrollmentSettings(app).getSharedDevice())
+        }
+    }
+
+    @Test fun sharingSwitchConfirmsLocalCommitBeforeTheNetworkReturns() = journey(shared = false) { controller ->
         val toggle = controller.get().settings().findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
         val writer = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -163,6 +196,7 @@ class SharedModeRecoveryJourneyTest {
                 assertEquals(View.GONE, toggle.visibility)
                 release.countDown()
                 awaitDashboardUi { toggle.visibility == View.VISIBLE && toggle.isEnabled && toggle.isChecked && sending.count == 0L }
+                assertTrue(controller.get().switch().isShown)
                 assertTrue(EnrollmentSettings(app).pendingSharingAnswers().single().sharedDevice)
             } finally {
                 release.countDown()
@@ -173,7 +207,7 @@ class SharedModeRecoveryJourneyTest {
         }
     }
 
-    @Test fun aSharingTapAgainstAClosedStudyRestoresThePreviousAnswer() = journey { controller ->
+    @Test fun aSharingTapAgainstAClosedStudyRestoresThePreviousAnswer() = journey(shared = false) { controller ->
         val toggle = controller.get().settings().findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
         onPersistenceWorker { EnrollmentSettings(app).setParticipationStatus(ParticipationStatus.PAUSED) }
         toggle.performClick()

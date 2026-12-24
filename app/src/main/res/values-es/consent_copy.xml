@@ -121,7 +121,7 @@
     </string-array>
     <string name="consent_user_identification_label">Uso compartido del dispositivo</string>
     <string name="consent_user_identification_privacy_class">Etiqueta de comportamiento proporcionada por el participante</string>
-    <string name="consent_user_identification_collects_1">Después de desbloquear el dispositivo, quién lo está usando: Participante del estudio u Otra persona</string>
+    <string name="consent_user_identification_collects_1">Su respuesta a «¿Quién está usando este dispositivo?» al desbloquear un dispositivo compartido: Participante del estudio u Otra persona</string>
     <string name="consent_user_identification_collects_2">Cuándo aparece la pregunta, cuándo responde y cuándo vuelve a apagarse la pantalla. Su respuesta se aplica hasta ese momento o hasta que la cambie.</string>
     <string-array name="consent_user_identification_collects">
         <item>@string/consent_user_identification_collects_1</item>

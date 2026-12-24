@@ -6,6 +6,7 @@ import com.openlattice.chronicle.collection.CollectionUploadEvidence
 import com.openlattice.chronicle.services.upload.recordDecisionDelivery
 import com.openlattice.chronicle.storage.nextDecisionSeq
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import android.Manifest
 import android.app.Application
 import android.content.Context
@@ -121,6 +122,7 @@ object AuditStores {
             .putString(PARTICIPANT_ID, manifest.participantId)
             .putString(PARTICIPATION_STATUS, ParticipationStatus.ENROLLED.name)
             .putBoolean(IDENTIFY_USER, true)
+            .putBoolean(SHARED_DEVICE, true)
             .commit()
     }
 

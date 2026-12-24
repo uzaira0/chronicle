@@ -1,6 +1,9 @@
 package com.openlattice.chronicle.services.notifications
 
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
+import com.openlattice.chronicle.services.upload.DeviceSharingReporter
+import com.openlattice.chronicle.collection.identification.SharedDeviceUseSpans
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.ParticipantDecision
 import android.Manifest
@@ -519,6 +522,30 @@ class DeviceUnlockMonitoringServiceContractTest {
             assertEquals(listOf("power-save:on", "power-save:off", "power-save:on"), powerEvents.map { it.activityClass })
             assertReceiptTimes(powerEvents, receipts.filterIndexed { index, _ -> index != 1 })
         } finally { release.countDown(); awaitLifecycleWrites(); app.unregisterReceiver(receiver) }
+    }
+
+    @Test fun requiredIdentificationFollowsSharingAndPreservesOtherMonitors() = onPersistenceWorker {
+        val dao = ChronicleDb.getInstance(app).collectionModuleStateDao()
+        dao.upsert(dao.get(AndroidCollectionSource.USER_IDENTIFICATION.id)!!.copy(requiredApplied = true))
+        val prefs = EncryptedPrefsHelper.getEncryptedPrefs(app)
+        prefs.edit().putBoolean(IDENTIFY_USER, false).commit()
+        val owner = DeviceSharingReporter.ownerKey(app)
+        val prompts = SharedDevicePromptOutcomes.of(app)
+        assertTrue(userIdentificationMayRun(app))
+        assertTrue(SharedDeviceUseSpans.of(app).open() != null)
+        prompts.shown()
+        DeviceSharingReporter.save(app, false, owner)
+        assertEquals(null, prompts.openPromptShownAt())
+        assertEquals(null, SharedDeviceUseSpans.of(app).open())
+        assertFalse(userIdentificationMayRun(app))
+        assertFalse(userIdentificationMonitorRetained(app))
+        assertTrue(deviceMonitoringMayRun(app))
+        assertTrue(TargetUserRouter.setTargetUser(app, previousUser) is ModuleResult.Skipped)
+        DeviceSharingReporter.save(app, true, owner)
+        assertTrue(userIdentificationMayRun(app))
+        assertEquals(listOf(false, true), EnrollmentSettings(app).pendingSharingAnswers().map { it.sharedDevice })
+        prefs.edit().remove(SHARED_DEVICE).commit()
+        assertFalse(userIdentificationMayRun(app))
     }
 
     @Test fun disabledIdentificationNeverPromptsAndStopsTheMonitor() {

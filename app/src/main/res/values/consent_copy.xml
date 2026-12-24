@@ -122,7 +122,7 @@
     </string-array>
     <string name="consent_user_identification_label">Shared Device Use</string>
     <string name="consent_user_identification_privacy_class">Participant-provided behavioral label</string>
-    <string name="consent_user_identification_collects_1">Who is using the device after you unlock it: Study Participant or Someone Else</string>
+    <string name="consent_user_identification_collects_1">Your answer to “Who is using this device?” when you unlock a shared device: Study Participant or Someone Else</string>
     <string name="consent_user_identification_collects_2">When the question appears, when you answer, and when the screen next turns off. Your answer applies until then or until you change it.</string>
     <string-array name="consent_user_identification_collects">
         <item>@string/consent_user_identification_collects_1</item>

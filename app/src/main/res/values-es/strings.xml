@@ -96,7 +96,7 @@
     <string name="nav_data_sharing">Datos compartidos</string>
     <string name="identify_user_status_active">Activo: Chronicle pregunta quién usa el dispositivo después de desbloquearlo.</string>
     <string name="identify_user_status_off">Desactivado: Chronicle no pregunta quién usa el dispositivo después de desbloquearlo.</string>
-    <string name="identify_user_status_notification_recovery">En pausa: las notificaciones están deshabilitadas, por lo que Chronicle no puede mostrar el aviso de desbloqueo. Toque Identificar usuario del dispositivo para restablecer el acceso a las notificaciones.</string>
+    <string name="identify_user_status_notification_recovery">En pausa porque las notificaciones están desactivadas. Toque Abrir configuración de notificaciones para recibir la pregunta al desbloquear el dispositivo.</string>
     <string name="identify_user_status_silent">Activado, pero los avisos de usuario del dispositivo están configurados como silenciosos, por lo que no aparecerán después del desbloqueo. Abra la configuración de notificaciones y active Mostrar en pantalla para Avisos de usuario del dispositivo.</string>
     <string name="identify_user_status_start_deferred">En pausa: Android pospuso el monitoreo de desbloqueo. Abra Chronicle para reanudarlo.</string>
     <string name="page_overview_title">Resumen</string>
@@ -109,10 +109,11 @@
     <string name="user_study_participant_label">Participante del estudio</string>
     <string name="user_someone_else_label">Otra persona</string>
     <string name="enrollment_shared_device_title">¿Alguien más usa este dispositivo?</string>
-    <string name="enrollment_shared_device_message">Su respuesta ayuda al equipo del estudio a interpretar los datos del dispositivo. No determina si Chronicle pregunta quién lo usa al desbloquearlo. Puede cambiar su respuesta en Configuración.</string>
+    <string name="enrollment_shared_device_message">El equipo del estudio recibe su respuesta. Si elige No, Chronicle no le preguntará quién usa el dispositivo al desbloquearlo. Si elige Sí, podrá preguntárselo cuando esté activo el uso compartido del dispositivo. Puede cambiar su respuesta en Configuración.</string>
     <string name="enrollment_shared_device_yes">Sí</string>
     <string name="enrollment_shared_device_no">No</string>
-    <string name="settings_phone_shared">Otra persona usa este dispositivo</string>
+    <string name="settings_phone_shared">Este dispositivo es compartido</string>
+    <string name="settings_phone_shared_explanation">Un dispositivo es compartido si lo usan dos o más personas, aunque sea de vez en cuando.\nNo es compartido si lo usa una sola persona.</string>
     <string name="device_user_heading">Uso compartido del dispositivo</string>
     <string name="device_user_explanation">Su respuesta se aplica al uso de aplicaciones registrado hasta que se apague la pantalla o cambie su respuesta.</string>
     <string name="user_unassigned_label">Sin definir</string>
@@ -406,7 +407,8 @@
     <string name="cap_gms_required">%1$s requiere los Servicios de Google Play</string>
     <string name="cap_usage_access">El Acceso a datos de uso debe estar habilitado en Configuración</string>
     <string name="cap_identify_off">En espera de que active Identificar usuario del dispositivo en Configuración</string>
-    <string name="cap_identify_paused">En espera de las notificaciones. Abra Identificar usuario del dispositivo en Configuración para permitirlas</string>
+    <string name="cap_identify_unshared">Desactivado porque este dispositivo no se comparte</string>
+    <string name="cap_identify_paused">En espera de las notificaciones. Vaya a Configuración y toque Abrir configuración de notificaciones.</string>
     <string name="cap_device_permission">Se requiere permiso del dispositivo</string>
     <string name="cap_notification_access">Debe habilitar el acceso a notificaciones en Configuración</string>
     <string name="cap_accessibility">Debe habilitar el acceso de accesibilidad de Chronicle</string>

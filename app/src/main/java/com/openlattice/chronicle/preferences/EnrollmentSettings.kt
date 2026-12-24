@@ -424,14 +424,15 @@ class EnrollmentSettings(context: Context) : EnrollmentPreferences(context) {
     }
 
     fun isUserIdentificationEnabled(): Boolean {
-        return isUserIdentificationStudyAuthorized() && isUserIdentificationSwitchOn()
+        return getSharedDevice() == true && isUserIdentificationStudyAuthorized() && isUserIdentificationSwitchOn()
     }
 
-    /** An accepted required module cannot be locally disabled. The sink still checks each event's scope. */
-    fun isUserIdentificationSwitchOn(): Boolean = settings.getBoolean(IDENTIFY_USER, false) ||
-        CollectionLoopStore.of(context).loadAll()[AndroidCollectionSource.USER_IDENTIFICATION]?.let {
-            it.requiredApplied && it.collectsWhenEnrolled
-        } == true
+    /** Usage polls still need labels captured before sharing stopped. The reset marks that boundary. */
+    fun isUserIdentificationSwitchOn(): Boolean {
+        if (settings.getBoolean(IDENTIFY_USER, false)) return true
+        val state = CollectionLoopStore.of(context).loadAll()[AndroidCollectionSource.USER_IDENTIFICATION]
+        return state?.requiredApplied == true && state.collectsWhenEnrolled
+    }
 
     /**
      * Turns the "who is using this device" prompt on when the participant accepts the module: accepting it is agreeing to

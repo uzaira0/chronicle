@@ -427,7 +427,9 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
                 val shown = activeEnrollment && withdrawalState == WithdrawalState.NONE
                 visibility = if (shown) View.VISIBLE else View.GONE
                 view.findViewById<View>(R.id.phoneSharedSwitchRow).visibility = visibility
-                bindSharingSwitch(requireActivity(), state.sharedDevice == true, state.sharingOwner) { sharingSave = it }
+                bindSharingSwitch(requireActivity(), state.sharedDevice == true, state.sharingOwner, saving = { sharingSave = it }) {
+                    if (isResumed && this@SettingsHomeFragment.view === view) refresh(view)
+                }
             }
             val androidRows = view.findViewById<Panel>(R.id.androidSettingsPanel)
             view.findViewById<View>(R.id.androidSettingsHeading).visibility =
@@ -454,7 +456,8 @@ class SettingsHomeFragment : Fragment(R.layout.fragment_settings_home) {
         )
         val identification = state.moduleStates.firstOrNull { it.moduleId == AndroidCollectionSource.USER_IDENTIFICATION }
         val userIdentificationControls = userIdentificationControlState(
-            activeEnrollment = state.activeEnrollment,
+            activeEnrollment = state.activeEnrollment && state.withdrawal == WithdrawalState.NONE,
+            sharedDevice = state.sharedDevice,
             studyAuthorized = state.userIdentificationAuthorized,
             participantEnabled = userIdentificationRuntime.effective,
             studyEnabled = identification?.serverEnabled == true,
@@ -682,7 +685,7 @@ private data class SettingsRefreshState(
     val currentUser: String?,
     val moduleStates: List<CollectionModuleState>,
     val notificationListenerGranted: Boolean,
-    /** Whether anyone else uses the phone, as the participant last said; null before any answer. */
+    /** Whether anyone else uses the device, as the participant last said; null before any answer. */
     val sharedDevice: Boolean?,
     val sharingOwner: String?,
 )
@@ -732,12 +735,14 @@ internal fun userIdentificationControlState(
     activeEnrollment: Boolean,
     studyAuthorized: Boolean,
     participantEnabled: Boolean,
+    sharedDevice: Boolean?,
     studyEnabled: Boolean = studyAuthorized,
     required: Boolean = false,
 ): UserIdentificationControlState {
-    val available = activeEnrollment && studyEnabled && studyAuthorized
+    val visible = activeEnrollment && sharedDevice == true && studyEnabled
+    val available = visible && studyAuthorized
     return UserIdentificationControlState(
-        visible = activeEnrollment && studyEnabled,
+        visible = visible,
         switchEnabled = available && !required,
         deviceUserChoiceVisible = available && (required || participantEnabled),
     )

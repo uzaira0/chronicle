@@ -107,14 +107,21 @@ class ActiveEnrollmentSummaryTest {
         }
     }
 
+    @Test fun aRequiredStudyStillNeedsAnAffirmativeSharingAnswerToShowIdentityControls() {
+        for (shared in listOf(false, null)) {
+            assertEquals(UserIdentificationControlState(false, false, false),
+                userIdentificationControlState(true, true, true, sharedDevice = shared, required = true))
+        }
+    }
+
     @Test fun requiredIdentificationLocksOnlyTheSwitchAndStillNeedsConsent() {
         for (enabled in listOf(false, true)) {
             assertEquals(UserIdentificationControlState(true, false, true),
-                userIdentificationControlState(true, true, enabled, required = true))
+                userIdentificationControlState(true, true, enabled, sharedDevice = true, required = true))
             assertEquals(UserIdentificationControlState(true, true, enabled),
-                userIdentificationControlState(true, true, enabled, required = false))
+                userIdentificationControlState(true, true, enabled, sharedDevice = true, required = false))
             assertEquals(UserIdentificationControlState(true, false, false),
-                userIdentificationControlState(true, false, enabled, studyEnabled = true, required = true))
+                userIdentificationControlState(true, false, enabled, sharedDevice = true, studyEnabled = true, required = true))
         }
     }
 
@@ -125,9 +132,9 @@ class ActiveEnrollmentSummaryTest {
         assertFalse(reminderTimingVisible(true, true, false, 31))
         assertFalse(reminderTimingVisible(true, true, true, 30))
         assertEquals(UserIdentificationControlState(true, false, false),
-            userIdentificationControlState(true, false, true, studyEnabled = true))
+            userIdentificationControlState(true, false, true, sharedDevice = true, studyEnabled = true))
         assertEquals(UserIdentificationControlState(false, false, false),
-            userIdentificationControlState(true, true, true, studyEnabled = false))
+            userIdentificationControlState(true, true, true, sharedDevice = true, studyEnabled = false))
     }
 
     /** The device-user choice is its own panel, shown only while the participant's Identify device user switch is on. */
@@ -145,7 +152,8 @@ class ActiveEnrollmentSummaryTest {
             Triple(true, true, true) to UserIdentificationControlState(visible = true, switchEnabled = true, deviceUserChoiceVisible = true),
         )
         expected.forEach { (inputs, state) ->
-            assertEquals(inputs.toString(), state, userIdentificationControlState(inputs.first, inputs.second, inputs.third))
+            assertEquals(inputs.toString(), state,
+                userIdentificationControlState(inputs.first, inputs.second, inputs.third, sharedDevice = true))
         }
     }
 

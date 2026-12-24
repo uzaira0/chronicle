@@ -146,8 +146,9 @@ private val ENGLISH_CAPABILITY: CopyResolver = englishCopy(
         R.string.cap_gms_fire_os to "%s requires Google Play Services and is unavailable on Fire OS",
         R.string.cap_gms_required to "%s requires Google Play Services",
         R.string.cap_usage_access to "Usage Access must be enabled in Settings",
+        R.string.cap_identify_unshared to "Off because this device isn’t shared",
         R.string.cap_identify_off to "Waiting for you to turn on Identify device user in Settings",
-        R.string.cap_identify_paused to "Waiting for notifications. Open Identify device user in Settings to allow them",
+        R.string.cap_identify_paused to "Waiting for notifications. Go to Settings and tap Open Notification Settings.",
         R.string.cap_device_permission to "Device permission is required",
         R.string.cap_notification_access to "Notification access must be enabled in Settings",
         R.string.cap_accessibility to "Chronicle accessibility access must be enabled",
@@ -284,6 +285,8 @@ public object CollectionCapabilityResolver {
         copy: CopyResolver,
     ): CollectionCapability? = when {
         moduleId != AndroidCollectionSource.USER_IDENTIFICATION -> null
+        environment.identifyDeviceUser == IdentifyDeviceUser.NOT_SHARED ->
+            CollectionCapability.PolicyDisabled(copy.text(R.string.cap_identify_unshared))
         environment.identifyDeviceUser == IdentifyDeviceUser.OFF ->
             CollectionCapability.UserEnablementRequired(copy.text(R.string.cap_identify_off))
         environment.identifyDeviceUser == IdentifyDeviceUser.NOTIFICATIONS_BLOCKED ->

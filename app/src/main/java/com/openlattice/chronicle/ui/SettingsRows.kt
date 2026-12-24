@@ -26,8 +26,11 @@ internal fun View.bindSettingsRows() {
     }
     row(R.id.notificationAccessSwitchRow, R.string.notification_access, R.drawable.symbol_notifications)
         .attach(R.id.notificationAccessSwitch)
-    row(R.id.phoneSharedSwitchRow, R.string.settings_phone_shared, R.drawable.symbol_person)
-        .attach(R.id.phoneSharedSwitch)
+    row(R.id.phoneSharedSwitchRow, R.string.settings_phone_shared, R.drawable.symbol_person).apply {
+        attach(R.id.phoneSharedSwitch)
+        detail.setText(R.string.settings_phone_shared_explanation)
+        detail.visibility = View.VISIBLE
+    }
     row(R.id.batterySettingsButton, R.string.battery_optimization_header, R.drawable.symbol_battery_full)
     row(R.id.oemSettingsButton, R.string.settings_oem_access_unverified, R.drawable.symbol_schedule)
     row(R.id.surveyNotificationSettingsButton, R.string.settings_survey_notifications, R.drawable.symbol_notifications,
@@ -42,7 +45,13 @@ internal fun View.bindSettingsRows() {
 }
 
 /** Announce a new value only after it is durable. Leaving Settings must not cancel a pending local save. */
-internal fun MaterialSwitch.bindSharingSwitch(host: FragmentActivity, saved: Boolean, owner: String?, saving: (Job) -> Unit) {
+internal fun MaterialSwitch.bindSharingSwitch(
+    host: FragmentActivity,
+    saved: Boolean,
+    owner: String?,
+    saving: (Job) -> Unit,
+    onSaved: () -> Unit,
+) {
     setOnCheckedChangeListener(null)
     isChecked = saved
     setOnCheckedChangeListener { toggle, requested ->
@@ -58,6 +67,7 @@ internal fun MaterialSwitch.bindSharingSwitch(host: FragmentActivity, saved: Boo
                 toggle.isEnabled = true
             }
             host.sendSharingAnswer()
+            onSaved()
         }.also(saving)
     }
 }

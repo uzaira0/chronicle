@@ -18,6 +18,7 @@ import com.openlattice.chronicle.collection.state.CollectionModuleState
 import com.openlattice.chronicle.collection.state.onPersistenceWorker
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import com.openlattice.chronicle.utils.Utils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,8 +93,12 @@ class UserIdentificationRowStateTest {
         assertRowStatus(false, true, app.getString(R.string.ds_status_required_collecting), required = true)
     }
 
+    @Test fun requiredIdentificationOnAnUnsharedDeviceKeepsConsentAndHidesOnlyIdentityControls() {
+        assertRowStatus(true, true, app.getString(R.string.cap_identify_unshared), required = true, shared = false)
+    }
+
     private fun assertRowStatus(identify: Boolean, notifications: Boolean, status: String, blocked: Boolean = false,
-        required: Boolean = false) {
+        required: Boolean = false, shared: Boolean = true) {
         AuditStores.install(app, enrolled = true)
         if (required) onPersistenceWorker {
             val store = CollectionLoopStore.of(app)
@@ -101,7 +106,12 @@ class UserIdentificationRowStateTest {
         }
         // The channels Chronicle creates before its first prompt (reminder worker or first post).
         Utils.createNotificationChannel(app)
-        onPersistenceWorker { EncryptedPrefsHelper.getEncryptedPrefs(app).edit().putBoolean(IDENTIFY_USER, identify).commit() }
+        onPersistenceWorker {
+            EncryptedPrefsHelper.getEncryptedPrefs(app).edit()
+                .putBoolean(IDENTIFY_USER, identify)
+                .putBoolean(SHARED_DEVICE, shared)
+                .commit()
+        }
         if (!notifications) shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val label = CollectionConsentCopy.label(app, AndroidCollectionSource.USER_IDENTIFICATION)
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
@@ -118,7 +128,7 @@ class UserIdentificationRowStateTest {
             val rowLabel = requireNotNull(row)
             val toggle = (rowLabel.parent as ViewGroup).getChildAt(1) as MaterialSwitch
             assertTrue(toggle.isChecked)
-            val allowed = if (blocked) app.getString(R.string.ds_status_allowed) + "\n" else ""
+            val allowed = if (blocked || !shared) app.getString(R.string.ds_status_allowed) + "\n" else ""
             assertEquals("$label\n$allowed$status", rowLabel.text.toString())
             assertEquals(blocked, rowLabel.isClickable)
             if (blocked) {
@@ -127,6 +137,16 @@ class UserIdentificationRowStateTest {
                 host.selectTab(R.id.nav_settings)
             }
             val toggleInSettings = host.findViewById<MaterialSwitch>(R.id.identifyUserSwitch)
+            if (!shared) {
+                val sharing = host.findViewById<MaterialSwitch>(R.id.phoneSharedSwitch)
+                awaitDashboardUi(attempts = 1000) { sharing.isShown && sharing.isEnabled }
+                assertFalse(sharing.isChecked)
+                assertFalse(toggle.isEnabled)
+                assertFalse(toggleInSettings.isShown)
+                assertFalse(host.findViewById<View>(R.id.deviceUserHeading).isShown)
+                assertFalse(host.findViewById<View>(R.id.deviceUserPanel).isShown)
+                return
+            }
             val settingsStatus = host.findViewById<TextView>(R.id.identifyUserStatus)
             val expectedSettingsStatus = when {
                 !identify && !required -> R.string.identify_user_status_off

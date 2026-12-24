@@ -2,6 +2,7 @@ package com.openlattice.chronicle.collection.identification
 
 import com.openlattice.chronicle.preferences.CURRENT_USER
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import android.content.Context
 import android.content.SharedPreferences
 import com.openlattice.chronicle.collection.AndroidCollectionSource
@@ -43,7 +44,7 @@ public object UserIdentificationModuleHolder {
                         ?.takeIf { it.toString() == value }
                 }
                 val participantId = prefs.getString(PARTICIPANT_ID, null).orEmpty()
-                studyId != null &&
+                prefs.getBoolean(SHARED_DEVICE, false) && studyId != null &&
                     participantId.isNotBlank() &&
                     runCatching {
                         val state = collectionLoopStore.loadAll()[AndroidCollectionSource.USER_IDENTIFICATION]

@@ -103,7 +103,7 @@
     <string name="nav_data_sharing">Data Sharing</string>
     <string name="identify_user_status_active">Active: Chronicle asks who is using the device after you unlock it.</string>
     <string name="identify_user_status_off">Off: Chronicle does not ask who is using the device after you unlock it.</string>
-    <string name="identify_user_status_notification_recovery">Paused: notifications are disabled, so Chronicle cannot show the unlock prompt. Tap Identify Device User to restore notification access.</string>
+    <string name="identify_user_status_notification_recovery">Paused because notifications are off. Tap Open Notification Settings to allow prompts after unlock.</string>
     <string name="identify_user_status_silent">On, but device-user prompts are set to silent, so they will not pop up after unlock. Open notification settings and turn on Pop on screen for Device User Prompts.</string>
     <string name="identify_user_status_start_deferred">Paused: Android deferred unlock monitoring. Open Chronicle to resume it.</string>
     <string name="page_overview_title">Overview</string>
@@ -121,10 +121,11 @@
     <string name="user_study_participant_label">Study Participant</string>
     <string name="user_someone_else_label">Someone Else</string>
     <string name="enrollment_shared_device_title">Does anyone else use this device?</string>
-    <string name="enrollment_shared_device_message">Your answer helps the study team interpret this device’s data. It does not control whether Chronicle asks who is using the device after you unlock it. You can change your answer in Settings.</string>
+    <string name="enrollment_shared_device_message">Your study team receives this answer. If you choose No, Chronicle won’t ask who is using the device when you unlock it. If you choose Yes, it can ask when Shared Device Use is active. You can change your answer in Settings.</string>
     <string name="enrollment_shared_device_yes">Yes</string>
     <string name="enrollment_shared_device_no">No</string>
-    <string name="settings_phone_shared">Someone Else Uses This Device</string>
+    <string name="settings_phone_shared">This Is a Shared Device</string>
+    <string name="settings_phone_shared_explanation">A device is shared if two or more people use it, even occasionally.\nIt’s not shared if only one person uses it.</string>
     <string name="device_user_heading">Shared Device Use</string>
     <string name="device_user_explanation">Your answer applies to app usage recorded until the screen turns off or you change your answer.</string>
     <string name="user_unassigned_label">Not Set</string>
@@ -434,7 +435,8 @@
     <string name="cap_gms_required">%1$s requires Google Play Services</string>
     <string name="cap_usage_access">Usage Access must be enabled in Settings</string>
     <string name="cap_identify_off">Waiting for you to turn on Identify Device User in Settings</string>
-    <string name="cap_identify_paused">Waiting for notifications. Open Identify Device User in Settings to allow them</string>
+    <string name="cap_identify_unshared">Off because this device isn’t shared</string>
+    <string name="cap_identify_paused">Waiting for notifications. Go to Settings and tap Open Notification Settings.</string>
     <string name="cap_device_permission">Device permission is required</string>
     <string name="cap_notification_access">Notification access must be enabled in Settings</string>
     <string name="cap_accessibility">Chronicle accessibility access must be enabled</string>

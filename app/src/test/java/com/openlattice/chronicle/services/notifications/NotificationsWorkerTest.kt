@@ -18,6 +18,7 @@ import com.openlattice.chronicle.participantaccess.MobileReminderForm
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import com.openlattice.chronicle.services.enrollment.ENROLLMENT_REFRESH_WORK_NAME
 import com.openlattice.chronicle.serialization.ChronicleCallException
 import com.openlattice.chronicle.services.upload.LocalOperationalIssue
@@ -116,7 +117,8 @@ class NotificationsWorkerTest {
         val survey = MobileReminderForm(ParticipantFormKind.APP_USAGE, null, "Daily survey",
             "FREQ=DAILY;BYHOUR=12,19;BYMINUTE=0;BYSECOND=0", timeZone = "UTC", unansweredDays = true)
         fun sync(studyIdentifiesUsers: Boolean, shared: Boolean): Int {
-            check(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().putBoolean(IDENTIFY_USER, shared).commit())
+            check(EncryptedPrefsHelper.getEncryptedPrefs(context).edit()
+                .putBoolean(IDENTIFY_USER, true).putBoolean(SHARED_DEVICE, shared).commit())
             manifest = MobileReminderConfiguration(ParticipationStatus.ENROLLED,
                 listOfNotNull(questionnaire, survey.takeIf { studyIdentifiesUsers }))
             assertEquals(ListenableWorker.Result.success(), NotificationsWorker(context, auditWorkerParameters()).doWork())
@@ -125,7 +127,12 @@ class NotificationsWorkerTest {
         for (study in listOf(false, true)) for (shared in listOf(false, true)) {
             assertEquals("study=$study shared=$shared", if (study && shared) 2 else 1, sync(study, shared))
         }
-        // Mid-study: the phone stops being shared, then is shared again.
+        // Offline, turning sharing off must keep the questionnaire armed.
+        EnrollmentSettings(context).setSharedDevice(false, pendingAt = null)
+        retireUsageReminders(context)
+        assertEquals(1, reminderAlarms(context).size)
+        assertEquals(2, sync(studyIdentifiesUsers = true, shared = true))
+        // A later refresh also honors the sharing answer.
         assertEquals(1, sync(studyIdentifiesUsers = true, shared = false))
         assertEquals(2, sync(studyIdentifiesUsers = true, shared = true))
     }

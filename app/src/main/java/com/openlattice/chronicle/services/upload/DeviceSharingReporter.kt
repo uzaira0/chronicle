@@ -3,6 +3,10 @@ package com.openlattice.chronicle.services.upload
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.openlattice.chronicle.EnrolledWork
+import com.openlattice.chronicle.services.notifications.DeviceUnlockMonitoringService
+import com.openlattice.chronicle.services.notifications.SharedDevicePromptOutcomes
+import com.openlattice.chronicle.services.notifications.retireUsageReminders
 import com.openlattice.chronicle.api.deviceModelHeaderValue
 import com.openlattice.chronicle.collection.state.ResearchPersistenceGate
 import com.openlattice.chronicle.collection.state.ResearchErasureFence
@@ -35,7 +39,15 @@ object DeviceSharingReporter {
         ResearchPersistenceGate.withReadLease {
             check(owner != null && ownerKey(context) == owner &&
                 ResearchPersistenceGate.isActiveEnrollment(context)) { "Sharing answer is no longer authorized" }
-            EnrollmentSettings(context.applicationContext).setSharedDevice(shared, time, evidence)
+            val app = context.applicationContext
+            EnrollmentSettings(app).setSharedDevice(shared, time, evidence)
+            if (!shared) {
+                SharedDevicePromptOutcomes.of(app).retire()
+                DeviceUnlockMonitoringService.resetObservedUser(app)
+                retireUsageReminders(app)
+            }
+            DeviceUnlockMonitoringService.reconcile(app)
+            EnrolledWork.rescheduleNotifications(app)
         }
     }
 

@@ -23,7 +23,7 @@ import com.openlattice.chronicle.participantaccess.MobileReminderConfiguration
 import com.openlattice.chronicle.participantaccess.MobileReminderForm
 import com.openlattice.chronicle.participantaccess.ParticipantFormKind
 import com.openlattice.chronicle.preferences.EnrollmentSettings
-import com.openlattice.chronicle.preferences.IDENTIFY_USER
+import com.openlattice.chronicle.preferences.SHARED_DEVICE
 import com.openlattice.chronicle.preferences.EncryptedPrefsHelper
 import com.openlattice.chronicle.receivers.lifecycle.SurveyNotificationsReceiver
 import com.openlattice.chronicle.storage.ChronicleDb
@@ -99,7 +99,7 @@ class SurveyReminderDeliveryTest {
             }
         }
         if (!sharedWhenFired) onPersistenceWorker {
-            check(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().putBoolean(IDENTIFY_USER, false).commit())
+            check(EncryptedPrefsHelper.getEncryptedPrefs(context).edit().putBoolean(SHARED_DEVICE, false).commit())
         }
         if (!storageWhenFired) {
             onPersistenceWorker { check(!StorageAdmission.allowed(context, 0L)) }

@@ -9,6 +9,7 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.openlattice.chronicle.collection.AndroidCollectionSource
 import com.openlattice.chronicle.collection.state.CollectionModuleState
+import com.openlattice.chronicle.preferences.EnrollmentSettings
 import com.openlattice.chronicle.ui.DashboardDataRepository
 import com.openlattice.chronicle.ui.storageFailureHandler
 import com.openlattice.chronicle.ui.studyRemindersEnabled
@@ -17,8 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @StringRes
-internal fun notificationRationaleBody(reminders: Boolean, modules: List<CollectionModuleState>): Int {
-    val identification = modules.any { it.serverEnabled && it.moduleId == AndroidCollectionSource.USER_IDENTIFICATION }
+internal fun notificationRationaleBody(reminders: Boolean, modules: List<CollectionModuleState>, shared: Boolean): Int {
+    val identification = shared && modules.any { it.serverEnabled && it.moduleId == AndroidCollectionSource.USER_IDENTIFICATION }
     return when {
         reminders && identification -> R.string.notification_rationale_body_both
         reminders -> R.string.notification_rationale_body_reminders
@@ -48,7 +49,8 @@ class NotificationRationaleDialog : DialogFragment() {
                 val app = requireContext().applicationContext
                 lifecycleScope.launch(storageFailureHandler()) {
                     val body = withContext(Dispatchers.IO) {
-                        notificationRationaleBody(studyRemindersEnabled(app), DashboardDataRepository.collectionModules(app))
+                        notificationRationaleBody(studyRemindersEnabled(app), DashboardDataRepository.collectionModules(app),
+                            EnrollmentSettings(app).getSharedDevice() == true)
                     }
                     if (dialog === prompt) prompt.setMessage(getString(body))
                 }

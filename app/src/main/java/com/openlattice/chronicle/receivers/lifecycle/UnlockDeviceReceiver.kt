@@ -113,6 +113,7 @@ class UnlockDeviceReceiver : BroadcastReceiver() {
             .setAutoCancel(true) // remove when user taps on notification
 
         return SharedDevicePromptOutcomes.of(context).post { promptId ->
+            if (!userIdentificationMayRun(context)) return@post false
             notificationBuilder.setDeleteIntent(createOnDismissedIntent(context, promptId))
             postNotificationIfPermitted(context, context.resources.getInteger(R.integer.identify_user_notification_id),
                 notificationBuilder.build(), IDENTIFY_USER_NOTIFICATION_TAG)

@@ -338,7 +338,7 @@ internal object UnlockMonitoringRuntimeStatus {
 }
 
 /** The local half of user identification, as Settings' Identify device user switch and Data Sharing both show it. */
-enum class IdentifyDeviceUser { ON, OFF, NOTIFICATIONS_BLOCKED }
+enum class IdentifyDeviceUser { ON, OFF, NOT_SHARED, NOTIFICATIONS_BLOCKED }
 
 /**
  * The one owner of the local state: the participant's switch, then whether the unlock prompt can be shown. Chronicle's
@@ -347,7 +347,9 @@ enum class IdentifyDeviceUser { ON, OFF, NOTIFICATIONS_BLOCKED }
  */
 internal fun identifyDeviceUserState(context: Context): IdentifyDeviceUser {
     val app = context.applicationContext
-    if (!runCatching { EnrollmentSettings(app).isUserIdentificationEnabled() }.getOrDefault(false)) return IdentifyDeviceUser.OFF
+    val settings = runCatching { EnrollmentSettings(app) }.getOrNull() ?: return IdentifyDeviceUser.OFF
+    if (runCatching { settings.getSharedDevice() }.getOrNull() != true) return IdentifyDeviceUser.NOT_SHARED
+    if (!runCatching { settings.isUserIdentificationEnabled() }.getOrDefault(false)) return IdentifyDeviceUser.OFF
     app.createLocalizedNotificationChannels()
     return if (hasNotificationPermission(app, IDENTIFY_USER_CHANNEL_ID)) IdentifyDeviceUser.ON else IdentifyDeviceUser.NOTIFICATIONS_BLOCKED
 }

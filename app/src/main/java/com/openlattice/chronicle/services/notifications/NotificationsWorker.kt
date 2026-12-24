@@ -141,9 +141,6 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
         val notifications = configuration.forms.mapNotNull { form ->
             val type = when (form.formKind) {
                 ParticipantFormKind.APP_USAGE -> {
-                    // The survey asks who used a shared phone: this phone owns whether it is shared. Dropped here,
-                    // an armed survey alarm is cancelled with the other stale codes below.
-                    if (!enrollmentSettings.isUserIdentificationEnabled()) return@mapNotNull null
                     NotificationType.AWARENESS
                 }
                 ParticipantFormKind.QUESTIONNAIRE -> NotificationType.QUESTIONNAIRE
@@ -171,15 +168,15 @@ class NotificationsWorker(context: Context, workerParameters: WorkerParameters) 
         }
 
         synchronized(REMINDER_SCHEDULE_LOCK) {
-            notifications.forEach(::scheduleNotification)
-            val currentCodes = notifications.map(NotificationDetails::requestCode).toSet()
+            // Sharing can change while the network response is being processed.
+            val active = notifications.filter { it.type != NotificationType.AWARENESS || enrollmentSettings.isUserIdentificationEnabled() }
+            active.forEach(::scheduleNotification)
+            val currentCodes = active.map(NotificationDetails::requestCode).toSet()
             val staleCodes = enrollmentSettings.getMobileReminderRequestCodes() - currentCodes
             staleCodes.forEach(::cancelScheduledNotificationByRequestCode)
             enrollmentSettings.setMobileReminderRequestCodes(currentCodes intersect enrollmentSettings.getMobileReminderRequestCodes())
+            enrollmentSettings.setAwarenessNotificationsEnabled(active.any { it.type == NotificationType.AWARENESS })
         }
-        enrollmentSettings.setAwarenessNotificationsEnabled(
-            notifications.any { it.type == NotificationType.AWARENESS }
-        )
     }
 
     private fun scheduleNotification(notification: NotificationDetails) {
@@ -331,7 +328,13 @@ internal fun restoreReminderAlarms(context: Context) {
     check(ResearchPersistenceGate.isOnAuthorizationWorker()) { "Reminder restores run on the authorization worker" }
     val owner = ResearchPersistenceGate.captureOwner(context) ?: return
     ResearchPersistenceGate.runIfExpectedOwner(context, owner) {
-        if (EnrollmentSettings(context).getParticipationStatus() != ParticipationStatus.ENROLLED) return@runIfExpectedOwner
+        val settings = EnrollmentSettings(context)
+        if (settings.getParticipationStatus() != ParticipationStatus.ENROLLED) return@runIfExpectedOwner
+        // On upgrade an earlier build may have armed a survey even on a personal device.
+        if (!settings.isUserIdentificationEnabled()) {
+            SharedDevicePromptOutcomes.of(context).retire()
+            retireUsageReminders(context)
+        }
         synchronized(REMINDER_SCHEDULE_LOCK) {
             val cache = ChronicleDb.getInstance(context).lifecycleStateDao()
             EnrollmentSettings(context).getMobileReminderRequestCodes().forEach { code ->
@@ -339,6 +342,22 @@ internal fun restoreReminderAlarms(context: Context) {
                 armReminderOutcome(context, notification, intent)
             }
         }
+    }
+}
+
+/** Disarm only the attribution survey, even when the server is unreachable. */
+internal fun retireUsageReminders(context: Context) {
+    val owner = ResearchPersistenceGate.captureOwner(context) ?: return
+    val settings = EnrollmentSettings(context)
+    synchronized(REMINDER_SCHEDULE_LOCK) {
+        val cache = ChronicleDb.getInstance(context).lifecycleStateDao()
+        val codes = settings.getMobileReminderRequestCodes()
+        val usage = codes.filter { code ->
+            cachedReminder(cache.get(reminderCacheKey(owner, code))?.value)?.second?.type == NotificationType.AWARENESS
+        }
+        usage.forEach { cancelReminderByRequestCode(context, it) }
+        if (usage.isNotEmpty()) settings.setMobileReminderRequestCodes(codes - usage.toSet())
+        settings.setAwarenessNotificationsEnabled(false)
     }
 }
 

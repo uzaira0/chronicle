@@ -66,14 +66,23 @@ class SharedDevicePromptOutcomes(private val context: Context, private val prefs
     internal fun answer(save: (Long?) -> ModuleResult): ModuleResult = recordUnderLease {
         val result = save(openPromptShownAt())
         if (result is ModuleResult.Ok && end(SharedDevicePromptOutcome.ANSWERED)) {
-            // The save already committed. A notification service failure must not invite a second save.
-            recoverLocalFailure<Unit>({
-                NotificationManagerCompat.from(context).cancel(
-                    IDENTIFY_USER_NOTIFICATION_TAG, context.resources.getInteger(R.integer.identify_user_notification_id),
-                )
-            }) { Log.w("SharedDevicePrompt", "Could not cancel answered prompt: ${it.javaClass.simpleName}") }
+            cancelPrompt()
         }
         result
+    }
+
+    /** Dismissing a prompt through Settings is not a swipe. Serialize with both a tap and an unlock. */
+    internal fun retire() = recordUnderLease {
+        if (end(SharedDevicePromptOutcome.UNANSWERED)) cancelPrompt()
+    }
+
+    private fun cancelPrompt() {
+        // The save already committed. A notification service failure must not invite a second save.
+        recoverLocalFailure<Unit>({
+            NotificationManagerCompat.from(context).cancel(
+                IDENTIFY_USER_NOTIFICATION_TAG, context.resources.getInteger(R.integer.identify_user_notification_id),
+            )
+        }) { Log.w("SharedDevicePrompt", "Could not cancel answered prompt: ${it.javaClass.simpleName}") }
     }
 
     /** Keep the prompt lock until the reset completes so it cannot race past a subsequent answer. */

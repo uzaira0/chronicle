@@ -147,7 +147,9 @@ class StartupDialogOrderTest {
                     appliedVersion = 1,
                 )
                 val other = module.copy(moduleId = AndroidCollectionSource.BATTERY, serverEnabled = true)
-                assertEquals(body, notificationRationaleBody(reminders, listOf(other, module)))
+                assertEquals(body, notificationRationaleBody(reminders, listOf(other, module), shared = true))
+                val personal = if (reminders) R.string.notification_rationale_body_reminders else R.string.notification_rationale_body
+                assertEquals(personal, notificationRationaleBody(reminders, listOf(other, module), shared = false))
             }
         }
     }
